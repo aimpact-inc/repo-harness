@@ -521,3 +521,35 @@ runtime no longer reads them; no compatibility parser or migration shim is kept.
 ### One-time legacy PM recovery after attested cutover
 
 After verifying the old native process exited and all old pending records are reconciled, send the new project PM: `Run the one-time legacy PM recovery for this project.` It loads `rh docs show legacy-pm-recovery` only for that request and distills enduring facts through the existing project tools. A pending or unknown extraction does not release the old-note hold. Fresh projects with no prior resident history need no recovery turn. No automatic file deletion or historical row migration takes place.
+
+### One-time account audit activation
+
+The operator uses one SQLite audit authority at `operator/audit.sqlite` under
+`REPO_HARNESS_HOME`. No account initializes this implicitly. Existing JSONL accounts are **not** imported by an install, launch,
+background PM, or write attempt. Before starting the new runtime, stop every old
+RH CLI, Desktop, and Supervisor writer using this account home, including any
+process already executing an admitted action. Independently verify that they
+have exited. Then, from the new local CLI, explicitly run:
+
+`rh operator audit-activate --attest-all-old-writers-stopped`
+
+For a genuinely new account where the owner independently verifies no prior
+audit effects ever existed, add `--attest-new-account-no-prior-audit`. It is
+not an escape hatch for an existing account with a missing or unreadable old
+log. A current install ledger cannot prove account identity or audit history:
+its home can differ from `REPO_HARNESS_HOME`. An absent log without explicit
+fresh-account attestation stays unavailable.
+
+The command cannot prove arbitrary old binaries have stopped; the flag is an
+owner attestation, not a process-discovery mechanism. A still-live or
+unverified target-lock owner also refuses activation, even when the audit lock
+is idle; a proven dead owner does not erase its unresolved intent. It strictly imports the
+entire ordered old log, including unresolved intent-only requests, and checks
+readback of the exact records before activation. The receipt includes the source
+SHA-256 and record, request and unresolved counts. It preserves the original
+bytes at `operator/audit.legacy.jsonl`; the former `audit.jsonl` path becomes a
+non-JSON activation marker that old audit admission refuses. A missing or
+changed marker, missing database, malformed historical log, or interrupted
+activation is not fresh state. Stop and preserve all source, archive, marker,
+database and stage files for explicit recovery; do not delete or fix them to
+force activation. The archive has no automatic retention or deletion.

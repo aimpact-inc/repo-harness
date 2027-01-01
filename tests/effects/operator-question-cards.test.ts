@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { sendPmMessage, answerOwnerLogicalQuestion } from '../../src/effects/board/mailbox-service';
 import { createPmSupervisorClient, type PmSupervisorClient } from '../../src/effects/operator/pm-supervisor-client';
@@ -66,6 +67,7 @@ esac
   const setGithubId = (id: number) => writeFileSync(join(repoPath, 'repo.json'), JSON.stringify({ id }));
   setGithubId(Number(GITHUB_ID));
   const env = { ...fixture.env, REPO_HARNESS_GH_BIN: join(root, 'gh') };
+    activateFreshAuditFixture(env);
   const server = await startOperatorServer({ port: 0, env, pm_queue:makeQueue?.(env), board_cache: { seats: PENDING, board: PENDING, parents: PENDING } });
   cleanup.push(() => server.close());
   const id = repoHarnessRepoIdFor(repoPath);

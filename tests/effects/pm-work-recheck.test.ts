@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
@@ -60,6 +61,7 @@ test('actual shared REST collector and final identity fence recheck the exact ev
   try {
     const repo = 'Ancienttwo/repo-harness';
     const env = { HOME: root, USERPROFILE: root, REPO_HARNESS_HOME: join(root, 'rh') };
+    activateFreshAuditFixture(env);
     const state = installProfileStatePath(env);
     mkdirSync(dirname(state), { recursive: true });
     writeFileSync(state, JSON.stringify({ protocol: 5, core: { version: '1.0.0' }, plugins: [], selection: [], profile: 'cloud', transaction_id: 'fixture', applied_at: at, previous: null }));
@@ -99,6 +101,7 @@ test('actual shared REST collector and final identity fence recheck the exact ev
 test('durable source cycle recovers an actual typed dispatch and logical binding without a native process; current claim and binding are rechecked',async()=>{
   const root=mkdtempSync(join(tmpdir(),'rh-pm-source-work-'));
   const env={HOME:root,USERPROFILE:root,REPO_HARNESS_HOME:join(root,'rh')};
+  activateFreshAuditFixture(env);
   const path=join(root,'mailbox.sqlite');
   let store=new MailboxStore(path);
   try{
@@ -183,7 +186,7 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     expect(store.acceptPmCanonicalWork(scope,[{...extra,work:{...extra.work,evidence:{...extra.work.evidence,completed_at:'2027-01-01T00:01:00.000Z'}}}])).toBe(false);
     expect(await scan()).toEqual([]);
     world.closed=true;expect(await scan()).toEqual([]);
-    appendFileSync(operatorAuditPath(env),'{malformed}\n');
+    appendFileSync(join(operatorAuditPath(env),'..','audit.jsonl'),'{malformed}\n');
     const readsBefore=world.listReads+world.historicalReads;
     expect(await scanRaw()).toEqual({state:'unavailable',reason:'audit_unavailable'});
     expect(world.listReads+world.historicalReads).toBe(readsBefore);

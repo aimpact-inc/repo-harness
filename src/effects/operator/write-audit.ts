@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { JsonValue } from '../../core/evidence/types';
@@ -6,14 +6,13 @@ import { syncDirectoryDurably } from '../atomic-append';
 import { repoHarnessHome } from '../repo-harness-home';
 
 /**
- * Every console write is recorded in one account-level log, not in a worktree
+ * Every console write is recorded in one account-level authority, not in a worktree
  * evidence ledger: a new docs worktree has no genesis record, and discard and
- * cleanup delete the worktree together with anything stored in it. The log
+ * cleanup delete the worktree together with anything stored in it. The database
  * roots at `repoHarnessHome`, the single account home authority, so
  * REPO_HARNESS_HOME moves it together with the registry and MCP state.
  *
- * The log is also the idempotency index. A second store keyed by request_id
- * could disagree with the log; deriving replay state from the log cannot.
+ * The request table is also the idempotency index; there is no second ledger.
  */
 export const OPERATOR_AUDIT_PROTOCOL = 1 as const;
 
@@ -22,7 +21,7 @@ export function operatorStateDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export function operatorAuditPathIn(stateDir: string): string {
-  return join(stateDir, 'audit.jsonl');
+  return join(stateDir, 'audit.sqlite');
 }
 
 export function operatorAuditPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -71,7 +70,7 @@ export interface OperatorAuditRequestState {
   readonly result: OperatorWriteResultRecordV1 | null;
 }
 
-/** The log could not be read or holds a record this decoder does not accept. */
+/** The account audit authority or an exact receipt could not be established. */
 export class OperatorAuditUnavailableError extends Error {
   constructor(message: string) {
     super(message);
@@ -88,7 +87,15 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
 
-function decodeAuditRecord(value: unknown): OperatorAuditRecordV1 {
+function isJsonValue(value:unknown):boolean {
+  if(value===null||typeof value==='string'||typeof value==='boolean') return true;
+  if(typeof value==='number') return Number.isFinite(value);
+  if(Array.isArray(value)) return [...value].every(isJsonValue);
+  return typeof value==='object' && value!==null && [Object.prototype,null].includes(Object.getPrototypeOf(value))
+    && Object.values(value).every(isJsonValue);
+}
+
+export function decodeAuditRecord(value: unknown): OperatorAuditRecordV1 {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new OperatorAuditUnavailableError('audit record is not an object');
   const record = value as Record<string, unknown>;
   const common = record.protocol === OPERATOR_AUDIT_PROTOCOL
@@ -101,91 +108,8 @@ function decodeAuditRecord(value: unknown): OperatorAuditRecordV1 {
     return record as unknown as OperatorWriteIntentRecordV1;
   }
   if (common && record.phase === 'result' && hasExactKeys(record, RESULT_KEYS)
-    && Number.isSafeInteger(record.status) && 'body' in record) {
+    && Number.isSafeInteger(record.status) && 'body' in record && isJsonValue(record.body)) {
     return record as unknown as OperatorWriteResultRecordV1;
   }
   throw new OperatorAuditUnavailableError('audit record does not match the closed schema');
-}
-
-/**
- * Every record of the log in order. Fails closed on an unreadable or
- * malformed log: a fact derived from part of the log cannot be proven.
- */
-export function readOperatorAuditRecords(auditPath: string): readonly OperatorAuditRecordV1[] {
-  let text: string;
-  try {
-    text = readFileSync(auditPath, 'utf-8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw new OperatorAuditUnavailableError('audit log is unreadable');
-  }
-  const records: OperatorAuditRecordV1[] = [];
-  for (const line of text.split('\n')) {
-    if (line === '') continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      throw new OperatorAuditUnavailableError('audit log has a malformed line');
-    }
-    records.push(decodeAuditRecord(parsed));
-  }
-  return records;
-}
-
-/** A request_id cannot be proven new when part of the log is unreadable, so this fails closed too. */
-export function readOperatorAuditRequest(auditPath: string, requestId: string): OperatorAuditRequestState {
-  let intent: OperatorWriteIntentRecordV1 | null = null;
-  let result: OperatorWriteResultRecordV1 | null = null;
-  for (const record of readOperatorAuditRecords(auditPath)) {
-    if (record.request_id !== requestId) continue;
-    if (record.phase === 'intent') intent ??= record;
-    else result ??= record;
-  }
-  return { intent, result };
-}
-
-function openAuditLog(auditPath: string): { readonly fd: number; readonly created: boolean } {
-  const flags = constants.O_RDWR | constants.O_APPEND;
-  try {
-    return { fd: openSync(auditPath, flags | constants.O_CREAT | constants.O_EXCL, 0o600), created: true };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    return { fd: openSync(auditPath, flags), created: false };
-  }
-}
-
-/**
- * One durable line per record. A record that is not on disk does not count as
- * written: the line, and for a new log its directory entry, are synced before
- * this returns. The caller holds the audit lock.
- */
-export function appendOperatorAuditRecord(auditPath: string, record: OperatorAuditRecordV1): void {
-  const line = `${JSON.stringify(record)}\n`;
-  // A line the reader refuses would fail every later lookup closed for the
-  // whole account, so it must not reach the log.
-  decodeAuditRecord(JSON.parse(line));
-  const { fd, created } = openAuditLog(auditPath);
-  try {
-    const before = fstatSync(fd).size;
-    // An interrupted append can leave a record without its newline. Appending
-    // after it would join two records on one line, so refuse and leave the
-    // tail for an operator to inspect; never repair it here.
-    if (before > 0) {
-      const last = Buffer.alloc(1);
-      if (readSync(fd, last, 0, 1, before - 1) !== 1 || last[0] !== 0x0a) {
-        throw new OperatorAuditUnavailableError('audit log ends with an unterminated record');
-      }
-    }
-    const written = writeSync(fd, line);
-    if (written !== Buffer.byteLength(line)) {
-      // Cut the torn tail so the log stays readable; the caller holds the audit lock.
-      ftruncateSync(fd, before);
-      throw new OperatorAuditUnavailableError('audit record was only partly written');
-    }
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  if (created) syncDirectoryDurably(dirname(auditPath));
 }
