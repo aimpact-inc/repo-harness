@@ -38,7 +38,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function post(route: "read" | "feedback" | "focus" | "close", body: object): Promise<Reply> {
+async function post(route: "read" | "feedback" | "focus" | "close" | "shell-open" | "shell-end", body: object): Promise<Reply> {
   try {
     const reply = await OperatorHost.postWrite(`/api/v1/conversation/${route}`, JSON.stringify(body));
     let value: unknown;
@@ -124,7 +124,7 @@ export async function useConversation<T>(repositoryId: string, use: (read: Conve
   }
 }
 
-async function act(route: "feedback" | "focus", body: object, done: string): Promise<ConversationActionResult> {
+async function act(route: "feedback" | "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
   const { status, value } = await post(route, body);
   if (status === 200 && isRecord(value) && Object.keys(value).length === 1 && value.status === done) {
     return { state: "done" };
@@ -136,6 +136,18 @@ async function act(route: "feedback" | "focus", body: object, done: string): Pro
       (status >= 400 && status < 500 && refusal.code !== "reconcile_required") ||
       (status === 503 && PRE_EXECUTION_503.has(refusal.code)));
   return nothingRan ? { state: "refused", refusal, access_ended: accessEnded(status) } : { state: "unknown" };
+}
+
+/** Opens a login shell in the checkout of the repository. Null: no shell is known to be open. */
+export async function openShell(repositoryId: string): Promise<{ readonly threadId: string | null; readonly refusal: ConversationRefusal | null }> {
+  const { status, value } = await post("shell-open", { repository_id: repositoryId, request_id: OperatorHost.randomUuid() });
+  const threadId = status === 200 && isRecord(value) && value.status === "opened" && typeof value.thread_id === "string" ? value.thread_id : null;
+  return { threadId, refusal: threadId === null ? refusalOf(value) : null };
+}
+
+/** Ends the shell and every program in it. */
+export function endShell(target: ConversationTarget): Promise<ConversationActionResult> {
+  return act("shell-end", { ...target, request_id: OperatorHost.randomUuid() }, "ended");
 }
 
 /** One press, one request id, one request. */

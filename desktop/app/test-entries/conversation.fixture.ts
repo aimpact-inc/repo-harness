@@ -219,10 +219,11 @@ const UNBOUND_WORKER: ConversationThreadV1 = {
 };
 
 export const CONVERSATION: OperatorConversationV1 = {
-  protocol: 2,
+  protocol: 3,
   kind: "operator_conversation",
   repository_id: REPOSITORY_ID,
   orchestrator: ORCHESTRATOR,
+  shells: [],
   workers: [CODEX_WORKER, PI_WORKER, AGY_WORKER, UNBOUND_WORKER],
 };
 
