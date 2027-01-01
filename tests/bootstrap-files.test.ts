@@ -7,6 +7,7 @@ import { isBuiltin } from "module";
 import { buildProgram } from "../src/cli/index";
 import { namesRetiredCli, RETIRED_CLI_PROTOCOL_HEADERS } from "../src/core/skill-surface/cli-name";
 import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/board/acceptance-gate/review";
+import { assertReadmeImages } from "../scripts/lib/npm-json";
 import { RETIRED_CLI_LINES } from "./helpers/install-ownership";
 
 const ROOT = join(import.meta.dir, "..");
@@ -215,6 +216,27 @@ describe("Bootstrap Script Contracts", () => {
     expect(ciGate).toContain("bash scripts/check-tarball-install-smoke.sh");
     expect(pkg.scripts["check:release-published"]).toBe("bash scripts/check-release-published.sh");
     expect(pkg.scripts["smoke:tarball-install"]).toBe("bash scripts/check-tarball-install-smoke.sh");
+    expect(pkg.files).toContain("scripts/architecture-measure.ts");
+    expect(read("scripts/check-tarball-install-smoke.sh")).toContain('"scripts/architecture-measure.ts"');
+  });
+
+  test("README-only repository illustrations remain remote, while local image references must be packaged", () => {
+    const pkg = JSON.parse(read("package.json"));
+    const root = "https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/";
+    const carrot = "docs/images/repo-harness-hook-carrot.png";
+    const screenshot = "docs/images/operator-console/console-home.png";
+    const local = "docs/images/local.png";
+    const remote = `<img src="${root}${carrot}"> ![Console](${root}${screenshot})`;
+    const localReadme = `![Local](./${local})`;
+    const source = (path: string) => [carrot, screenshot].includes(path);
+    expect(() => assertReadmeImages(remote + localReadme, pkg.repository.url, new Set([local]), source)).not.toThrow();
+    expect(() => assertReadmeImages(remote + localReadme, pkg.repository.url, new Set(), source)).toThrow(`missing README image: ${local}`);
+    expect(() => assertReadmeImages(remote, pkg.repository.url, new Set([carrot]), source)).toThrow(`unexpected packaged remote README image: ${carrot}`);
+    expect(() => assertReadmeImages(remote, pkg.repository.url, new Set(), path => path === carrot)).toThrow(`missing repository README image: ${screenshot}`);
+    expect(() => assertReadmeImages(remote.replace("/main/", "/wrong-ref/"), pkg.repository.url, new Set(), source)).toThrow("missing README image:");
+    expect(() => assertReadmeImages(remote.replace("/aimpact-inc/", "/other/"), pkg.repository.url, new Set(), source)).toThrow("missing README image:");
+    // The actual readme's current repository paths exist, without adding either to the npm allowlist.
+    expect(() => assertReadmeImages(read("README.md"), pkg.repository.url, new Set(pkg.files), path => existsSync(join(ROOT, path)))).not.toThrow();
   });
 
   test("release gates enforce unpublished gate and registry evidence", () => {
