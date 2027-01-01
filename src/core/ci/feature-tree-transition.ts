@@ -50,6 +50,10 @@ export function validateFeatureTreeTransition(base: FeatureTree, candidate: Feat
     }
     if(('behavior_revision' in before.node) !== ('behavior_revision' in after.node)) fail('stable id changed kind: ' + id);
     if(change.mode === 'structural' && (before.semantic !== after.semantic || before.inactive !== after.inactive)) fail('semantic change needs owner direction: ' + id);
+    if(change.mode === 'structural' && 'evidence' in before.node && 'evidence' in after.node) {
+      const retained = new Set(after.node.evidence.map(canonicalize));
+      if(before.node.evidence.some(ref=>!retained.has(canonicalize(ref)))) fail('evidence removal needs explicit owner direction: ' + id);
+    }
   }
   const oldHistorically = new Set<string>();
   for(const tree of change.history.values()) for(const id of index(tree).keys()) oldHistorically.add(id);

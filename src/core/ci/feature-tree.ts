@@ -149,7 +149,10 @@ function evidence(item: Record<string, unknown>, id: string, scenarios: readonly
 export function featureBehaviorRevision(feature: Pick<Feature,'name'|'story'|'scenarios'|'excludes'>, effectivePackage: string | null): string {
   const scenarios = [...feature.scenarios].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     .map(({ id, given, when, then }) => ({ id, given, when, then }));
-  return sha256Prefixed(canonicalize({ intent: feature.story ?? feature.name, scenarios, excludes: [...feature.excludes].sort(), package: effectivePackage }));
+  // With an explicit behavioral contract, the display title is not evidence.
+  // A name-only outcome still has no other statement of its intent.
+  const intent = feature.story ?? (scenarios.length === 0 ? feature.name : null);
+  return sha256Prefixed(canonicalize({ intent, scenarios, excludes: [...feature.excludes].sort(), package: effectivePackage }));
 }
 
 /** A field that is absent gives an empty list. A field that is present must have an entry. */

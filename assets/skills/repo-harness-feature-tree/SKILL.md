@@ -74,6 +74,8 @@ acceptance. An unresolved reference remains unverified; paper evidence can
 inform a proposal but cannot establish real application success.
 
 Author a proposal on the observed exact tree source using existing scoped Git
-change and owner acceptance, not a new automatic merge mechanism. The future
+change and owner acceptance, not a new automatic merge mechanism. Use the optional
+transition check in the existing reference to validate the proposal against its
+exact local base without granting authority. The future
 logical PM writer must use its exact project authority and proposal transition
 validator; this skill itself grants neither write access nor publication.

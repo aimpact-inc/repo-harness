@@ -101,6 +101,48 @@ describe('scripts/check-feature-tree.ts', () => {
     expect(result.status).toBe(status);
   });
 
+  test('optional authoring uses exact local base and historical tree, not new CI policy', () => {
+    withTempRepo('feature-authoring-', repo => {
+      initGitRepo(repo);
+      mkdirSync(join(repo,'docs'));
+      const file=join(repo,FEATURE_TREE_PATH);
+      writeFileSync(file,base);
+      commitAll(repo,'old tree');
+      const historical=run('git',['rev-parse','HEAD'],repo).stdout.trim();
+      writeFileSync(join(repo,'README.md'),'new base');
+      commitAll(repo,'base');
+      const cut=run('git',['rev-parse','HEAD'],repo).stdout.trim();
+      const check=(mode:string,...extra:string[])=>run('bun',[SCRIPT,'--base',cut,'--transition',mode,...extra],repo);
+      writeFileSync(file,base.replace('Talk with the PM','Talk to PM'));
+      expect(check('structural').status).toBe(0);
+      writeFileSync(file,base.replace('its title is above the input','nothing happens'));
+      expect(check('structural').stderr).toContain('semantic change');
+      expect(check('owner_direction').stdout).toContain('authority and acceptance not verified');
+      expect(run('bun',[SCRIPT,'--base',cut],repo).status).toBe(0);
+      const revision=parseFeatureTree(base).needs[0]!.features[0]!.behavior_revision;
+      const evidence='        evidence:\n          - {scenario: quote, revision: '+revision+', tree_commit: '+historical+', tested_commit: '+historical+', record_commit: '+historical+', record_path: docs/not-verified.md, kind: paper}\n';
+      writeFileSync(file,tree(CHAT+evidence+NOTES));
+      expect(check('structural').stdout).toContain('authority and acceptance not verified');
+      writeFileSync(file,tree(CHAT+evidence.replace(revision,'sha256:'+'a'.repeat(64))+NOTES));
+      expect(check('structural').stderr).toContain('unverified evidence definition');
+      const replacement=tree(CHAT+'      - {id: new-notes, name: New notes, replaces: [{id: notes, at: '+historical+'}]}\n');
+      writeFileSync(file,replacement);
+      expect(check('owner_direction').stderr).toContain('explicit prune');
+      expect(check('owner_direction','--prune','notes:Owner approved replacement').status).toBe(0);
+      writeFileSync(file,replacement.replace(historical,'a'.repeat(40)));
+      expect(check('owner_direction','--prune','notes:Owner approved replacement').status).toBe(1);
+      expect(run('bun',[SCRIPT,'--base','HEAD','--transition','owner_direction'],repo).status).toBe(2);
+      expect(run('bun',[SCRIPT,'--base',cut,'--transition','structural','--prune','notes:No'],repo).status).toBe(2);
+      // A source object may exist locally while still not belonging to base history.
+      writeFileSync(file,base);
+      writeFileSync(join(repo,'README.md'),'not base history');
+      commitAll(repo,'child');
+      const descendant=run('git',['rev-parse','HEAD'],repo).stdout.trim();
+      writeFileSync(file,replacement.replace(historical,descendant));
+      expect(check('owner_direction','--prune','notes:Owner approved replacement').status).toBe(1);
+    });
+  });
+
   test('a base that git cannot read is an error and not a pass', () => {
     withTempRepo('feature-tree-', (repo) => {
       initGitRepo(repo);
@@ -139,9 +181,16 @@ describe('v2 authoring, cancellation and current behavior', () => {
     expect(withStates(changed,new Map(),null)[0]!.features[0]!.evidence[0]?.definition_matches).toBe(false);
     expect(featureText(findFeature(withStates(original,new Map(),null),'pm-chat')!)).toContain('Unverified evidence reference (paper, matching definition)');
     expect(featureText(findFeature(withStates(changed,new Map(),null),'pm-chat')!)).toContain('historical definition');
+    const renamed=parseFeatureTree((source+refs).replace('Talk with the PM','Talk to PM').replace('name: Quote','name: Retitled'));
+    expect(withStates(renamed,new Map(),null)[0]!.features[0]!.evidence[0]?.definition_matches).toBe(true);
+    const introducedStory=parseFeatureTree((source+refs).replace('        scenarios:', '        story: The owner changes the goal.\n        scenarios:'));
+    expect(withStates(introducedStory,new Map(),null)[0]!.features[0]!.evidence[0]?.definition_matches).toBe(false);
     const base=parseFeatureTree(source);
     const change={mode:'structural' as const,base_commit:at,prune:[],history:new Map<string,ReturnType<typeof parseFeatureTree>>()};
     expect(()=>validateFeatureTreeTransition(base,original,change)).not.toThrow();
+    expect(()=>validateFeatureTreeTransition(original,renamed,change)).not.toThrow();
+    expect(()=>validateFeatureTreeTransition(original,base,change)).toThrow('evidence removal needs explicit owner direction');
+    expect(()=>validateFeatureTreeTransition(original,introducedStory,change)).toThrow('semantic change');
     expect(()=>validateFeatureTreeTransition(base,original,{...change,base_commit:'b'.repeat(40)})).toThrow('unverified evidence definition');
     const many=Array.from({length:12},(_,i)=>'      - {id: item-'+i+', name: Item}\n').join('');
     expect(parseFeatureTree(tree(many)).needs[0]?.features.length).toBe(12);
@@ -155,6 +204,8 @@ describe('v2 authoring, cancellation and current behavior', () => {
     expect(()=>validateFeatureTreeTransition(base,cosmetic,change)).not.toThrow();
     const changed=parseFeatureTree(tree(CHAT.replace('its title is above the input','nothing happens')+NOTES));
     expect(()=>validateFeatureTreeTransition(base,changed,change)).toThrow('semantic change');
+    const renamedNameOnly=parseFeatureTree(tree(CHAT+NOTES.replace('Pin a note','Delete all notes')));
+    expect(()=>validateFeatureTreeTransition(base,renamedNameOnly,change)).toThrow('semantic change');
     const moved=parseFeatureTree(tree(CHAT.replace('        story:', '        package: other-app\n        story:')+NOTES));
     expect(()=>validateFeatureTreeTransition(base,moved,change)).toThrow('semantic change');
     const replacement=parseFeatureTree(tree(CHAT+'      - {id: new-notes, name: New notes, replaces: [{id: notes, at: '+at+'}]}\n'));
