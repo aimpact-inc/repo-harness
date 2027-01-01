@@ -209,7 +209,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   const fixed = computed(() => environmentFixedChecks(chat.rechecks(), setup()?.collected_at ?? null));
   const handed = computed(() => {
     const read = chat.view();
-    return handedChecks(read?.state === "ok" ? read.view : null);
+    return handedChecks(!chat.historyMode() && read?.state === "ok" ? read.view : null);
   });
   const repair: CheckRepair = {
     onRepair: (check: SetupCheck) =>

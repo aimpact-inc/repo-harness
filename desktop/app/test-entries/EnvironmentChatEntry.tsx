@@ -148,6 +148,11 @@ function EnvironmentChatTestRoot() {
   let pendingFixture = false;
 
   const ports: EnvironmentChatPorts = {
+    history: async () => ({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: 'repo-harness.environment-chat-history',
+      complete: true, sessions: [{session_id: CHAT_SESSION_ID,runtime:"claude"}, ...Array.from({length:30},(_,index)=>({
+        session_id:`22222222-2222-4222-8222-${String(index).padStart(12,"0")}`,runtime:"claude" as const,
+      }))] }),
+    historyView: async (sid) => sid===CHAT_SESSION_ID?chatView("running"):null,
     send: async (body) => {
       posts.set([...posts(), body]);
       if (pendingFixture && posts().length === 1) current = chatView("pending");

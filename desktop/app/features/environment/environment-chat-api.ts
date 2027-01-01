@@ -13,6 +13,8 @@ import {
 import {
   decodeEnvironmentChatAccepted,
   decodeEnvironmentChatView,
+  decodeEnvironmentChatHistory,
+  type EnvironmentChatHistoryV1,
   ENVIRONMENT_CHAT_RUNTIME_IDS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   isEnvironmentChatModel,
@@ -28,6 +30,7 @@ import type { AgentsSettingsForm } from "../settings/settings-api";
 
 const MESSAGES_PATH = "/api/v1/environment/chat/messages";
 const SESSION_PATH = "/api/v1/environment/chat";
+const HISTORY_PATH = SESSION_PATH + "/history";
 /** The view poll interval while a turn or its recheck runs. */
 export const ENVIRONMENT_CHAT_POLL_MS = 1000;
 /** The delay before the next read after the operator server could not be reached. */
@@ -55,10 +58,30 @@ export interface EnvironmentChatPorts {
   readonly send: (body: EnvironmentChatMessagePost) => Promise<EnvironmentChatWrite>;
   readonly abort: (sessionId: string, requestId: string) => Promise<EnvironmentChatWrite>;
   readonly read: (sessionId: string, signalAbort?: AbortSignal) => Promise<EnvironmentChatViewRead>;
+  readonly history: () => Promise<EnvironmentChatHistoryV1 | null>;
+  readonly historyView: (sessionId: string) => Promise<EnvironmentChatViewV1 | null>;
 }
 
 export function environmentChatPorts(origin: Accessor<string | null>): EnvironmentChatPorts {
+  async function readHistory(fields: Record<string, unknown>): Promise<unknown> {
+    const expected = origin();
+    if (!expected) return null;
+    try {
+      const reply = await OperatorHost.postWrite(HISTORY_PATH, JSON.stringify(fields));
+      return reply.status === 200 && origin() === expected ? JSON.parse(reply.body) : null;
+    } catch { return null; }
+  }
   return {
+    history: async () => {
+      try { return decodeEnvironmentChatHistory(await readHistory({})); }
+      catch { return null; }
+    },
+    historyView: async (sessionId) => {
+      try {
+        const view = decodeEnvironmentChatView(await readHistory({session_id: sessionId}));
+        return view.session_id === sessionId && view.pending_seat_tiers_turn === null ? view : null;
+      } catch { return null; }
+    },
     send: (body) =>
       postDecodedWrite(
         MESSAGES_PATH,
@@ -176,6 +199,12 @@ export interface EnvironmentChatController {
   /** The model that the next new session names; null uses the runtime default. */
   readonly model: Accessor<string | null>;
   readonly sessionId: Accessor<string | null>;
+  readonly history: Accessor<EnvironmentChatHistoryV1 | null>;
+  readonly historyBusy: Accessor<boolean>;
+  readonly historyFailed: Accessor<boolean>;
+  readonly historyMode: Accessor<boolean>;
+  readonly refreshHistory: () => void;
+  readonly openHistory: (id: string) => void;
   readonly view: Accessor<EnvironmentChatViewRead | null>;
   readonly sending: Accessor<boolean>;
   readonly aborting: Accessor<boolean>;
@@ -221,6 +250,10 @@ export function createEnvironmentChat(
     return rt !== null && isEnvironmentChatModel(rt, choice) ? choice : null;
   };
   const sessionId = signal<string | null>(null);
+  const history = signal<EnvironmentChatHistoryV1 | null>(null);
+  const historyBusy = signal(false);
+  const historyFailed = signal(false);
+  const historyMode = signal(false);
   const view = signal<EnvironmentChatViewRead | null>(null);
   const sending = signal(false);
   const aborting = signal(false);
@@ -285,12 +318,45 @@ export function createEnvironmentChat(
     });
   };
 
+  const canOpenHistory = () => !disposed && !inFlight && !aborting() && !historyBusy()
+    && sessionId() === null && draft().trim() === "" && repair() === null;
+  const refreshHistory = () => {
+    if (!canOpenHistory()) return;
+    const gen = generation;
+    batch(() => { historyBusy.set(true); historyFailed.set(false); history.set(null); });
+    const done = (result: EnvironmentChatHistoryV1 | null) => {
+      if (disposed || gen !== generation) return;
+      batch(() => { historyBusy.set(false); history.set(result); historyFailed.set(result === null); });
+    };
+    void ports.history().then(done, () => done(null));
+  };
+  const openHistory = (id: string) => {
+    if (!canOpenHistory()) return;
+    const selected = history()?.sessions.find(row => row.session_id === id);
+    if (!selected) return;
+    const gen = generation;
+    historyBusy.set(true);
+    const done = (result: EnvironmentChatViewV1 | null) => {
+      if (disposed || gen !== generation) return;
+      batch(() => {
+        historyBusy.set(false);
+        if (result === null || result.session_id !== id || result.runtime !== selected.runtime
+          || result.pending_seat_tiers_turn !== null || sessionId() !== null || draft().trim() !== "" || repair() !== null) {
+          historyFailed.set(true); return;
+        }
+        historyMode.set(true); sessionId.set(id); view.set({ state: "ok", view: result });
+        historyFailed.set(false); failure.set(null);
+      });
+    };
+    void ports.historyView(id).then(done, () => done(null));
+  };
+
   const send = () => {
     const text = environmentChatOutgoingText(draft());
     const sid = sessionId();
     const rt = runtime();
     const chosen = model();
-    if (disposed || inFlight || text === "" || environmentChatTextTooLongForSend(text)) return;
+    if (disposed || inFlight || historyMode() || historyBusy() || text === "" || environmentChatTextTooLongForSend(text)) return;
     if (sid === null && rt === null) return;
     const action = repair();
     inFlight = true;
@@ -339,7 +405,7 @@ export function createEnvironmentChat(
 
   const abort = () => {
     const sid = sessionId();
-    if (disposed || sid === null || aborting()) return;
+    if (disposed || sid === null || aborting() || historyMode()) return;
     aborting.set(true);
     void ports.abort(sid, OperatorHost.randomUuid()).then(
       (answer) => {
@@ -369,6 +435,7 @@ export function createEnvironmentChat(
     runtime,
     model,
     sessionId,
+    history, historyBusy, historyFailed, historyMode, refreshHistory, openHistory,
     view,
     sending,
     aborting,
@@ -385,6 +452,14 @@ export function createEnvironmentChat(
     prefill: (text, next) => {
       batch(() => {
         open.set(true);
+        // An explicit Ask agent to fix exits the recorded snapshot into a
+        // fresh draft. It never continues the historical session or sends.
+        if (historyMode() || historyBusy()) {
+          generation += 1;
+          stopPolling();
+          sessionId.set(null); view.set(null);
+          historyMode.set(false); historyBusy.set(false); history.set(null); historyFailed.set(false);
+        }
         if (ownText) {
           draftNote.set("kept");
           return;
@@ -403,6 +478,7 @@ export function createEnvironmentChat(
       stopPolling();
       batch(() => {
         sessionId.set(null);
+        historyMode.set(false); historyBusy.set(false); history.set(null); historyFailed.set(false);
         view.set(null);
         failure.set(null);
       });
