@@ -170,19 +170,14 @@ In a repository that has not opted in, the hook exits silently.
 
 ### Seats
 
-A seat is one agent session in a Herdr pane on the local machine. The
-orchestrator seat splits a parent issue and dispatches units. Worker seats do
-the work in task worktrees. Review seats accept or reject PRs. `rh seats council`
-opens up to three read-only council panes for one issue.
+A seat is one agent session in a Herdr pane on the local machine. Worker seats
+do the work in task worktrees. Review seats accept or reject PRs.
 
 - Seats take native routes first: the official `claude`, `codex` and `agy`
   CLIs. `rh seats pool` shows which models this machine can serve.
 - Each runtime controls its seat permissions. `rh seats argv <seat>` prints the exact command.
-- `rh quota` reads the rate-limit windows of each provider account, so the
-  orchestrator can route work by remaining quota.
-- With local auto-pilot on (`rh autopilot start`), the attention watcher
-  relays CI failures to worker seats and merges one eligible PR per tick under
-  the same merge bar.
+- `rh quota` reads the rate-limit windows of each provider account, so work can
+  be routed by remaining quota.
 
 ### One task, two sessions
 
@@ -252,7 +247,6 @@ sequenceDiagram
 | Ask the owner without blocking | `rh ask "<question>" --boundary ordinary` |
 | Seats and quota | `rh seats pool` · `rh seats argv <seat>` · `rh quota` |
 | Capacity snapshot for the cloud | `rh capacity publish` (local) · `rh capacity show` |
-| Local auto-pilot | `rh autopilot start\|stop\|status` |
 | Acceptance review | `rh board review` · `rh review publish\|collect` ([details](docs/usage.md#persistent-acceptance-review)) |
 | Merge an accepted PR | `rh publication merge` ([policy](docs/control-bot-boundary.md#bot-modes-and-merge)) |
 | Architecture facts and review prompt | `rh arch module list --json` · `rh arch module review-prompt <capability> --json` |
@@ -318,11 +312,7 @@ assigned steps.
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | PRD drafting and Goal preparation |
 | `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
-| `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split, dispatch, follow CI |
-| `repo-harness-orchestrator` | Bot | Start the orchestrator seat (Claude, Antigravity) |
 | `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
-| `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
-| `repo-harness-cross-review` | Bot | Persistent deep-reasoner acceptance review in Herdr |
 | `repo-harness-setup` | Worker | Install, migration, repair or scaffold |
 | `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |

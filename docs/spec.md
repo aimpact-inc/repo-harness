@@ -56,7 +56,7 @@ flowchart LR
 
 ## Canonical Terms
 
-- **Issue flow (IPDD)**: GitHub issues and PRs hold task identity, claims, dependencies, review records and merge proof. See [`assets/skills/repo-harness-issue-flow/SKILL.md`](../assets/skills/repo-harness-issue-flow/SKILL.md).
+- **Project PM & board workflow**: GitHub issues and PRs hold task identity, claims, dependencies, review records and merge proof. See [`docs/reference-configs/agentic-development-flow.md`](reference-configs/agentic-development-flow.md).
 - **Product Spec (`docs/spec.md`)**: The repository's concise product outcome, human interruption gates, and non-goals. Holds a `Medium` independent review floor.
 - **ADR (`docs/adr/ADR-*.md`)**: In-force cross-module architectural contracts (`archcontext.adr/v1`) recording durable invariants and dated `## Retired Options` rather than duplicating mutable code config tables.
 - **Fact home**: The single authoritative location for each class of durable fact (`SKILL.md` § Where each fact lives).

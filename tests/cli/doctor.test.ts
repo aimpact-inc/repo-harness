@@ -1488,11 +1488,11 @@ describe('doctor skill projection', () => {
     fs.mkdirSync(path.join(source, 'assets/skill-commands'), { recursive: true });
     fs.cpSync(path.join(root, 'assets/skill-commands/manifest.json'), path.join(source, 'assets/skill-commands/manifest.json'));
     fs.cpSync(path.join(root, 'assets/workflow-contract.v1.json'), path.join(source, 'assets/workflow-contract.v1.json'));
-    fs.cpSync(path.join(root, 'assets/skills/repo-harness-cross-review'), path.join(source, 'assets/skills/repo-harness-cross-review'), { recursive: true });
+    fs.cpSync(path.join(root, 'assets/skills/repo-harness-product'), path.join(source, 'assets/skills/repo-harness-product'), { recursive: true });
     fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '0.20.0' }));
-    const destination = path.join(home, '.codex/skills/repo-harness-cross-review');
+    const destination = path.join(home, '.codex/skills/repo-harness-product');
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    return { source: path.join(source, 'assets/skills/repo-harness-cross-review'), destination,
+    return { source: path.join(source, 'assets/skills/repo-harness-product'), destination,
       // A PATH without `pi` keeps the default selection independent of the host.
       env: { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun'), PATH: '/usr/bin:/bin' } };
   }
@@ -1511,7 +1511,7 @@ describe('doctor skill projection', () => {
       expect(result.id).toBe('skill-projection');
       expect(result.detail).toContain(`${f.destination}: ${state}`);
       expect(result.detail).toMatch(DEFAULT_FIX_LINE);
-      expect(result.detail).toContain(path.join(home, '.claude/skills/repo-harness-cross-review') + ': missing');
+      expect(result.detail).toContain(path.join(home, '.claude/skills/repo-harness-product') + ': missing');
       expect(result.detail).not.toContain(path.join(home, '.codex/skills/think'));
       if (state === 'stale copy') expect(fs.readFileSync(path.join(f.destination, 'SKILL.md'), 'utf8')).toBe('user change\n');
       if (state === 'dangling link') expect(fs.readlinkSync(f.destination)).toBe(path.join(home, 'missing'));
@@ -1536,25 +1536,25 @@ describe('doctor skill projection', () => {
       if (ledgerDrift) problems.push(`ledger drift; inspect: rh install --state; then run: ${fix}`);
       return `${projection.destination}: ${shown}${problems.length > 0 ? '; ' + problems.join('; ') : ''}`;
     };
-    const crossReview = 'repo-harness-cross-review';
+    const sampleSkill = 'repo-harness-product';
     const allProjections = expectedSkillProjections(catalog.catalog, packageRoot, home, FULL_PLUGINS, f.env);
     const codexProjection = (name: string): SkillProjection => allProjections.find(p => p.host === 'codex' && p.name === name)!;
     const ledgerPath = installStateFixturePath({ HOME: home });
     const cases: { state: string; name: string; ledger?: boolean; setup: (p: SkillProjection) => void }[] = [
-      { state: 'ok link', name: crossReview, setup: p => fs.symlinkSync(p.source, p.destination) },
-      { state: 'dangling link', name: crossReview, setup: p => fs.symlinkSync(path.join(home, 'missing'), p.destination) },
-      { state: 'wrong link', name: crossReview, setup: p => fs.symlinkSync(root, p.destination) },
-      { state: 'ok copy', name: crossReview, setup: p => fs.cpSync(p.source, p.destination, { recursive: true }) },
-      { state: 'stale copy', name: crossReview, setup: p => { fs.cpSync(p.source, p.destination, { recursive: true }); fs.writeFileSync(path.join(p.destination, 'SKILL.md'), 'x\n'); } },
-      { state: 'invalid path type', name: crossReview, setup: p => fs.writeFileSync(p.destination, 'f\n') },
-      { state: 'missing', name: crossReview, setup: () => {} },
+      { state: 'ok link', name: sampleSkill, setup: p => fs.symlinkSync(p.source, p.destination) },
+      { state: 'dangling link', name: sampleSkill, setup: p => fs.symlinkSync(path.join(home, 'missing'), p.destination) },
+      { state: 'wrong link', name: sampleSkill, setup: p => fs.symlinkSync(root, p.destination) },
+      { state: 'ok copy', name: sampleSkill, setup: p => fs.cpSync(p.source, p.destination, { recursive: true }) },
+      { state: 'stale copy', name: sampleSkill, setup: p => { fs.cpSync(p.source, p.destination, { recursive: true }); fs.writeFileSync(path.join(p.destination, 'SKILL.md'), 'x\n'); } },
+      { state: 'invalid path type', name: sampleSkill, setup: p => fs.writeFileSync(p.destination, 'f\n') },
+      { state: 'missing', name: sampleSkill, setup: () => {} },
       // The link is fine; the recorded ledger entry has the wrong type, so only the ledger line differs.
-      { state: 'ok link', name: crossReview, ledger: true, setup: p => {
+      { state: 'ok link', name: sampleSkill, ledger: true, setup: p => {
         fs.symlinkSync(p.source, p.destination);
-        seedRecordedInstall({ HOME: home }, FULL_PLUGINS, 'all', [{ path: p.destination, owner: 'cross-review', committed: { type: 'directory', sha256: hashManagedTree(p.source) } }]);
+        seedRecordedInstall({ HOME: home }, FULL_PLUGINS, 'all', [{ path: p.destination, owner: 'product', committed: { type: 'directory', sha256: hashManagedTree(p.source) } }]);
       } },
       // Last: this case deletes the fixture source for the rest of the test.
-      { state: 'source missing', name: crossReview, setup: p => { fs.cpSync(p.source, p.destination, { recursive: true }); fs.rmSync(p.source, { recursive: true }); } },
+      { state: 'source missing', name: sampleSkill, setup: p => { fs.cpSync(p.source, p.destination, { recursive: true }); fs.rmSync(p.source, { recursive: true }); } },
     ];
     for (const { state, name, ledger, setup } of cases) {
       for (const projection of allProjections) fs.rmSync(projection.destination, { recursive: true, force: true });
@@ -1760,7 +1760,7 @@ describe('doctor skill projection', () => {
     seed(home);
     withEnv({ BUN_INSTALL: path.join(home, '.bun') }, () => {
       const result = runDoctor(CLI_PORTS.doctor, root, 'codex').checks.find(check => check.id === 'skill-projection');
-      expect(result?.detail).toContain(path.join(home, '.codex/skills/repo-harness-cross-review'));
+      expect(result?.detail).toContain(path.join(home, '.codex/skills/repo-harness-product'));
       expect(result?.detail).not.toContain(path.join(home, '.claude/skills'));
     });
   }), DOCTOR_CHECK_TIMEOUT_MS);

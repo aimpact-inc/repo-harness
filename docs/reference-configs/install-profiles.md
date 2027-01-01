@@ -15,9 +15,8 @@ through `ownerForInstallPath`.
 
 | Owner | Surfaces |
 |---|---|
-| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-autopilot`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
+| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture` and `repo-harness-archimap`. |
-| `cross-review` | `repo-harness-cross-review`. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
 | `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
@@ -141,14 +140,13 @@ to read the collapsed `install-profile.remote_only` list.
 On the cloud profile, `rh doctor` reports retained repo-harness Claude
 hook entries and their settings file. There is no targeted `rh` removal
 command for those entries. Doctor shows `na` for the Claude adapter when
-no such entries are present. It reports Antigravity hook checks, `magpie`,
-`herdr-notify-relay` and `board-attention-watcher` as `na`. The switch preserves any existing Codex adapter. Doctor checks
+no such entries are present. It reports Antigravity hook checks, `magpie` and
+`herdr-notify-relay` as `na`. The switch preserves any existing Codex adapter. Doctor checks
 that adapter when configured and reports `na` when it is absent.
 `rh init` reports the Herdr skill readiness as skipped.
 
-A council with Claude seats only is not a cloud substitute: `seats council`
-runs on the local host, which keeps the cross-vendor seats (owner decision,
-#3875). Codex cross-review and `rh review collect` also stay on the local host.
+Independent review and `rh review collect` stay on the local host (owner decision,
+#3875).
 
 ### Claude Code on the Web
 
@@ -173,8 +171,7 @@ Keychain credential to the environment (owner decision, #3875).
 
 The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
 API"). Board, review, and publication operations use GitHub REST (#3880),
-including `rh publication merge` and `rh board merge`. Hand off `rh board post
-disposition` to the local Mac host: it checks the PR target with `gh pr view`.
+including `rh publication merge` and `rh board merge`.
 
 These commands use REST only when the install state records the cloud profile.
 Without that record, readiness reports `provider_unavailable` and names the
@@ -275,8 +272,8 @@ rh update
 
 Two manifest fields control discovery and installation.
 `discoverability: "explicit-only"` keeps a skill installed and blocks implicit
-model invocation: `core` installs `repo-harness-test` and
-`repo-harness-autopilot`, and a model runs one only when the operator names it.
+model invocation: `core` installs `repo-harness-test`, and a model runs it only
+when the operator names it.
 `explicitOnly: true` keeps a skill out of every selection:
 `repo-harness-setup`, `merge-gate` and `herdr` hold it.
 

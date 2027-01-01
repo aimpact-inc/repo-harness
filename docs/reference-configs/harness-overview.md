@@ -7,7 +7,7 @@ layers hold every workflow fact, and each fact has one source. The user-level
 
 | Layer | Question | Source |
 | --- | --- | --- |
-| Flow | Who acts, when, and in what order | `repo-harness-issue-flow` skill |
+| Flow | Who acts, when, and in what order | Project PM and BBS workflow (`rh board`, `rh mail`) |
 | Roles | Which seat runs which model, and which sub-agents it may call | The `seats` section of `~/.repo-harness/config.json`; sub-agent roles in `agents/fleet/` |
 | Tools | How an action runs | Herdr, the review and publication commands, `contract-worktree` |
 
@@ -25,9 +25,8 @@ task state.
 - An integrator merges. Only `rh publication merge` runs this
   step.
 
-The `repo-harness-issue-flow` skill owns the lifecycle, the seats, the
-comment board and the templates. Read `SKILL.md` and its `references/`
-files; this page does not repeat them.
+The project PM and `rh board` commands coordinate the lifecycle, the seats,
+and the issue/PR records.
 
 Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
 its parent issue hold the intent of one batch. The optional
@@ -52,15 +51,14 @@ advice, not a gate. Any host can fill a seat.
 | --- | --- | --- |
 | Orchestrator | Long-lived top-level session, strong reasoning model | Issues, comments and dispatch; no product code |
 | Worker | Capable coding model | One issue's branch and PR |
-| Acceptor | Fresh context, read-only. Use the issue-flow review rule below. | Review threads and the acceptance record |
-| Gap reviewer | Different family from the orchestrator (optional, large batches) | Comments on drafts; no scope decision |
+| Acceptor | Fresh context, read-only. Use the [Review by risk](agentic-development-flow.md#review-by-risk) rule below. | Review threads and the acceptance record |
+| Gap reviewer | Optional independent read-only review on large batches | Comments on drafts; no scope decision |
 
 `rh seats argv <seat>` prints the launch argv of the
-orchestrator, worker and review seats. `agents/fleet/` holds the sub-agent
+worker and review seats. `agents/fleet/` holds the sub-agent
 roles that a seat may call; the installer projects each role to Claude and
-Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
-and the acceptor SOP (§1 and §2.2) select the Low skip, one independent
-review or two parallel reviews. High alone does not require two reviews.
+Codex. [Review by risk](agentic-development-flow.md#review-by-risk)
+selects the Low skip, one independent review or two parallel reviews. High alone does not require two reviews.
 Each review records `model_relation` in its receipt as evidence, not a merge condition.
 
 ## Tools

@@ -8,10 +8,7 @@ import {
   type SeatOverridesV1,
 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
-  AGY_READONLY_SEAT_TOOLS,
-  ALLOWED_SEAT_FLEET_ROLES,
   AgySeatSettingsError,
-  COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
   isCouncilSeat,
   isWorkerSeat,
@@ -25,14 +22,12 @@ import {
   type SeatsConfigV1,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
-import { COUNCIL_ASTRA_PRESETS, resolveCatalogRoute } from '../../core/board/model-catalog';
-import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seats-dispatch/seat-pool';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seats-dispatch/seat-pool';
 import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
-import { type CouncilMember } from '../../core/board/seats-dispatch/planner-consult';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
@@ -117,64 +112,6 @@ export function installedPiProviderExtension(model: string | null, env: NodeJS.P
     }
   }
   return undefined;
-}
-
-interface CouncilRouteOptions {
-  readonly probes?: readonly SeatPoolProbe[];
-  readonly enabledRuntimes?: readonly string[];
-  readonly astraRuntime?: 'pi' | 'codex';
-}
-
-function councilMemberRoute(
-  member: CouncilMember,
-  seats: SeatsConfigV1,
-  env: NodeJS.ProcessEnv,
-  options: CouncilRouteOptions,
-) {
-  const runtime = seats.council?.runtime;
-  const nativeRoute = resolveCatalogRoute(member, 'native');
-  const piRoute = resolveCatalogRoute(member, 'google-ai-ultra') ?? resolveCatalogRoute(member, 'magpie');
-  const requested = member === 'astra' ? options.astraRuntime : undefined;
-  if (runtime !== undefined && requested === undefined) {
-    return runtime === 'pi' && piRoute?.runtime === 'pi' ? piRoute : nativeRoute ?? piRoute!;
-  }
-  // A saved seats section can leave council unset. In that case configuredSeats has no probes.
-  const probes = options.probes ?? (member === 'astra' ? collectSeatPoolSnapshot(env).probes : undefined);
-  if (probes !== undefined) {
-    const routes = member === 'astra'
-      ? COUNCIL_ASTRA_PRESETS.map(preset => resolveCatalogRoute(member, preset))
-      : [nativeRoute, piRoute];
-    const candidates = routes.flatMap(route => route === null || (requested !== undefined && route.runtime !== requested) ? [] : [{
-      ...route, fleet: route.runtime === 'agy' ? [] : ALLOWED_SEAT_FLEET_ROLES.council,
-    }]);
-    const resolved = resolveCatalogRouteFromProbes(`council member ${member}`, candidates, probes, {
-      enabledRuntimes: options.enabledRuntimes,
-      routing: seats.routing,
-      piSubAgentModels: seats.pi_sub_agent_models,
-    });
-    if (resolved.status === 'resolved') return resolved.route;
-    throw new SeatsCommandError('seat_provider_unavailable', resolved.reason);
-  }
-  return nativeRoute ?? piRoute!;
-}
-
-export function resolveCouncilMemberSeat(
-  member: CouncilMember,
-  seats: SeatsConfigV1,
-  env: NodeJS.ProcessEnv,
-  options: CouncilRouteOptions = {},
-): SeatConfigV1 {
-  const selected = councilMemberRoute(member, seats, env, options);
-  const stored = seats.council;
-  const matchesStored = stored !== null && stored.runtime === selected.runtime && stored.model === selected.model;
-  return {
-    runtime: selected.runtime,
-    model: selected.model,
-    advisor_model: null,
-    effort: matchesStored ? stored.effort : (selected.effort ?? null),
-    tools: selected.runtime === 'agy' ? AGY_READONLY_SEAT_TOOLS : (stored?.tools ?? COUNCIL_TOOLS),
-    fleet: selected.runtime === 'agy' ? [] : (stored?.fleet ?? ALLOWED_SEAT_FLEET_ROLES.council),
-  };
 }
 
 export function configuredSeats(

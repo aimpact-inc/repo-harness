@@ -137,11 +137,8 @@ the bound plan and asks for owner confirmation before fetching, setting up
 the worktree, or installing dependencies. The rolling
 `archctx/projection` PR follows its own schedule and merges on green CI.
 
-The orchestrator and a council member from a different model family
-(`rh seats council --issue <release issue> --members <member>`) decide together on the
-host post-release steps: `rh update` on the owner host, the Upgrade steps of the release
-notes, and the relaunch of the orchestrator from
-`rh seats argv orchestrator --repository-id <id>`.
+Confirm the host post-release steps explicitly on the release issue: `rh update`
+on the owner host and the Upgrade steps of the release notes.
 
 ## Webapp Release Shape
 

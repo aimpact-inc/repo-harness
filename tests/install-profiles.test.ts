@@ -78,21 +78,20 @@ const CLI = join(ROOT, 'src/cli/index.ts');
 /** What `all` resolves to on a host without `pi` on PATH. */
 const ALL_PLUGINS = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'platform', 'product'] as const satisfies readonly PluginId[];
 const ALL_WITH_PI = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const satisfies readonly PluginId[];
-/** The plugins with owner probe rows; command plugins have none. */
-const PROBE_PLUGINS = ALL_PLUGINS.filter(id => !isCommandPlugin(id));
+/** The plugins with owner probe rows; command plugins and empty-skill plugins have none. */
+const PROBE_PLUGINS = ALL_PLUGINS.filter(id => !isCommandPlugin(id) && id !== 'cross-review');
 /** The plugins that own host files, including peer-runtime's Claude portal skill. */
-const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'operator');
-const CORE_FACADES = ['repo-harness-autopilot', 'repo-harness-check', 'repo-harness-issue-flow', 'repo-harness-test'];
+const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'operator' && id !== 'cross-review');
+const CORE_FACADES = ['repo-harness-check', 'repo-harness-test'];
 const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
 /** The host roots and skills each plugin owns (the herdr portal ships for Claude only). */
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
   architecture: [['codex', 'repo-harness-architecture'], ['codex', 'repo-harness-archimap']],
-  'cross-review': [['codex', 'repo-harness-cross-review']],
-  'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator']],
+  'peer-runtime': [['claude', 'repo-harness-herdr-portal']],
   platform: [['codex', 'windows-python-first']],
   product: [['codex', 'repo-harness-product'], ['codex', 'repo-harness-feature-tree']],
 };
-const PROVIDER_SKILLS = ['repo-harness-cross-review', 'repo-harness-herdr-portal'];
+const PROVIDER_SKILLS = ['repo-harness-herdr-portal'];
 const FACADE_SOURCES = new Map(loadSkillSurfaceCatalog().packages.flatMap(pkg => (pkg.kind === 'facade' && pkg.source ? [[pkg.name, pkg.source] as const] : [])));
 
 /**
@@ -349,7 +348,9 @@ describe('install selection', () => {
       { path: fleet, owner: 'core', entry: { type: 'file', bytes: readFileSync(fleet) } }]);
     expect(written.map(file => readFileSync(file))).toEqual(before);
 
-    openHostConfigGate({ env }).writePaths([{ path, owner: 'cross-review', entry: { type: 'directory', source: join(ROOT, 'assets/skills/repo-harness-cross-review') } }]);
+    const seedDir = join(env.HOME!, 'seed-cross-review');
+    writeTree(seedDir, { 'SKILL.md': '# Newer release\n' });
+    openHostConfigGate({ env }).writePaths([{ path, owner: 'cross-review', entry: { type: 'directory', source: seedDir } }]);
     expect(existsSync(join(path, '.repo-harness-owner.json'))).toBe(false);
     const receipt = ownedPath(env, path)!;
     expect(receipt.owner).toBe('cross-review');
@@ -1030,7 +1031,7 @@ describe('install selection', () => {
       expect(recorded.kept.map(entry => entry.id), label).toEqual(reason === null ? [] : [id]);
       expect(installStateCode(() => resolveRecordedSelection({ selection: [id], plugins: versions([id]).plugins }, target, env)), label)
         .toBe(reason === null ? undefined : 'install_plugin_unavailable');
-      if (reason === null && isCommandPlugin(id)) {
+      if (reason === null && (isCommandPlugin(id) || id === 'cross-review')) {
         expect(installStateStatus({ ...core, ...versions([id]), selection: [id] }, env).probes[id], label).toBeUndefined();
       } else if (reason === null) {
         // The probe of a skill plugin needs only the root of the target's host.
@@ -1197,8 +1198,8 @@ describe('install selection', () => {
   test('a writer reaches the Pi skill root only when pi is selected', () => {
     const rows = [
       { name: 'pi absent: the old Herdr copy stays the only Pi entry', pi: false, entries: ['herdr'] },
-      { name: 'pi selected: Mermaid, cross-review and Herdr project into the Pi root without Waza', pi: true,
-        entries: ['herdr', 'mermaid', 'repo-harness-cross-review'] },
+      { name: 'pi selected: Mermaid and Herdr project into the Pi root without Waza', pi: true,
+        entries: ['herdr', 'mermaid'] },
     ];
     for (const row of rows) withHome((base) => {
       const env = row.pi ? withPi(base) : base;
@@ -1210,7 +1211,7 @@ describe('install selection', () => {
         gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
         gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
       });
-      for (const skill of [...WAZA_SKILLS, 'repo-harness-cross-review']) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
+      for (const skill of WAZA_SKILLS) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
       rmSync(join(env.HOME!, '.claude', 'skills', 'repo-harness-herdr-portal'), { recursive: true });
       const bin = join(env.HOME!, 'fake-bin');
       const bunxLog = join(env.HOME!, 'bunx.log');
@@ -1391,8 +1392,8 @@ describe('install selection', () => {
       writeManagedHostSurfaces(env, ALL_PLUGINS);
       if (!userSections) writeConfigs();
       const lock = skillLock(env);
-      stageSkill(env, join(env.HOME!, '.agents', 'skills', 'repo-harness-cross-review'), 'cross-review', '# owned staging skill\n', first.backup_root, { path: lock, content: `${JSON.stringify({ version: 3, skills: {
-        'repo-harness-cross-review': { source: 'repo-harness' },
+      stageSkill(env, join(env.HOME!, '.agents', 'skills', 'repo-harness-herdr-portal'), 'peer-runtime', '# owned staging skill\n', first.backup_root, { path: lock, content: `${JSON.stringify({ version: 3, skills: {
+        'repo-harness-herdr-portal': { source: 'repo-harness' },
         'user-skill': { source: 'user/repo' },
       } }, null, 2)}\n` });
       applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'), first);
@@ -1429,7 +1430,7 @@ describe('install selection', () => {
       expect([settings.permissions.allow.includes('Bash(ls)'), settings.allowedTools, settings.hooks], name).toEqual([true, ['Read'], buildManagedHooks('claude', env)]);
       const lockState = JSON.parse(readFileSync(lock, 'utf-8'));
       expect(lockState.skills['user-skill'], name).toEqual({ source: 'user/repo' });
-      expect(lockState.skills['repo-harness-cross-review'] !== undefined, name).toBe(keep.includes('cross-review'));
+      expect(lockState.skills['repo-harness-herdr-portal'] !== undefined, name).toBe(keep.includes('peer-runtime'));
       expect(installStateStatus(state, env).drift.status, name).toBe('consistent');
     });
   }, 60_000);
@@ -1512,7 +1513,7 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['seats council', 'board dispatch', 'board attention start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['board dispatch', 'board attention start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();
@@ -2024,7 +2025,7 @@ describe('skill projection ownership', () => {
     writePath(join(packageRoot, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '0.20.0' }));
     mkdirSync(join(packageRoot, 'assets/skill-commands'), { recursive: true });
     cpSync(join(ROOT, 'assets/skill-commands/manifest.json'), join(packageRoot, 'assets/skill-commands/manifest.json'));
-    for (const skill of ['repo-harness-cross-review', 'repo-harness-herdr-portal']) {
+    for (const skill of ['repo-harness-herdr-portal']) {
       cpSync(join(ROOT, 'assets/skills', skill), join(packageRoot, 'assets/skills', skill), { recursive: true });
     }
     return packageRoot;
@@ -2046,8 +2047,8 @@ describe('skill projection ownership', () => {
       const linked = mode === 'global' || mode === 'global-alias';
       const activeEnv = { ...env, REPO_HARNESS_LINK_INSTALLED_COPIES: mode === 'explicit-copy' ? '0' : '1' };
       openHostConfigGate({ env }).writePaths([{ path: canonical, owner: 'core', entry: { type: 'symlink', target: packageRoot } }]);
-      const paths = ['.claude', '.codex'].map(host => join(env.HOME!, host, 'skills/repo-harness-cross-review'));
-      for (const dest of [...paths, join(env.HOME!, '.claude/skills/repo-harness-herdr-portal')]) rmSync(dest, { recursive: true, force: true });
+      const paths = [join(env.HOME!, '.claude/skills/repo-harness-herdr-portal')];
+      for (const dest of paths) rmSync(dest, { recursive: true, force: true });
       const transaction = beginInstallHostTransaction(installProfileTransactionPaths(activeEnv), activeEnv);
       try {
         expect(syncCrossReviewSkills(selectedSource, 'both', activeEnv, undefined, transaction.backup_root).every(step => step.status === 'ok')).toBe(true);
@@ -2056,8 +2057,8 @@ describe('skill projection ownership', () => {
           const record = ownedPath(activeEnv, dest);
           expect(record?.committed.type).toBe(linked ? 'symlink' : 'directory');
           expect(lstatSync(dest).isSymbolicLink()).toBe(linked);
-          if (linked) expect(readlinkSync(dest)).toBe(join(packageRoot, 'assets/skills/repo-harness-cross-review'));
-          expect(readFileSync(join(dest, 'SKILL.md'), 'utf8')).toBe(readFileSync(join(packageRoot, 'assets/skills/repo-harness-cross-review/SKILL.md'), 'utf8'));
+          if (linked) expect(readlinkSync(dest)).toBe(join(packageRoot, 'assets/skills/repo-harness-herdr-portal'));
+          expect(readFileSync(join(dest, 'SKILL.md'), 'utf8')).toBe(readFileSync(join(packageRoot, 'assets/skills/repo-harness-herdr-portal/SKILL.md'), 'utf8'));
         }
         expect(installStateStatus(state, activeEnv).drift.surface_drift).toEqual([]);
         expect(readInstallState(activeEnv)).toEqual(state);
@@ -2090,8 +2091,6 @@ describe('skill projection ownership', () => {
     expect(pi.created).toBe(true);
     openHostConfigGate({ env }).writePaths([{ path: canonical, owner: 'core', entry: { type: 'symlink', target: packageRoot } }]);
     const paths = [
-      ...['.claude', '.codex'].map(host => join(env.HOME!, host, 'skills/repo-harness-cross-review')),
-      join(env.HOME!, '.pi/agent/skills/repo-harness-cross-review'),
       join(env.HOME!, '.claude/skills/repo-harness-herdr-portal'),
     ];
     for (const dest of paths) rmSync(dest, { recursive: true, force: true });
@@ -2116,17 +2115,17 @@ describe('skill projection ownership', () => {
     const { source } = writeManagedHostSurfaces(env, ALL_PLUGINS);
     mkdirSync(join(source, 'assets/skill-commands'), { recursive: true });
     cpSync(join(ROOT, 'assets/skill-commands/manifest.json'), join(source, 'assets/skill-commands/manifest.json'));
-    const paths = ['.claude', '.codex'].map(host => join(env.HOME!, host, 'skills/repo-harness-cross-review'));
-    cpSync(join(ROOT, 'assets/skills/repo-harness-cross-review'), join(source, 'assets/skills/repo-harness-cross-review'), { recursive: true });
+    const paths = [join(env.HOME!, '.claude/skills/repo-harness-herdr-portal')];
+    cpSync(join(ROOT, 'assets/skills/repo-harness-herdr-portal'), join(source, 'assets/skills/repo-harness-herdr-portal'), { recursive: true });
     for (const path of paths) rmSync(path, { recursive: true, force: true });
     discardRemovedFixtureRecords(env);
-    for (const path of paths) { mkdirSync(dirname(path), { recursive: true }); symlinkSync(join(source, 'assets/skills/repo-harness-cross-review'), path); }
+    for (const path of paths) { mkdirSync(dirname(path), { recursive: true }); symlinkSync(join(source, 'assets/skills/repo-harness-herdr-portal'), path); }
     const before = readFileSync(hostConfigPaths(env).ledger);
     expect(syncCrossReviewSkills(source, 'both', env).some(step => step.status === 'failed')).toBe(true);
     expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(before);
     for (const path of paths) {
       expect(ownedPath(env, path)).toBeNull();
-      expect(readlinkSync(path)).toBe(join(source, 'assets/skills/repo-harness-cross-review'));
+      expect(readlinkSync(path)).toBe(join(source, 'assets/skills/repo-harness-herdr-portal'));
     }
   }));
 
@@ -2161,16 +2160,16 @@ describe('skill projection ownership', () => {
   test('a hand-made package link never repairs a stale directory record', () => withHome(env => {
     const { source } = writeManagedHostSurfaces(env, ALL_PLUGINS);
     const packageRoot = packageAt(env.HOME!, source);
-    const paths = ['.claude', '.codex'].map(host => join(env.HOME!, host, 'skills/repo-harness-cross-review'));
+    const paths = [join(env.HOME!, '.claude/skills/repo-harness-herdr-portal')];
     for (const path of paths) rmSync(path, { recursive: true, force: true });
     discardRemovedFixtureRecords(env);
-    openHostConfigGate({ env }).writePaths(paths.map(path => ({ path, owner: 'cross-review', entry: { type: 'directory' as const, source: join(packageRoot, 'assets/skills/repo-harness-cross-review') } })));
+    openHostConfigGate({ env }).writePaths(paths.map(path => ({ path, owner: 'peer-runtime', entry: { type: 'directory' as const, source: join(packageRoot, 'assets/skills/repo-harness-herdr-portal') } })));
     const before = paths.map(path => ownedPath(env, path));
-    for (const path of paths) { rmSync(path, { recursive: true }); symlinkSync(join(packageRoot, 'assets/skills/repo-harness-cross-review'), path); }
+    for (const path of paths) { rmSync(path, { recursive: true }); symlinkSync(join(packageRoot, 'assets/skills/repo-harness-herdr-portal'), path); }
     expect(syncCrossReviewSkills(ROOT, 'both', env).some(step => step.status === 'failed')).toBe(true);
     for (const [index, path] of paths.entries()) {
       expect(ownedPath(env, path)).toEqual(before[index]);
-      expect(readlinkSync(path)).toBe(join(packageRoot, 'assets/skills/repo-harness-cross-review'));
+      expect(readlinkSync(path)).toBe(join(packageRoot, 'assets/skills/repo-harness-herdr-portal'));
     }
   }));
 

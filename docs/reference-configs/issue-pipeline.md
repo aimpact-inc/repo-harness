@@ -18,9 +18,8 @@ This contract sets the stop rules, the evidence handoff and the write rules.
 ## Writes
 
 - One coordinator posts to GitHub. Workers are read-only and never post.
-- Posting follows the board rules in `repo-harness-issue-flow`
-  (`references/board.md`): claim first, read back after every post, and never
-  retry an uncertain post without a read.
+- Claim first, read back after every post, and never retry an uncertain post
+  without a read.
 - This pipeline never merges, deploys or closes the issue.
 
 ## Triage

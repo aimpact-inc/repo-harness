@@ -102,7 +102,7 @@
       "discoverability": "profile-facade",
       "requires": [],
       "mutatesRepoByDefault": true,
-      "summary": "Canonical rule owner for PRD drafting and native Goal-session preparation from repo-harness planning artifacts. Backlog ordering, issue splitting and dispatch belong to repo-harness-issue-flow.",
+      "summary": "Canonical rule owner for PRD drafting and native Goal-session preparation from repo-harness planning artifacts.",
       "retirementCandidate": null,
       "audience": "bot"
     },
@@ -127,46 +127,6 @@
       "audience": "worker"
     },
     {
-      "name": "repo-harness-issue-flow",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-issue-flow",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "core",
-      "explicitOnly": false,
-      "discoverability": "profile-facade",
-      "requires": [],
-      "mutatesRepoByDefault": true,
-      "summary": "Runs GitHub issue and PR driven development with agents. The orchestrator splits work by architecture module into issues with dependencies and boundaries, dispatches workers, and follows PRs and CI. A worker delivers one issue as one PR.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
-      "name": "repo-harness-autopilot",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-autopilot",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "core",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Explicit owner-local control and status entrypoint for repository auto-pilot (rh autopilot start|stop|status, watcher check, and parked-item inspection).",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
       "name": "repo-harness-cloud-bridge",
       "kind": "facade",
       "source": "assets/skills/repo-harness-cloud-bridge",
@@ -182,7 +142,7 @@
       "discoverability": "profile-facade",
       "requires": [],
       "mutatesRepoByDefault": false,
-      "summary": "Cloud-profile bridge for Claude hosted containers: maps available vs remote_only rh commands, enforces cloud token and GraphQL boundaries, and hands off local-host seat, council and cross-review work via Remote Control.",
+      "summary": "Cloud-profile bridge for Claude hosted containers: maps available vs remote_only rh commands, enforces cloud token and GraphQL boundaries, and hands off local-host seat work via Remote Control.",
       "retirementCandidate": null,
       "audience": "bot"
     },
@@ -247,26 +207,6 @@
       "audience": "worker"
     },
     {
-      "name": "repo-harness-cross-review",
-      "kind": "provider-skill",
-      "source": "assets/skills/repo-harness-cross-review",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "cross-review",
-      "explicitOnly": false,
-      "discoverability": "cross-model",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Route cross-model acceptance review to rh board review for an issue-flow PR, or publish a review a seat already did through rh review publish or collect.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
       "name": "repo-harness-herdr-portal",
       "kind": "provider-skill",
       "source": "assets/skills/repo-harness-herdr-portal",
@@ -280,26 +220,6 @@
       "requires": [],
       "mutatesRepoByDefault": false,
       "summary": "Start or reuse a named Claude CLI worker in a visible Herdr pane from a Claude Code session (App Code tab first), return its portal record, then coordinate through Claude Code cross-session messaging.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
-      "name": "repo-harness-orchestrator",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-orchestrator",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "antigravity"
-      ],
-      "owner": "peer-runtime",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [
-        "herdr"
-      ],
-      "mutatesRepoByDefault": false,
-      "summary": "Explicit-invoke start of the orchestrator seat of the cwd repository in a new tab of its Herdr space, from rh seats argv; refuses a second live orchestrator of the repository.",
       "retirementCandidate": null,
       "audience": "bot"
     },
@@ -406,8 +326,8 @@
     },
     {
       "name": "repo-harness-sprint",
-      "replacement": "repo-harness-issue-flow",
-      "note": "Retired Sprint execution facade. Use repo-harness-issue-flow to order and run GitHub issue work."
+      "replacement": null,
+      "note": "Retired Sprint execution facade. Order and run GitHub issue work directly through the project PM/BBS workflow and rh board commands."
     },
     {
       "name": "repo-harness-goal",
@@ -456,8 +376,8 @@
     },
     {
       "name": "claude-review",
-      "replacement": "repo-harness-cross-review",
-      "note": "Retired exclusive CLI/schema/host/session; use rh review with fleet deep-reasoner task-agent. No alias; drain old sessions with the previous version and archive old receipts."
+      "replacement": null,
+      "note": "Retired exclusive CLI/schema/host/session; use rh board review or rh review directly. No alias; drain old sessions with the previous version and archive old receipts."
     },
     {
       "name": "repo-harness-plan",
@@ -467,7 +387,7 @@
     {
       "name": "repo-harness-advisor",
       "replacement": null,
-      "note": "The advisor seat was removed in #4357 with no replacement. The orchestrator plans, and a gatekeeper from a different model family signs a joint decision.",
+      "note": "The advisor seat was removed in #4357 with no replacement.",
       "cleanup": [
         {
           "actionId": "retired-skill-facades",
@@ -538,6 +458,59 @@
             "sha256:a689e47d274714d7aa74b3e0b61e198c640a80467912a6080e59e043a7b2e174",
             "sha256:d8814a75d59c0cb5db2d93f19d8892da942c2384ff808b82422a003fc310d609",
             "sha256:eeeca6964eec8af2a31d986f70fbd0265b4606b3968d84134da2bc1fb6ce1a32"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repo-harness-issue-flow",
+      "replacement": null,
+      "note": "Retired legacy issue-flow skill in 0.47.0 with no replacement; use the project PM/BBS workflow and direct rh board commands.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:8523f24b76c1cdfc3d2082cc81fb63ce2543d4f33b83e1368d83f943ed66985f",
+            "sha256:d40c1b74d7be0d291685d5d7752d97e4ed811698567fe26394b0eb3aa2ab8995"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repo-harness-autopilot",
+      "replacement": null,
+      "note": "Retired legacy autopilot skill in 0.47.0 with no replacement.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:4e8933346b2d9a04a6be05f3778fc1d462cbf3df43e9dd2d6ef55e4c9b382b48"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repo-harness-cross-review",
+      "replacement": null,
+      "note": "Retired legacy cross-review skill in 0.47.0 with no replacement; use rh board review or rh review directly.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:b0de31df1e2cf8f33fc4da6b3a52e7dd09c2c5bb1d24fafae972d96c53d907b6"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repo-harness-orchestrator",
+      "replacement": null,
+      "note": "Retired legacy orchestrator skill in 0.47.0 with no replacement.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:231ff026952fcc3477333e4673911aadd30edaa2fb5d5dae5c5c78b4a28ee3fb"
           ]
         }
       ]

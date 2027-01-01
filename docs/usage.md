@@ -208,8 +208,8 @@ an explicit operation in the selected checkout.
 For long-running product loops, keep discovery and engineering-plan judgment with
 the parent agent before Codex loops on execution: the parent runs a direction
 pass, completes P1/P2/P3 and freezes the accepted direction into an
-upper-layer PRD under `docs/prds/`, then orders GitHub issues through
-`repo-harness-issue-flow`. The issue and PR are the durable execution queue, so a
+upper-layer PRD under `docs/prds/`, then orders GitHub issues on the board.
+The issue and PR are the durable execution queue, so a
 resumed Goal session never reinterprets the original chat. See
 [`agentic-development-flow.md`](reference-configs/agentic-development-flow.md).
 
@@ -341,7 +341,7 @@ for an open PR from that branch. Open it manually only if it is missing.
 
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested
-PRD or Goal work, [repo-harness-issue-flow](../assets/skills/repo-harness-issue-flow/SKILL.md)
+PRD or Goal work, `rh board` and the project PM
 for issue backlog splitting and dispatch, and [repo-harness-check](../assets/skill-commands/repo-harness-check/SKILL.md)
 for scope and recorded verification.
 
@@ -756,8 +756,7 @@ state: `supervisor_not_running`, `supervisor_key_unreadable`,
 `supervisor_key_rejected`, `home_access_ended`, `home_access_denied` or
 `home_unavailable`. A seat gets `home_caller_forbidden`. `home_access_denied`
 means that no registered repository has an observed journal that the service can
-verify. `rh board attention start --parent <n>` in a registered repository starts
-the observation.
+verify.
 
 ### Desktop conversation
 
@@ -940,9 +939,6 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | Requested PRD drafting or Goal preparation |
 | `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
-| `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split by module, dispatch workers, follow PRs and CI |
-| `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
-| `repo-harness-cross-review` | Bot | Generic review; direct advisory runtime retired |
 | `repo-harness-setup` | Worker | Assigned install, migration, repair or scaffold |
 | `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
@@ -950,7 +946,7 @@ control context loading. They do not add a host permission boundary.
 | `windows-python-first` | Worker | Native Windows file, text and shell work through Python |
 
 Planning is merged into `repo-harness-check`. No separate planning alias remains.
-`repo-harness-test` and `repo-harness-autopilot` install
+`repo-harness-test` installs
 with `core`; `repo-harness-architecture` installs with `architecture`. Both host switches
 prohibit implicit invocation, so a model runs an explicit-only skill only when
 the operator names it.

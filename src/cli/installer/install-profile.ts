@@ -1198,7 +1198,11 @@ function probeOwners(plugins: readonly PluginId[], env: NodeJS.ProcessEnv, refus
   for (const id of plugins) {
     if (isCommandPlugin(id)) continue;
     if (id === 'pi') probes.pi = probePi(env);
-    else probes[id] = probe({ skills: completeHostSkillSetEvidence(home, hosts, ownedProbeSkills(catalog, id, profile), env, refused) });
+    else {
+      const skills = ownedProbeSkills(catalog, id, profile);
+      if (skills.length === 0) continue;
+      probes[id] = probe({ skills: completeHostSkillSetEvidence(home, hosts, skills, env, refused) });
+    }
   }
   return probes;
 }

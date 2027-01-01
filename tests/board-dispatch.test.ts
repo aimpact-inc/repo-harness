@@ -859,8 +859,6 @@ test('the packet carries the worker Authority line, and templates.md quotes the 
   expect(tasks[0]).not.toContain('hc send');
   expect(tasks[0]).not.toContain('--thread-id');
   expect(tasks[0]).toContain(`Authority: ${WORKER_AUTHORITY}`);
-  const templates = readFileSync(join(import.meta.dir, '..', 'assets/skills/repo-harness-issue-flow/references/templates.md'), 'utf8');
-  expect(templates).toContain(`\nAuthority: ${WORKER_AUTHORITY}\n`);
 });
 
 test('a tab failure before the request releases the claim; an ambiguous one keeps it and reports launch_unknown', async () => {

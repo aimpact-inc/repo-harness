@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
-import { WORKTREE_SECTION, orchestratorCardSection } from './session-context';
+import { WORKTREE_SECTION } from './session-context';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
-import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
+import { runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runSubagentContext } from './subagent-context';
@@ -107,7 +107,7 @@ function sessionSeat(context: HookHandlerContext, binding: MailboxClientResponse
   return { seat: assignment.role, repository: assignment.repository_id };
 }
 
-function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): SessionContextSection | null {
+function antigravitySeatBrief(context: HookHandlerContext): SessionContextSection | null {
   const seatValue = context.env[SEAT_ENV];
   const toolList = context.env.REPO_HARNESS_SEAT_TOOLS;
   if (context.identity.host !== 'antigravity' || seatValue === undefined || toolList === undefined) return null;
@@ -125,7 +125,7 @@ function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): S
   return { ...section, content: agySeatBrief(seat, {
     runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools, fleet: [],
     ...(harness === undefined ? {} : { harness }),
-  }, undefined, withCard) };
+  }, undefined) };
 }
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
@@ -133,10 +133,7 @@ function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const identity = sessionSeat(context, binding);
   const seatDiagnostic = seatSessionDiagnostic(context, binding, identity);
   const sections: SessionContextSection[] = [WORKTREE_SECTION];
-  const withCard = identity?.seat === 'orchestrator'
-    && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
-  if (withCard) sections.push(orchestratorCardSection(context.identity.host));
-  const seatBrief = antigravitySeatBrief(context, withCard);
+  const seatBrief = antigravitySeatBrief(context);
   if (seatBrief) sections.push(seatBrief);
   const notice = collectArchitectureNotice(
     context.repoRoot,
