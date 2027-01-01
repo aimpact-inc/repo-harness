@@ -239,17 +239,6 @@ export function EnvironmentOverview(props: EnvironmentOverviewProps) {
         </View>
       </Card>
 
-      <If when={props.onOpenTools}>
-        <Item testID="environment-open-tools" variant="outline" onPress={props.onOpenTools}>
-          <ItemMedia variant="icon"><Icon name="sparkles" class="size-4 text-muted-foreground" /></ItemMedia>
-          <ItemContent class="gap-0.5">
-            <ItemTitle>{t("nav.tools")}</ItemTitle>
-            <ItemDescription>{t("tools.scope")}</ItemDescription>
-          </ItemContent>
-          <ItemActions><Icon name="chevron-right" class="size-3.5 text-muted-foreground" /></ItemActions>
-        </Item>
-      </If>
-
       <Item
         testID="environment-open-repository"
         variant="outline"

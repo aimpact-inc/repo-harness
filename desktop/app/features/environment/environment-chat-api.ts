@@ -228,6 +228,7 @@ export function createEnvironmentChat(
   const rechecks = signal<ReadonlyMap<string, EnvironmentChatRecheckV1>>(new Map());
 
   let inFlight = false;
+  let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let readCtrl: AbortController | null = null;
   let generation = 0;
@@ -240,6 +241,7 @@ export function createEnvironmentChat(
   };
 
   const readNow = (sid: string) => {
+    if (disposed) return;
     stopPolling();
     const gen = generation;
     const ctrl = new AbortController();
@@ -288,7 +290,7 @@ export function createEnvironmentChat(
     const sid = sessionId();
     const rt = runtime();
     const chosen = model();
-    if (inFlight || text === "" || environmentChatTextTooLongForSend(text)) return;
+    if (disposed || inFlight || text === "" || environmentChatTextTooLongForSend(text)) return;
     if (sid === null && rt === null) return;
     const action = repair();
     inFlight = true;
@@ -308,6 +310,7 @@ export function createEnvironmentChat(
     void ports.send(body).then(
       (answer) => {
         inFlight = false;
+        if (disposed) return;
         batch(() => {
           sending.set(false);
           if (answer.state === "ok") {
@@ -325,6 +328,7 @@ export function createEnvironmentChat(
       },
       () => {
         inFlight = false;
+        if (disposed) return;
         batch(() => {
           sending.set(false);
           failure.set({ state: "unreachable" });
@@ -335,10 +339,11 @@ export function createEnvironmentChat(
 
   const abort = () => {
     const sid = sessionId();
-    if (sid === null || aborting()) return;
+    if (disposed || sid === null || aborting()) return;
     aborting.set(true);
     void ports.abort(sid, OperatorHost.randomUuid()).then(
       (answer) => {
+        if (disposed) return;
         batch(() => {
           aborting.set(false);
           if (answer.state !== "ok") failure.set(answer);
@@ -346,6 +351,7 @@ export function createEnvironmentChat(
         readNow(sid);
       },
       () => {
+        if (disposed) return;
         batch(() => {
           aborting.set(false);
           failure.set({ state: "unreachable" });
@@ -402,6 +408,7 @@ export function createEnvironmentChat(
       });
     },
     dispose: () => {
+      disposed = true;
       generation += 1;
       stopPolling();
     },

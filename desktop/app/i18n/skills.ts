@@ -1,5 +1,12 @@
 export const en = {
   'setup.nativeTools.title': "Native tool metadata",
+  'tools.tab.skills': 'Skills',
+  'tools.tab.mcp': 'MCP',
+  'tools.tab.connectors': 'Connectors',
+  'tools.scope.machine': 'This machine',
+  'tools.scope.project': 'Selected project',
+  'tools.project.none': 'Select a project to read its declarations.',
+  'tools.connectors.unavailable': 'Connector connections are not verified here. Native plug-in metadata is shown below; no connector setup is available.',
   'tools.scope': 'Standard global metadata and selected project declarations; effective tools and connected accounts are not verified.',
   'tools.project.title': 'Project declarations · {project}',
   'tools.project.note': 'Standard project files only. Direct folder IDs and configured MCP declarations do not verify native trust, enablement, validity, connections or effective availability. Antigravity MCP is CLI configuration metadata.',
@@ -56,6 +63,13 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'setup.nativeTools.title': "原生工具元数据",
+  'tools.tab.skills': 'Skills',
+  'tools.tab.mcp': 'MCP',
+  'tools.tab.connectors': '连接器',
+  'tools.scope.machine': '本机',
+  'tools.scope.project': '当前项目',
+  'tools.project.none': '请选择项目以读取其声明。',
+  'tools.connectors.unavailable': '这里无法验证连接状态。下方仅显示原生插件元数据，暂不提供连接器配置。',
   'tools.scope': '标准全局元数据及当前项目声明；实际可用工具和连接账号尚未验证。',
   'tools.project.title': '项目声明 · {project}',
   'tools.project.note': '仅标准项目文件。直接技能目录 ID 和 MCP 声明不代表原生信任、启用、有效、连接或实际可用。Antigravity MCP 为 CLI 配置元数据。',
