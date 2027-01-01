@@ -101,7 +101,7 @@ export function FactoryCampus(props: {
         </If>
       </View>
       <View
-        class={props.full ? "flex-1 flex-row overflow-hidden rounded-lg" : "h-[480px] flex-row overflow-hidden rounded-lg"}
+        class={props.full ? "flex-1 flex-row overflow-hidden rounded-lg" : "h-120 flex-row overflow-hidden rounded-lg"}
         style={{ backgroundColor: colors.night }}
       >
         <View class="relative flex-1 min-w-0 overflow-hidden">
@@ -233,7 +233,7 @@ export function FactoryCampus(props: {
               </Each>
             </Scroll>
           </View>
-          <Scroll class="max-h-[48%] rounded-md" contentClass="p-2 gap-1" style={{ backgroundColor: colors.ink }}>
+          <Scroll class="rounded-md" contentClass="p-2 gap-1" style={{ backgroundColor: colors.ink, maxHeight: "48%" }}>
             <Text class="text-xs font-semibold" style={{ color: colors.paper }}>
               {t("campus.recent")}
             </Text>

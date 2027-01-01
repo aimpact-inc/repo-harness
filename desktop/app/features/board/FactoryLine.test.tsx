@@ -63,6 +63,7 @@ describe("the Line on Progress", () => {
     await app.press("id:board-view-campus");
     await app.waitFor("id:line-play");
     await app.wait(100);
+    expect(app.layout("id:campus-map")!.height).toBeGreaterThan(0);
     expect(app.texts("id:campus-active")).toEqual([translate("en", "campus.active", {count:2})]);
     expect(app.texts("id:campus-missing")).toEqual([translate("en", "campus.noData", {count:1})]);
     expect(app.texts("id:campus-repo-" + offline).join(" ")).toContain(translate("en","line.reason.day_read_failed"));
