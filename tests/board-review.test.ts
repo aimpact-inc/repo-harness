@@ -550,9 +550,10 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
   expect(text).toContain('Write at most five P3 notes, one line each.');
   expect(text).toContain('End your last reply with the line RECEIPT-JSON');
   expect(parseReviewPacket(text)).toEqual({ pr: 1, head_sha: SHA, seat: 'gatekeeper', tier: 'high', round: 2 });
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the reviewer of'))?.seat).toBe('reviewer');
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the gatekeeper-deep of'))).toBeNull();
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the worker of'))).toBeNull();
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the reviewer for'))?.seat).toBe('reviewer');
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the gatekeeper-deep for'))).toBeNull();
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the worker for'))).toBeNull();
+  expect(parseReviewPacket(text.replace('for the project PM.', 'of repo-harness-issue-flow.'))).toBeNull();
   // An earlier acceptance record counts for the round; a round-2 record without confined carry caps at round 3.
   const r = (round: number) => comment(`repo-harness acceptance record\nSeat: gatekeeper\nTier: medium\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| ${round} | pi (gpt-6.1-sol), read-only | \`${OLD}\` | FAIL: 1 P1 |\n\nModel relation: different-family\n\nFindings:\n\n- P1 F1 at src/a.ts:1: trigger: run; bug -> fix`);
   expect(start(page(r(1))).round).toBe(2);
@@ -582,8 +583,8 @@ test.each([
   const decision = { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier, round, seats: [start], writer_models: [], writer_family: null } as const;
   const packet = reviewPacket(decision, start, 'pi');
   expect(packet.split('\n').slice(0, 2)).toEqual([
-    `Task: review PR #1 at head ${SHA} (tier ${tier}, round ${round}), as the ${seat} of repo-harness-issue-flow.`,
-    `The worktree is at that head. ${scope}`,
+    `Task: review PR #1 at head ${SHA} (tier ${tier}, round ${round}), as the ${seat} for the project PM.`,
+    `The worktree is at that head. ${scope} Use applicable Feature Tree acceptance and ADRs as the evidence contract.`,
   ]);
   expect(parseReviewPacket(packet)).toEqual({ pr: 1, head_sha: SHA, seat, tier, round });
 });
