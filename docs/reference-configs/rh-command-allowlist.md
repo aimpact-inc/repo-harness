@@ -109,7 +109,6 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 +    ],
 +    not_match = [
 +        "rh board --parent 3968 --json",
-+        "rh board migrate-dependencies --parent 3968 --apply --plan deadbeef",
 +    ],
 +)
 +
@@ -328,7 +327,6 @@ The first two rows are explicitly denied (`permissions.deny` on Claude Code; `de
 | Broad parent prefixes | `Bash(rh *)`, `Bash(rh board *)`, `Bash(rh board --parent *)`, `Bash(rh review *)`, `Bash(rh publication *)`, `Bash(rh worktrees *)` (and Codex `["rh"]`, `["rh", "board"]`, `["rh", "review"]`, `["rh", "publication"]`, `["rh", "worktrees"]`) | Excluded (prompts) | Bare family prefixes match excluded siblings. |
 | Review grant mutations | `rh review admit`, `rh review revoke` | Excluded (prompts) | Trusted-Bot grant admission and revocation (`src/effects/admission/control-admission.ts`). |
 | Worktree remote push | `rh worktrees ship` | Excluded (prompts) | Pushes branches and opens PRs (`CLAUDE.md` requires task authorization for push; `GITHUB_WRITE_COMMANDS` in `src/core/board/seats-dispatch/seat-launch-runtimes.ts` does not block `rh worktrees ship` on no-`gh` seats). |
-| Non-rule-2 board utilities | `rh board migrate-dependencies` | Excluded (prompts) | Outside everyday rule 2 execution; omitted for minimal privilege. |
 | I1 (credentials, tokens, secrets) | `security find-generic-password`, `gh auth token`, `printenv`, `env`, reads of `~/.claude.json`, `~/.codex/auth.json`, `.env`, SSH keys, `rh bots register` | Excluded (host prompts) | Owner I1 invariant; never auto-allowed. |
 | I2 (irreversible deletion & host config) | `rm`, `git push --force`, `git push --force-with-lease`, `git reset --hard`, `git clean`, `rh install`, `rh update`, `rh uninstall`, `rh config restore`, `rh config gc`, `rh retention --apply`, `rh herdr notify install`, `rh herdr notify uninstall`, `rh fleet prune --apply`, `rh fleet remove --apply` | Excluded (host prompts) | Owner I2 invariant; deletes or rewrites host configuration or non-git-restorable files. |
 | Release & production deployment | `npm publish`, `bun publish`, `scripts/release-owner-steps.sh`, `scripts/check-npm-release.sh`, `git tag`, `gh release create`, `rh events install`, `wrangler deploy` | Excluded (prompts) | Requires explicit owner authorization per release or production deployment. |
