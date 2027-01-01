@@ -980,7 +980,7 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
               // Without a whiteboard there is no conversation, and the tree still shows what the product does.
               <View class="min-h-0 flex-1 gap-3">
                 <PageSwitch page={props.page()} onPage={props.onPage} />
-                <If when={props.page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} onQuote={() => {}} />}>
+                <If when={props.page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} />}>
                   <Unavailable reason={why()} />
                 </If>
               </View>
