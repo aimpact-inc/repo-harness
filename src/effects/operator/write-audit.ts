@@ -113,4 +113,3 @@ export function decodeAuditRecord(value: unknown): OperatorAuditRecordV1 {
   }
   throw new OperatorAuditUnavailableError('audit record does not match the closed schema');
 }
-

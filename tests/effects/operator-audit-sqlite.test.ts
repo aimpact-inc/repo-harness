@@ -195,3 +195,46 @@ test('idle audit lock does not authorize switching while an old admitted action 
     expect(readSqliteAuditRequest(path,record.request_id)).toEqual({intent:record,result:null});
   }finally{target.release();rmSync(root,{recursive:true,force:true});}
 });
+
+test('real hot rollback journal is recovered on admission read without fabricating a receipt or replaying intent',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-audit-hot-journal-'));
+  const env={HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:home};
+  const path=join(prepareOperatorStateDir(env),'audit.sqlite');
+  const id=randomUUID(),pendingId=randomUUID();
+  let executions=0;
+  try {
+    activateAuditSqlite(path,true,true);
+    const completed={operation:'settings_agents',target:'config',input:{version:1},execute:async()=>{
+      executions++;return {status:200,body:{actual:'committed'}};
+    }};
+    expect(await runOperatorWrite(id,completed,env)).toEqual({status:200,body:{actual:'committed'}});
+    const pending={operation:'settings_agents',target:'config',input:{version:2},execute:async()=>{
+      executions++;throw new Error('unknown effect');
+    }};
+    expect((await runOperatorWrite(pendingId,pending,env)).status).toBe(409);
+    const before=readSqliteAuditRequest(path,id),beforePending=readSqliteAuditRequest(path,pendingId);
+    expect(beforePending.result).toBeNull();
+    // SQLite must genuinely spill uncommitted pages to disk before abrupt death,
+    // producing a hot rollback journal rather than a transaction that never wrote.
+    const script=`
+      import { Database } from 'bun:sqlite';
+      const db=new Database(${JSON.stringify(path)},{create:false});
+      db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=4; PRAGMA cache_spill=ON; BEGIN IMMEDIATE;');
+      db.query('UPDATE audit_request SET result=? WHERE request_id=?').run('never a receipt',${JSON.stringify(id)});
+      for(let i=0;i<80;i++) db.query('INSERT INTO audit_request(request_id,project,attempt,operation,target,binding,intent) VALUES(?,NULL,NULL,?,?,?,?)').run('uncommitted-'+i,'test_echo','config','a'.repeat(64),'x'.repeat(32768));
+      process.kill(process.pid,'SIGKILL');
+    `;
+    const crashed=Bun.spawnSync([process.execPath,'-e',script],{env});
+    expect(crashed.exitCode).not.toBe(0);
+    const journal=readFileSync(path+'-journal');
+    expect(journal.length).toBeGreaterThan(512);
+    expect(journal.subarray(0,8).toString('hex')).toBe('d9d505f920a163d7');
+    // The normal public read must activate SQLite's rollback recovery, not create
+    // a new empty database or classify pending effects as no-op.
+    expect(readSqliteAuditRequest(path,id)).toEqual(before);
+    expect(readSqliteAuditRequest(path,pendingId)).toEqual(beforePending);
+    expect(await runOperatorWrite(id,completed,env)).toEqual({status:200,body:{actual:'committed'}});
+    expect((await runOperatorWrite(pendingId,pending,env)).status).toBe(409);
+    expect(executions).toBe(2);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});

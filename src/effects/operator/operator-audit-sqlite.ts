@@ -212,13 +212,23 @@ function withDb<T>(path:string, write:boolean, fn:(db:Database)=>T):T {
     if(!regularFile(path)||!regularFile(markerPath(path))) unavailable();
     if(lstatSync(markerPath(path)).size!==markerText('0'.repeat(36)).length) unavailable();
     const marker=readFileSync(markerPath(path),'utf8');
-    const db=new Database(path,{readonly:!write,create:false});
+    const activationId=marker.slice(markerText('').length-1,-1);
+    if(!parseOperatorRequestId(activationId)||marker!==markerText(activationId)) unavailable();
+    const archivePresent=regularFile(archivePath(path));
+    // SQLite may need to roll back a hot journal left by a process crash on
+    // the first read. A readonly handle cannot recover it. Open only the
+    // already-existing authority read/write (never create); SQLite itself
+    // recovers committed pages before schema/activation metadata is read.
+    const db=new Database(path,{create:false});
     try {
-      if (write) db.exec('PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;');
+      db.exec('PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;');
       if ((db.query('PRAGMA user_version').get() as {user_version:number}).user_version !== SCHEMA) unavailable();
       const receipt=db.query<Receipt,[]>('SELECT * FROM audit_meta').all();
       if(receipt.length!==1||marker!==markerText(receipt[0]!.activation_id)) unavailable();
-      if(regularFile(archivePath(path))!==(receipt[0]!.source_sha256!==null)) unavailable();
+      if(archivePresent!==(receipt[0]!.source_sha256!==null)) unavailable();
+      // The engine's recovery is not a new audit action. Ordinary read
+      // callbacks still have no authority to change any logical receipt.
+      if(!write) db.exec('PRAGMA query_only=ON;');
       return fn(db);
     } finally {db.close();}
   });
