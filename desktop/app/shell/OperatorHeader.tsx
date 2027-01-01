@@ -116,11 +116,21 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         <RepositorySwitch store={props.store} home={props.home} />
         <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
         <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
-          {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
+          {props.store.code() ? t("code.terminals") : t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
         </Text>
       </View>
 
       <View class="flex-row items-center gap-2 pr-4">
+        <View class="flex-row items-center rounded-lg bg-muted p-1">
+          <Button testID="mode-bot" size="sm" variant={props.store.code() ? "ghost" : "outline"}
+            onPress={() => props.store.setCode(null)}>Bot</Button>
+          <Button testID="mode-code" size="sm" variant={props.store.code() ? "outline" : "ghost"}
+            disabled={!currentRepository(props.store) || !props.origin}
+            onPress={() => {
+              const repositoryId = currentRepository(props.store);
+              if (repositoryId && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
+            }}>Code</Button>
+        </View>
         <Button
           testID="header-refresh"
           variant="outline"

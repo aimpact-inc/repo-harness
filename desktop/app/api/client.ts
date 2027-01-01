@@ -187,7 +187,14 @@ export async function postWrite<T = unknown>(
   };
 }
 
+export interface CodeSelection {
+  readonly repositoryId: string;
+  readonly binding: string | null;
+}
+
 export interface OperatorStore {
+  readonly code: Accessor<CodeSelection | null>;
+  readonly setCode: (selection: CodeSelection | null) => void;
   readonly location: Accessor<WorkspaceLocation>;
   readonly selectedRepoId: Accessor<string | null>;
   /**
@@ -230,6 +237,7 @@ const SELECTED_REPOSITORY_KEY = "repo-harness:operator-repository";
 export function createOperatorStore(): OperatorStore {
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
   const selectedRepoId = signal<string | null>(null);
+  const code = signal<CodeSelection | null>(null);
   const conversationRepoId = signal<string | null>(null);
   const openThread = signal<ThreadPick | null>(null);
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
@@ -249,6 +257,7 @@ export function createOperatorStore(): OperatorStore {
 
   const navigate = (next: WorkspaceLocation) => {
     batch(() => {
+      code.set(null);
       if (next.workspace !== "chat") closeConversation();
       location.set(next);
     });
@@ -272,6 +281,7 @@ export function createOperatorStore(): OperatorStore {
       // Keep the choice in memory when storage is unavailable.
     });
     batch(() => {
+      code.set(null);
       selectedRepoId.set(repoId);
       if (location().workspace === "chat") conversationRepoId.set(repoId);
     });
@@ -314,6 +324,8 @@ export function createOperatorStore(): OperatorStore {
 
       batch(() => {
         if (reposResult.ok) {
+          const active = code();
+          if (active && !reposResult.data.repositories.some(r => r.repository_id === active.repositoryId)) code.set(null);
           repositories.set(reposResult.data.repositories);
           staleRegistrations.set(reposResult.data.stale_registrations);
           repositoriesError.set(null);
@@ -352,6 +364,8 @@ export function createOperatorStore(): OperatorStore {
 
   return {
     location,
+    code,
+    setCode: (choice) => code.set(choice),
     selectedRepoId,
     conversationRepoId,
     openThread,

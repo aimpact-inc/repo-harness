@@ -2488,10 +2488,12 @@ console.log(JSON.stringify({ id: 100 }));
       expect(fixture.probes).toEqual([['100'], ['100'], ['100']]);
       expect(fixture.reads).toEqual([]);
       const home = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_bbs_home' });
-      const observe = { op: 'conversation_observe', address: 't2', pid: 21 };
+      const observe = { op: 'conversation_observe', address: 't2', pid: 21, role: 'worker' };
       expect(await rpcOk(socketPath, key, observe)).toMatchObject({ targets: [{ seat: bound.assignment }] });
       expect(await rpcOk(socketPath, key, { ...observe, pid: 22 })).toEqual({ targets: [] });
       expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11 })).toEqual({ targets: [] });
+      expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
+        .toMatchObject({ targets: [{ seat: orch.assignment }] });
       for (const caller of [orch.key, launch.key, home.key, supervisor]) {
         for (const request of [roster, observe, revoke, feedback(orch), ...(caller === supervisor ? [] : [grant])]) {
           expect(await rpc(socketPath, caller, request)).toMatchObject(denied);

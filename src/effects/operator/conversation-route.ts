@@ -82,10 +82,11 @@ export function createOperatorConversationRoute(options: {
     response.once('close', abort);
     try {
       if (url.pathname === OPERATOR_CONVERSATION_OBSERVE_PATH) {
-        const fields = d.obj(admission.fields, ['repository_id', 'thread_id', 'binding', 'proof'], 'observer');
+        const fields = d.obj(admission.fields, ['repository_id', 'thread_id', 'binding', 'interactive', 'proof'], 'observer');
+        if (typeof fields.interactive !== 'boolean') throw invalid();
         const reply = await service.observe(
           operatorId(fields.repository_id), d.match(fields.thread_id, /^thread_[a-f0-9]{32}$/u, 'thread'),
-          d.match(fields.binding, /^binding_[a-f0-9]{64}$/u, 'binding'), fields.proof, controller.signal,
+          d.match(fields.binding, /^binding_[a-f0-9]{64}$/u, 'binding'), fields.interactive, fields.proof, controller.signal,
         );
         if (!controller.signal.aborted) sendJson(response, 200, reply);
         return;

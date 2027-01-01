@@ -1,3 +1,4 @@
+import type { CodeSelection } from "../../api/client";
 import { WorkerTerminal } from "repo-harness-native";
 import { computed, type JSX, signal, Text, View } from "nsh";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
@@ -32,6 +33,7 @@ const SEARCH_FROM = 6;
 const RECENT_PAGES = 3;
 
 export interface ThreadsPaneProps {
+  readonly onCode: (selection: CodeSelection) => void;
   readonly conversation: OperatorConversationV1 | null;
   readonly facts: ThreadFacts;
   readonly activity: DevActivitySnapshotV2 | null;
@@ -237,25 +239,31 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
             <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
           </View>
         </View>
-        <View class="flex-row flex-wrap items-center gap-2">
-          <PullBadge row={props.row} />
-          <Button
-            testID="conversation-worker-observe"
-            size="sm"
-            variant="outline"
-            disabled={!observing() && !props.canObserveWorker}
-            onPress={() => observer.set(observing() ? null : props.row.thread.binding)}
-          >
-            {t(observing() ? "conversation.worker.messages" : "conversation.worker.observe")}
-          </Button>
-          <OpenPaneButton
-            testID="conversation-worker-open-pane"
-            label="conversation.worker.pane"
-            focus={props.workerFocus}
-            canFocus={props.canFocusWorker}
-            onPress={props.onOpenWorkerPane}
-          />
-        </View>
+        <PullBadge row={props.row} />
+      </View>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button
+          testID="conversation-worker-observe"
+          size="sm"
+          variant="outline"
+          disabled={!observing() && !props.canObserveWorker}
+          onPress={() => observer.set(observing() ? null : props.row.thread.binding)}
+        >
+          {t(observing() ? "conversation.worker.messages" : "conversation.worker.observe")}
+        </Button>
+        <Button testID="worker-to-code" size="sm" variant="outline" disabled={!props.canObserveWorker}
+          onPress={() => {
+            if (props.conversation && props.canObserveWorker) {
+              props.onCode({ repositoryId: props.conversation.repository_id, binding: props.row.thread.binding });
+            }
+          }}>{t("code.open")}</Button>
+        <OpenPaneButton
+          testID="conversation-worker-open-pane"
+          label="conversation.worker.pane"
+          focus={props.workerFocus}
+          canFocus={props.canFocusWorker}
+          onPress={props.onOpenWorkerPane}
+        />
       </View>
       <FocusNote
         testID="conversation-worker-focus-note"

@@ -169,13 +169,13 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
   const bound = (target: MailboxAssignmentTarget): Promise<WorkerForegroundObservation | null> => pins.record(target);
   // The native viewer already sampled this foreground. Renew against the
   // original bind without launching hc list/get for each paint.
-  function worker(repositoryId: string, address: string, pid: number): MailboxAssignmentTarget[] {
+  function terminal(repositoryId: string, address: string, pid: number, role: 'worker' | 'orchestrator'): MailboxAssignmentTarget[] {
     const rows = store.listActiveTargetsAtAddress(address);
     const current = rows[0];
-    return rows.length === 1 && current?.seat.role === 'worker' && current.seat.repository_id === repositoryId
+    return rows.length === 1 && current?.seat.role === role && current.seat.repository_id === repositoryId
       && pins.matches(current, pid) && !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
   }
-  return Object.assign(read, { bound, worker });
+  return Object.assign(read, { bound, terminal });
 }
 
 export type ConversationReader = ReturnType<typeof createConversationReader>;

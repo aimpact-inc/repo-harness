@@ -953,3 +953,33 @@ describe("Repository conversation", () => {
     expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
   });
 });
+
+test("Code opens the selected repository and returns to Bot without navigation", async () => {
+  const { app, bodies } = await openConsole({ read: () => ok(CONVERSATION) });
+  await app.press("id:mode-code");
+  await app.waitFor("id:code-dock");
+  expect(bodies("read")[0]).toEqual({repository_id:FIRST, mode:"open"});
+  await app.press("id:code-tabs");
+  await app.press("id:code-rows");
+  await app.press("id:mode-bot");
+  await app.waitUntil(() => !app.shows("id:code-area"));
+  await app.press("id:mode-code");
+  await app.waitFor("id:code-dock");
+  await app.press("id:mode-bot");
+  expect(bodies("close").length).toBeGreaterThan(0);
+});
+
+test("a worker jump preserves the open conversation and its unsent message", async () => {
+  const { app, bodies } = await openConversation({ read: () => ok(CONVERSATION) });
+  await app.waitFor(`id:conversation-worker-${threadId("2")}`);
+  await app.type("id:conversation-input", "Keep this draft");
+  await app.press(`id:conversation-worker-${threadId("2")}`);
+  await app.press("id:worker-to-code");
+  await app.waitFor(`id:code-panel-${threadId("2")}`);
+  expect(app.shows(`id:code-panel-${threadId("4")}`)).toBe(false);
+  await app.press("id:mode-bot");
+  await app.waitFor("id:worker-to-code");
+  expect(app.value("id:conversation-input")).toBe("Keep this draft");
+  expect(bodies("close")).toEqual([]);
+  expect(bodies("feedback")).toEqual([]);
+});

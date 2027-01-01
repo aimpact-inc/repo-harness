@@ -1,4 +1,4 @@
-use herdr_client::{Client, Fault, Output};
+use herdr_client::{Client, Fault, Input, InteractiveStream, ObserverStream, Output, Viewer};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 use nsh_herdr_terminal::Surface;
@@ -48,6 +48,7 @@ struct Selection {
     repository_id: String,
     thread_id: String,
     binding: String,
+    interactive: bool,
 }
 impl Selection {
     async fn authorize(&self, proof: Value) -> Result<Value, Fault> {
@@ -98,6 +99,9 @@ async fn inspect(
 async fn verify(selection: &Selection, proof: Value) -> Result<Instant, Fault> {
     let start = Instant::now();
     let reply = selection.authorize(proof).await?;
+    if reply["interactive"] != selection.interactive {
+        return Err(Fault::Refused);
+    }
     let expiry = reply["expires_at"].as_u64().ok_or(Fault::Refused)?;
     let remaining = (UNIX_EPOCH + Duration::from_millis(expiry))
         .duration_since(SystemTime::now())
@@ -105,40 +109,106 @@ async fn verify(selection: &Selection, proof: Value) -> Result<Instant, Fault> {
     Ok((start + LEASE).min(Instant::now() + remaining))
 }
 
-async fn observe(
+pub(crate) enum Session {
+    Watch(ObserverStream),
+    Control(InteractiveStream),
+}
+impl Session {
+    pub(crate) async fn next(&mut self) -> Option<Output> {
+        match self {
+            Self::Watch(s) => s.recv().await,
+            Self::Control(s) => s.recv().await,
+        }
+    }
+}
+
+pub(crate) async fn attach(
+    socket: &std::path::Path,
+    id: herdr_client::Target,
+    (cols, rows): (u16, u16),
+    interactive: bool,
+) -> Result<Session, Fault> {
+    let pin: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../src/core/terminal/herdr-core-pin.json"
+    ))
+    .map_err(|_| Fault::Outdated)?;
+    let minimum = pin["min_version"].as_str().ok_or(Fault::Outdated)?;
+    let client = Client::connect_existing(socket, id, Some(minimum)).await?;
+    if !interactive {
+        Ok(Session::Watch(client.observe(cols, rows).await?))
+    } else {
+        Ok(Session::Control(
+            client
+                .interactive(Viewer {
+                    cols,
+                    rows,
+                    foreground: None,
+                    background: None,
+                    again: false,
+                })
+                .await?,
+        ))
+    }
+}
+
+async fn serve(
     selection: Selection,
     size: (u16, u16),
     tx: &mpsc::Sender<Update>,
+    mut inputs: mpsc::Receiver<Input>,
+    mut layout: watch::Receiver<Option<(u16, u16)>>,
 ) -> Result<(), Fault> {
     let socket = endpoint()?;
     let lookup = selection.authorize(Value::Null).await?;
     let address = lookup["address"].as_str().ok_or(Fault::Refused)?;
     let (id, proof) = inspect(&socket, address).await?;
-    verify(&selection, proof).await?;
-    let pin: Value = serde_json::from_str(include_str!(
-        "../../../../src/core/terminal/herdr-core-pin.json"
-    ))
-    .map_err(|_| Fault::Outdated)?;
-    let minimum = pin["min_version"].as_str().ok_or(Fault::Outdated)?;
-    let client = Client::connect_existing(&socket, id, Some(minimum)).await?;
-    let mut stream = client.observe(size.0, size.1).await?;
+    let mut deadline = verify(&selection, proof).await?;
+    let mut stream = attach(&socket, id, size, selection.interactive).await?;
     loop {
-        // Do not display bytes received during a reassignment until the live
-        // roster and foreground have been checked again, even on the first paint.
+        // Collect only the input already queued before checking the assignment.
+        // A blocked request, hidden tab or expired view must never replay keystrokes.
         let mut frames = Vec::new();
-        if let Ok(first) = tokio::time::timeout(Duration::from_millis(750), stream.recv()).await {
-            frames.push(first.ok_or(Fault::Down)?);
-            let flush = tokio::time::sleep(Duration::from_millis(80));
+        let mut keys = Vec::new();
+        tokio::select! {
+            first=stream.next()=>frames.push(first.ok_or(Fault::Down)?),
+            first=inputs.recv(),if selection.interactive=>keys.push(first.ok_or(Fault::Down)?),
+            changed=layout.changed(),if selection.interactive=>{
+                changed.map_err(|_|Fault::Down)?;
+                if let Some((cols,rows))=*layout.borrow_and_update(){
+                    keys.push(Input::Size(cols,rows));
+                }
+            }
+            _=tokio::time::sleep(Duration::from_millis(750))=>{}
+        }
+        if !frames.is_empty() {
+            let flush = tokio::time::sleep(Duration::from_millis(if selection.interactive {
+                12
+            } else {
+                80
+            }));
             tokio::pin!(flush);
             while frames.len() < 64 {
                 tokio::select! {
                     _=&mut flush=>break,
-                    item=stream.recv()=>frames.push(item.ok_or(Fault::Down)?),
+                    item=stream.next()=>frames.push(item.ok_or(Fault::Down)?),
                 }
             }
         }
+        while keys.len() < 64 {
+            let Ok(key) = inputs.try_recv() else { break };
+            keys.push(key);
+        }
         let (_, proof) = inspect(&socket, address).await?;
-        let deadline = verify(&selection, proof).await?;
+        let renewed = verify(&selection, proof).await?;
+        if tx.is_closed() || Instant::now() >= deadline.min(renewed) {
+            return Err(Fault::Refused);
+        }
+        deadline = renewed;
+        if let Session::Control(control) = &stream {
+            for key in keys {
+                control.input.send(key).map_err(|_| Fault::Down)?;
+            }
+        }
         tx.send(Update { deadline, frames })
             .await
             .map_err(|_| Fault::Down)?;
@@ -147,6 +217,12 @@ async fn observe(
 
 #[derive(Clone, PartialEq, Props)]
 pub struct WorkerTerminalProps {
+    /// The native service must also grant input for this repository.
+    #[prop(default = false)]
+    pub interactive: Prop<bool>,
+    /// Give the initial keyboard focus to the requested panel only.
+    #[prop(default = false)]
+    pub autofocus: Prop<bool>,
     /// Registration in the displayed conversation.
     pub repository_id: Prop<SharedString>,
     /// Public thread reference.
@@ -161,16 +237,21 @@ pub struct WorkerTerminalProps {
     pub watching: Prop<SharedString>,
 }
 
-/// Read-only view of a single, continuously verified worker.
+/// One terminal, bound for its entire lifetime to a single verified thread.
 #[component]
 pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
+    let interactive = props.interactive.get_untracked();
     let selection = Selection {
+        interactive,
         repository_id: props.repository_id.get_untracked().to_string(),
         thread_id: props.thread_id.get_untracked().to_string(),
         binding: props.binding.get_untracked().to_string(),
     };
     let screen = component_ref::<Terminal>();
-    let surface = Surface::new(true);
+    let surface = Surface::new(!interactive);
+    let (keys, inputs) = mpsc::channel(256);
+    let (overflow, mut failed) = watch::channel(false);
+    let ready = signal(false);
     let (layout, mut size) = watch::channel(None);
     let (tx, mut rx) = mpsc::channel(1);
     let state = signal(props.connecting.get_untracked());
@@ -181,7 +262,8 @@ pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
             host.spawn(async move {
                 tokio::select! {
                     _=tx.closed()=>{},
-                    _=observe(selection,first,&tx)=>{},
+                    _=failed.changed()=>{},
+                    _=serve(selection,first,&tx,inputs,size)=>{},
                 }
             });
             let mut deadline = Instant::now() + Duration::from_secs(8);
@@ -204,12 +286,17 @@ pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
                 }
                 deadline = update.deadline;
                 for frame in update.frames {
-                    if renderer.render(&api, frame) > 0 {
+                    if renderer.render(&api, frame) > 0 && !ready.get_untracked() {
+                        ready.set(true);
+                        if interactive && props.autofocus.get_untracked() {
+                            api.focus();
+                        }
                         state.set(props.watching.get_untracked());
                     }
                 }
             }
         }
+        ready.set(false);
         if let Some(api) = screen.api::<TerminalApi>() {
             api.reset();
         }
@@ -217,12 +304,22 @@ pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
     });
     view()
         .flex_1()
-        .child(text(move || state.get()).app_class("text-muted-foreground text-xs"))
+        .child(when(
+            move || !interactive || !ready.get(),
+            move || text(move || state.get()).app_class("text-muted-foreground text-xs"),
+        ))
         .child(surface.view(
             &screen,
             move || props.watching.get(),
             || None,
-            |_| {},
+            move |key| {
+                if (ready.get_untracked() || matches!(key, Input::Automatic(_)))
+                    && keys.try_send(key).is_err()
+                {
+                    ready.set(false);
+                    overflow.send_replace(true);
+                }
+            },
             move |c, r| {
                 layout.send_replace(Some((c, r)));
             },

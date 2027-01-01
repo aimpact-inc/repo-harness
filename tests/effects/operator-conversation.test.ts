@@ -62,7 +62,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
-    registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
+    registration: { root, generation: 'one', writable: false } as ReturnType<ConversationPorts['registration']>,
     targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
@@ -965,10 +965,11 @@ test('a native observer follows only the displayed worker instance while its exa
   state.targets = [target, worker];
   const page = decodeOperatorConversation((await post('read', openRead)).data);
   const { binding, thread_id } = page.workers[0]!;
-  const request = { ...selected, thread_id, binding, proof: null };
+  const request = { ...selected, thread_id, binding, interactive: false, proof: null };
   expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
   expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
   expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
+  expect((await post('observe', { ...request, interactive: true })).status).toBe(403);
   expect((await post('observe', request)).data).toEqual({ address: 't5' });
   const terminal = {
     address: 't5', state: 'live', turn: 1, pid: 33,
@@ -978,7 +979,7 @@ test('a native observer follows only the displayed worker instance while its exa
   };
   const proof = { core: 'core-a', created_ms: 12, terminal };
   const renew = (change = {}) => post('observe', { ...request, proof: { ...proof, ...change } });
-  expect((await renew()).data).toEqual({ expires_at: expect.any(Number) });
+  expect((await renew()).data).toEqual({ expires_at: expect.any(Number), interactive: false });
   for (const change of [{ core: 'core-b' }, { created_ms: 13 }, { terminal: { ...terminal, pid: 55 } },
     { terminal: { ...terminal, address: 't1' } }, { terminal: { ...terminal, foreground: null } }]) {
     expect((await renew(change)).status).toBe(409);
@@ -989,4 +990,17 @@ test('a native observer follows only the displayed worker instance while its exa
   expect((await renew()).status).toBe(403);
   expect(calls('grant_conversation')).toHaveLength(1);
   expect(state.focus).toHaveLength(0);
+});
+
+test('interactive approval requires the displayed instance and ends on access downgrade', async () => {
+  const { state, ports, post, display } = fixture();
+  state.registration = { ...state.registration!, writable: true };
+  const binding = await display();
+  const { orchestrator } = decodeOperatorConversation((await post('read', refreshRead)).data);
+  const input = { ...selected, binding, thread_id: orchestrator!.thread_id, interactive: true,
+    proof: { core: 'local', created_ms: 45, terminal: await ports.terminal('t7k') } };
+  expect((await post('observe', input)).data).toEqual({ expires_at: expect.any(Number), interactive: true });
+  expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);
+  state.registration = { ...state.registration!, writable: false };
+  expect((await post('observe', input)).status).toBe(403);
 });

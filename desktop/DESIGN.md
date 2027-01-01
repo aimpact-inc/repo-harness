@@ -304,3 +304,10 @@ A switch at the start of the control row of the whiteboard page changes between 
 | Tool row hover and press (opens the upstream page in the browser) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | External links | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+
+## Terminal workspace
+
+Bot and Code use the title bar's existing small buttons. Mode changes keep the
+project selected and switch content immediately. DockArea owns tab dragging,
+the drop indicator and split-handle movement. No extra resize animation runs
+while a PTY is drawing. A detached or expired terminal clears immediately.

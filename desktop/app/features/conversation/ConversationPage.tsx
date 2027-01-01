@@ -1,3 +1,5 @@
+import { CodeArea, type CodeLayouts } from "./CodeArea";
+import type { CodeSelection } from "../../api/client";
 import { Text, View } from "nsh";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { t } from "../../i18n";
@@ -16,6 +18,10 @@ import { ConversationView } from "./ConversationView";
 import type { ThreadFacts } from "./thread-facts";
 
 export interface ConversationPageProps {
+  readonly layouts: CodeLayouts;
+  readonly code: CodeSelection | null;
+  readonly writable: boolean;
+  readonly onCode: (selection: CodeSelection) => void;
   /** The repository that the user opened. Null: the page reads nothing. */
   readonly openedRepositoryId: string | null;
   readonly origin: string | null;
@@ -35,50 +41,55 @@ export interface ConversationPageProps {
 function OpenConversation(props: ConversationPageProps) {
   const chat = createConversation(() => props.openedRepositoryId, props.thread);
   return (
-    <ConversationView
-      conversation={chat.conversation()}
-      problem={chat.problem()}
-      stale={chat.stale()}
-      workerId={chat.workerId()}
-      facts={props.facts}
-      activity={props.activity}
-      questions={(issue) => (
-        <QuestionsSection
-          origin={props.origin}
-          repositoryId={props.openedRepositoryId}
-          issue={issue}
-          refreshTick={props.refreshTick}
-        />
-      )}
-      composer={chat.composer()}
-      draftMoved={chat.draftMoved()}
-      canSend={chat.canSend()}
-      focus={chat.focus()}
-      canFocus={chat.canFocus()}
-      workerFocus={chat.workerFocus()}
-      canObserveWorker={chat.canObserveWorker()}
-      canFocusWorker={chat.canFocusWorker()}
-      departedWorkerFocus={chat.departedWorkerFocus()}
-      onPickWorker={chat.pickWorker}
-      onReconnect={chat.reconnect}
-      onDraft={chat.setDraft}
-      onAdoptDraft={chat.adoptDraft}
-      onClearDraft={chat.clearDraft}
-      onQuote={(who, text) => chat.setQuote({ who, text })}
-      onClearQuote={() => chat.setQuote(null)}
-      onSend={chat.send}
-      onOpenPane={chat.openPane}
-      onOpenWorkerPane={chat.openWorkerPane}
-      onDismissDepartedWorkerFocus={chat.dismissDepartedWorkerFocus}
-      onOpenPage={props.onOpenPage}
-    />
+    <If when={props.code} else={
+      <ConversationView
+        onCode={props.onCode}
+        conversation={chat.conversation()}
+        problem={chat.problem()}
+        stale={chat.stale()}
+        workerId={chat.workerId()}
+        facts={props.facts}
+        activity={props.activity}
+        questions={(issue) => (
+          <QuestionsSection
+            origin={props.origin}
+            repositoryId={props.openedRepositoryId}
+            issue={issue}
+            refreshTick={props.refreshTick}
+          />
+        )}
+        composer={chat.composer()}
+        draftMoved={chat.draftMoved()}
+        canSend={chat.canSend()}
+        focus={chat.focus()}
+        canFocus={chat.canFocus()}
+        workerFocus={chat.workerFocus()}
+        canObserveWorker={chat.canObserveWorker()}
+        canFocusWorker={chat.canFocusWorker()}
+        departedWorkerFocus={chat.departedWorkerFocus()}
+        onPickWorker={chat.pickWorker}
+        onReconnect={chat.reconnect}
+        onDraft={chat.setDraft}
+        onAdoptDraft={chat.adoptDraft}
+        onClearDraft={chat.clearDraft}
+        onQuote={(who, text) => chat.setQuote({ who, text })}
+        onClearQuote={() => chat.setQuote(null)}
+        onSend={chat.send}
+        onOpenPane={chat.openPane}
+        onOpenWorkerPane={chat.openWorkerPane}
+        onDismissDepartedWorkerFocus={chat.dismissDepartedWorkerFocus}
+        onOpenPage={props.onOpenPage}
+      />
+    }>
+      <CodeArea layouts={props.layouts} chat={chat} selection={props.code!} writable={props.writable} />
+    </If>
   );
 }
 
 /** The conversation of one registered repository. Without a user's request it offers one and asks for no grant. */
 export function ConversationPage(props: ConversationPageProps) {
   return (
-    <View testID="conversation-page" class="min-h-0 flex-1 bg-background px-8 pt-6 pb-4">
+    <View testID="conversation-page" class={props.code ? "min-h-0 flex-1 bg-background p-3" : "min-h-0 flex-1 bg-background px-8 pt-6 pb-4"}>
       <If when={props.openedRepositoryId !== null}>
         <OpenConversation {...props} />
       </If>
