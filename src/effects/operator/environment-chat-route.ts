@@ -150,8 +150,10 @@ export async function readEnvironmentChatHistory(input: OperatorRead, token: str
   }
   const keys = Object.keys(admission.fields);
   const sid = admission.fields.session_id;
-  if (keys.length !== 0 && (keys.length !== 1 || keys[0] !== 'session_id' || !isEnvironmentChatSessionId(sid))) {
-    sendRefusal(request,response,400,errorBody('invalid_body','Environment history expects an empty object or one session ID.','Read the selected session again.'));
+  const scope = keys.length === 2 && keys.includes('session_id') && keys.includes('draft_scope')
+    && admission.fields.draft_scope === true && (sid === null || isEnvironmentChatSessionId(sid));
+  if (!scope && keys.length !== 0 && (keys.length !== 1 || keys[0] !== 'session_id' || !isEnvironmentChatSessionId(sid))) {
+    sendRefusal(request,response,400,errorBody('invalid_body','Environment history expects an empty object, one session ID, or an exact draft scope request.','Read the selected session again.'));
     return;
   }
   if (response.destroyed) return;
@@ -159,7 +161,7 @@ export async function readEnvironmentChatHistory(input: OperatorRead, token: str
     sendRefusal(request,response,503,errorBody('runtime_unavailable','Environment history is unavailable.','Try again.'));
     return;
   }
-  const value = keys.length === 0 ? host().history() : host().historyView(sid as string);
+  const value = scope ? host().draftScope(sid as string | null) : keys.length === 0 ? host().history() : host().historyView(sid as string);
   if (value === null) {
     sendRefusal(request,response,404,errorBody('session_not_found','The recorded session is not available.','Refresh Environment history.'));
     return;
