@@ -44,8 +44,8 @@ export const PM_GUIDE_INDEX = {
   whiteboard: 'Intent, proposal/decision state, notes and whiteboard changes',
   'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
   'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',
-  'issue-pipeline': 'Issue scope, dispatch, review and delivery; skill repo-harness-issue-flow',
-  'herdr-skill-context': 'Herdr terminals, owner-approved machine direction and test/CI purpose; installed herdr skill',
+  'issue-pipeline': 'Provider issue triage, reproduction and fix to draft PR; project dispatch: skill repo-harness-issue-flow',
+  'herdr-skill-context': 'Owner-approved Herdr machine direction, test/CI purpose and resource facts; PM uses verified mailbox/tools, no direct pane input or unsupported reclaim',
   'harness-overview': 'RH responsibilities, capability and runtime concepts',
   'agentic-development-flow': 'Evidence-driven planning and iteration',
 } as const;

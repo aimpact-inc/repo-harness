@@ -6,6 +6,8 @@ when_to_use: "repo-harness-issue-flow"
 
 # repo-harness-issue-flow
 
+For a configured logical project PM, the Supervisor owns one persistent identity and each turn composes current project context. Evidence and risk determine independent review; only the verified current continuation of previously owner-admitted work may use an exact-head PM merge decision with its rationale. Real publication checks, holds and outstanding review findings remain. Use the verified logical mailbox/tool paths and do not start or take over a legacy orchestrator seat. The legacy seat procedures below apply to remaining unconfigured projects.
+
 Bot entrypoint for Batch Development (IPDD). Single-writer features, refactors, and bug fixes — including those using read-only research or diff-review sub-agents — stay in Direct Development without creating coordination issues or claims. Enter `repo-harness-issue-flow` only for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. GitHub holds the coordination state; `rh board dispatch` prepares a worktree-local input snapshot from that state for worker startup.
 
 ## Default flow and three guardrails

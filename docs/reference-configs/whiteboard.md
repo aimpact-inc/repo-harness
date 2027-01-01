@@ -22,11 +22,9 @@ In a project with a [feature tree](feature-tree.md), the whiteboard leads to it:
 
 Each project has one PM. Only the PM writes the whiteboard. Everybody else reads it and may propose a change.
 
-- The PM role belongs to the project, not to a task. The `PM` field in the whiteboard names the one writer. Every other session is a worker for the whiteboard, also when it leads its own task.
-- In Batch Development the orchestrator is normally the PM. In Direct Development it is the session that aligns the direction with the owner. In both, the PM coordinates and writes no code: it gives the work to a worker or a lead.
-- In the Desktop app, the owner talks with the PM on the whiteboard page. The answering session holds the PM role for the changes that it makes: it names `PM chat (rh app)` in the field, and the rules below apply to it. There the PM also coordinates the work: it writes issues, and it dispatches, reviews and merges through the commands of rh. It writes no code, and it cannot release or deploy.
-- If the field names nobody, or the named session has ended, the next lead or orchestrator that needs a change takes over. Do not stop to ask the owner. The owner can name another PM at any time.
-- To take over, post a report first, then change the field and read it back. If two sessions do this at the same time, the earlier report wins and the other session steps back. Keep every hold and every open entry.
+- For a configured project Bot, the PM is a persistent project identity, not a native session. The Supervisor owns the one writer; each turn receives fresh project context. The whiteboard `PM` field (including the Desktop marker `PM chat (rh app)`) is a report/display marker, not authority. Ending a turn does not transfer the PM role. A different configured Bot must be explicitly reconciled; keep every hold, open entry and unresolved receipt.
+- The configured PM coordinates work, writes issues and uses verified RH dispatch/review/merge tools. It writes no product code, and cannot release or deploy. It records actual canonical decisions and verified evidence, not a second permanent conversation history.
+- In the remaining unconfigured legacy seat workflow only, Batch Development's orchestrator or the Direct Development session that aligns direction may take the project role. If no legacy session has the role, the next lead can post a report, change the field and read it back; the earlier report wins a conflict. A legacy session must never take over an explicitly configured logical PM.
 
 ## Format
 
@@ -137,7 +135,7 @@ This freedom covers the whiteboard only. Credentials, deletion that Git cannot r
 - **Drop:** post a report that also says what failed, what was still good and what would justify another look. Keep one line under `Earlier options`: ID, name, the reason, when to look again and the link to the report. Never give an old ID to a different factor.
 - **Recover:** compare the old assumptions with the new evidence. Choose reuse, change or replacement, and report it. The entry returns with its old ID.
 - **Promote:** a Decided entry is a candidate for an ADR. Promote it when it outlives the work, affects more than one module and is costly to reverse. Use the normal ADR process. Then keep only the link. Assumed and Open entries are not candidates.
-- **Move to the feature tree:** a Decided entry about what the product does for its users goes to the tree, if the project has one. Keep the entry until the tree change is merged. Then remove it and report the link. A PM session that cannot change the repository keeps the entry and names the feature in its report.
+- **Move to the feature tree:** a Decided entry about what the product does for its users goes to the tree, if the project has one. Keep the entry until the tree change is merged. Then remove it and report the link. If the current PM tools cannot change the repository, retain the entry and its source until a confirmed tree change.
 
 ## Public repositories
 

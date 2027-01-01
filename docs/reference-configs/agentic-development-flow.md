@@ -156,7 +156,7 @@ that PM restriction. Each host owns coding-agent execution through its harness.
 herdr-core (`hc`) owns terminals, and Herdr.app owns panes and visibility. A new Bot host adapts to that path; it does not add a new coding
 runtime or task authority.
 
-The orchestrator seat is the long-lived coordinator and integrator seat of
+In the remaining unconfigured legacy seat workflow, the orchestrator is the coordinator and integrator of
 `repo-harness-issue-flow`. Start it with the argv that
 `rh seats argv orchestrator` prints. It dispatches work and follows
 PRs and CI. It edits no product code. It may call the read-only role
@@ -164,7 +164,7 @@ PRs and CI. It edits no product code. It may call the read-only role
 gatekeeper review and the Codex cross-review never run as its sub-agents: they
 run in Herdr seats, for worktree isolation and one writer per file.
 
-The bot selects scope, worker and verification by risk. Use independent gatekeeper/cross-model review for large changes, I1/I2 paths or model uncertainty; do not rerun a passing check or require multiple re-gates.
+For a configured logical PM, evidence and risk determine whether to request independent review. Only a verified current continuation of previously owner-admitted work may use the exact-head native PM merge tool with its rationale. No independent PASS is fabricated; actual publication checks, holds, native permission and outstanding review findings still apply. Do not infer worker process reclamation from a merge. Other legacy orchestration paths retain their current review rules.
 
 ### Change hazards
 

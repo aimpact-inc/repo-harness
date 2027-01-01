@@ -1,5 +1,8 @@
 # Orchestrator SOP (local Herdr seats)
 
+Legacy unconfigured seat only; never take over an explicitly configured logical project PM.
+
+
 This file extends `coordinator-gh.md` with local Herdr-seat operations (`hc`, Herdr.app panes, `rh quota`, `rh board dispatch|review|seats|attention|closeout|reap`, `rh autopilot`, and optional `council`). Follow `coordinator-gh.md` for every GitHub-only step; this file does not repeat those rules. Every Herdr-seat command below is `remote_only` on `cloud`.
 
 You run in a long-lived session on any host with network access, started via `rh seats argv orchestrator`. Any host and capable model may hold the seat. See `board.md` and `templates.md`.

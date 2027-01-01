@@ -83,4 +83,4 @@ The Desktop app computes the states from the labels, and shows them with the tre
 2. What the product does for a user goes to the tree. Why a lasting choice was made goes to an ADR. How the product is built goes to the architecture model.
 3. When the new place is merged, the PM removes the entry from the whiteboard and reports it with the link.
 
-A PM session that cannot change the repository keeps the entry and says so in its report. The next PM session with the repository moves it.
+If the current PM tools cannot change the repository, retain the entry and its source until a confirmed tree change. Report the pending change without transferring PM identity.
