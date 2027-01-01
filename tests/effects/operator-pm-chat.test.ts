@@ -290,6 +290,8 @@ test('the shared tools reach one repository and one issue without exposing forei
   expect([...h.toolNames[0]!].sort()).toEqual([...PM_CHAT_TOOLS].sort());
   expect(pmSystemPrompt()).toContain('read_guide');
   expect(pmSystemPrompt()).toContain('whiteboard:');
+  expect(pmSystemPrompt()).toContain('current Feature Tree, EDD and the verified dispatch_issue tool');
+  expect(pmSystemPrompt()).not.toContain('repo-harness-issue-flow');
   expect(pmSystemPrompt()).not.toContain('# Project whiteboard');
 });
 

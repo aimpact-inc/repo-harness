@@ -8,11 +8,11 @@
 
 import { sha256Prefixed } from '../../evidence/sha256';
 
-/** The plan tier labels (`templates.md`, Plan data). */
+/** The current plan tier labels. */
 export const TIER_LABELS = Object.freeze([
-  { name: 'tier:low', color: '0e8a16', description: 'Plan tier low (repo-harness-issue-flow)' },
-  { name: 'tier:medium', color: 'fbca04', description: 'Plan tier medium (repo-harness-issue-flow)' },
-  { name: 'tier:high', color: 'b60205', description: 'Plan tier high (repo-harness-issue-flow)' },
+  { name: 'tier:low', color: '0e8a16', description: 'Plan tier low (repo-harness)' },
+  { name: 'tier:medium', color: 'fbca04', description: 'Plan tier medium (repo-harness)' },
+  { name: 'tier:high', color: 'b60205', description: 'Plan tier high (repo-harness)' },
 ] as const);
 
 export interface DependencyLineV1 {

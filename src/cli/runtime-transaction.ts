@@ -97,7 +97,7 @@ export async function resolveOptionalRuntimeDeps(
   const rl = createInterface({ input, output, terminal: false });
   try {
     if (cmd?.getOptionValueSource('externalSkills') !== 'cli') {
-      const answer = (await rl.question('Install external skills (Mermaid, cross-review)? [y/N]: ')).trim().toLowerCase();
+      const answer = (await rl.question('Install external skills (Mermaid)? [y/N]: ')).trim().toLowerCase();
       output.write('\n');
       externalSkills = answer === 'y' || answer === 'yes';
     }
