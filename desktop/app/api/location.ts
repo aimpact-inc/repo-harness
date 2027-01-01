@@ -9,15 +9,16 @@ export const WORKSPACES = [
   { id: "architecture" },
   { id: "docs" },
   { id: "environment" },
+  { id: "tools" },
 ] as const;
 
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
-/** Pages opens from a conversation; Tools temporarily opens from Environment until Bot navigation replaces Chat. */
-export type Workspace = SidebarWorkspace | "pages" | "tools";
+/** Pages opens from a conversation. Tools is a first-class workspace. */
+export type Workspace = SidebarWorkspace | "pages";
 
 export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace {
-  return workspace === "pages" ? "chat" : workspace === "tools" ? "environment" : workspace;
+  return workspace === "pages" ? "chat" : workspace;
 }
 
 export interface WorkspaceLocation {
@@ -27,6 +28,14 @@ export interface WorkspaceLocation {
   /** Page subject (`#board/<repository>/...`, `#docs/<path>`, `#whiteboard/<entry>`). */
   readonly item: string | null;
 }
+
+export const TOOL_TABS = ["skills", "mcp", "connectors"] as const;
+export type ToolTab = (typeof TOOL_TABS)[number];
+export const isToolTab = (value: string | null | undefined): value is ToolTab =>
+  TOOL_TABS.some(tab => tab === value);
+export const toolsLocation = (tab: ToolTab): WorkspaceLocation =>
+  ({ workspace: "tools", module: null, item: tab === "skills" ? null : tab });
+export const toolTab = (item: string | null): ToolTab => isToolTab(item) ? item : "skills";
 
 const ISSUE_NUMBER = /^[1-9][0-9]{0,9}$/u;
 const REGISTERED_REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
@@ -114,8 +123,8 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
       ? DEFAULT_LOCATION
       : { workspace: "docs", module: null, item: segments.join("/") };
   }
-  if (name === "tools") return parameter === undefined && rest.length === 0
-    ? { workspace: "tools", module: null, item: null } : DEFAULT_LOCATION;
+  if (name === "tools") return rest.length === 0 && (parameter === undefined || isToolTab(parameter))
+    ? toolsLocation(parameter ?? "skills") : DEFAULT_LOCATION;
   if (name === "pages") {
     if (parameter === undefined) return { workspace: "pages", module: null, item: null };
     if (rest.length > 0) return DEFAULT_LOCATION;
@@ -147,6 +156,7 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
 }
 
 export function workspaceFragment({ workspace, module, item }: WorkspaceLocation): string {
+  if (workspace === "tools") return isToolTab(item) && item !== "skills" ? `tools/${item}` : "tools";
   if (workspace === "board") return item === null ? "board" : `board/${item}`;
   if (workspace === "architecture" && module !== null) return `architecture/${module}`;
   if (workspace === "docs" && item !== null) {

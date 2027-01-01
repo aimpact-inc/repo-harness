@@ -143,6 +143,10 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation("#tools")).toEqual({workspace:"tools",module:null,item:null});
     expect(workspaceHash(parseWorkspaceLocation("#tools"))).toBe("#tools");
     expect(parseWorkspaceLocation("#tools/unknown")).toEqual(DEFAULT_LOCATION);
+    for (const tab of ["mcp", "connectors"]) {
+      expect(workspaceHash(parseWorkspaceLocation(`#tools/${tab}`))).toBe(`#tools/${tab}`);
+    }
+    expect(workspaceHash(parseWorkspaceLocation("#tools/skills"))).toBe("#tools");
     const boardRepo = parseWorkspaceLocation("#board/repo_0123456789abcdef");
     expect(boardRepo).toEqual({ workspace: "board", module: null, item: "repo_0123456789abcdef" });
     expect(workspaceHash(boardRepo)).toBe("#board/repo_0123456789abcdef");
@@ -191,7 +195,8 @@ describe("workspace location round-trip and validation", () => {
       expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
     }
     const ids: readonly string[] = WORKSPACES.map((entry) => entry.id);
-    for (const removed of ["cli", "tools", "rules"]) expect(ids).not.toContain(removed);
+    expect(ids).toContain("tools");
+    for (const removed of ["cli", "rules"]) expect(ids).not.toContain(removed);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed System and Tests workspaces", () => {
@@ -237,7 +242,7 @@ describe("workspace location round-trip and validation", () => {
   });
 
   test("lists exactly the sidebar pages in sidebar order", () => {
-    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "whiteboard", "chat", "board", "architecture", "docs", "environment"]);
+    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"]);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
@@ -334,7 +339,7 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:nav-item-repositories")).toBe(false);
     expect(app.shows("id:header-repository")).toBe(true);
     expect(app.shows("id:rail-chats")).toBe(true);
-    for (const page of ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment"]) {
+    for (const page of ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);
@@ -560,11 +565,11 @@ describe("Batch 3B workspaces headless UI", () => {
       expect(shownBlocks()).toEqual(["overview"]);
     }
 
-    await app.press("id:environment-open-tools");
+    await app.press("id:switch-tools");
     expect(app.shows("id:tools-page")).toBe(true);
     expect(app.shows("id:environment-page")).toBe(false);
     expect(app.texts()).toContain(wait);
-    await app.press("id:tools-open-environment");
+    await app.press("id:switch-environment");
     await app.press("id:toggle-setup-state");
     expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain(translate("en", "setup.checkTitle.doctor.skill-projection"));
@@ -582,39 +587,41 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:check-details-doctor.skill-projection")).toBe(false);
     expect(app.texts()).not.toContain(wait);
     expect(app.shows("id:skill-row-think")).toBe(true);
-    expect(app.shows("id:native-tools-metadata")).toBe(true);
-    expect(app.shows("id:project-tool-declarations")).toBe(true);
-    expect(app.texts()).toContain("project-only-skill");
-    expect(app.texts()).toContain("project-mcp");
-    expect(app.texts()).toContain("project.example.com");
-    expect(app.shows("id:project-plugin-declarations")).toBe(true);
-    expect(app.texts()).toContain("project-on@fixture-market");
-    expect(app.texts()).toContain("project-off@fixture-market");
-    expect(app.texts()).toContain(translate("en","tools.project.pluginOn"));
-    expect(app.texts()).toContain(translate("en","tools.project.pluginOff"));
-    expect(app.texts()).toContain("codex-project-skill");
-    expect(app.texts()).toContain("codex-project-mcp");
-    expect(app.texts()).toContain("codex.example.com");
-    expect(app.texts()).toContain("pi-project-skill");
-    expect(app.texts()).toContain("pi-project-mcp");
-    expect(app.texts()).toContain("pi-project-override");
-    expect(app.texts()).toContain(translate("en","tools.project.piOverride"));
-    expect(app.texts()).toContain("agy-project-mcp");
-    expect(app.texts()).toContain("fixture@market");
-    for (const key of ["setup.nativeTools.pluginUserOn","setup.nativeTools.pluginUserOff","setup.nativeTools.pluginUserUnknown"] as const) expect(app.texts()).toContain(translate("en",key));
-    expect(app.texts()).toContain("1.2.3");
-    expect(app.texts()).toContain("docs.example.com");
-    expect(app.texts()).toContain("pi-docs");
-    expect(app.texts()).toContain("agy-docs");
-    expect(app.texts()).toContain("agy.example.com");
-    expect(app.texts()).toContain("pi.example.com");
-    // Antigravity has no judged skill here, so it has no column.
+    // The current machine has only judged Skill hosts, not a project inventory.
+    expect(app.shows("id:project-tool-declarations")).toBe(false);
+    expect(app.texts()).not.toContain("project-only-skill");
     expect(app.texts()).not.toContain(translate("en", "setup.host.antigravity"));
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
-    await app.press("id:tools-open-environment");
+    await app.press("id:tools-scope-project");
+    expect(app.shows("id:project-tool-declarations")).toBe(true);
+    expect(app.shows("id:skill-row-think")).toBe(false);
+    for (const name of ["project-only-skill","codex-project-skill","pi-project-skill"]) expect(app.texts()).toContain(name);
+    await app.press("id:tools-tab-mcp");
+    for (const name of ["project-mcp","project.example.com","codex-project-mcp","codex.example.com","pi-project-mcp","pi-project-override","agy-project-mcp"]) expect(app.texts()).toContain(name);
+    expect(app.texts()).toContain(translate("en","tools.project.piOverride"));
+    expect(app.texts()).not.toContain("project-only-skill");
+    await app.press("id:tools-scope-machine");
+    expect(app.shows("id:native-mcp-metadata")).toBe(true);
+    for (const name of ["docs.example.com","pi-docs","agy-docs","agy.example.com","pi.example.com"]) expect(app.texts()).toContain(name);
+    expect(app.texts()).not.toContain("project-mcp");
+    await app.press("id:tools-tab-connectors");
+    expect(app.texts()).toContain(translate("en","tools.connectors.unavailable"));
+    expect(app.shows("id:native-tools-metadata")).toBe(true);
+    expect(app.texts()).toContain("fixture@market");
+    for (const key of ["setup.nativeTools.pluginUserOn","setup.nativeTools.pluginUserOff","setup.nativeTools.pluginUserUnknown"] as const) expect(app.texts()).toContain(translate("en",key));
+    expect(app.texts()).toContain("1.2.3");
+    expect(app.texts()).not.toContain("pi-docs");
+    await app.press("id:tools-scope-project");
+    expect(app.shows("id:project-plugin-declarations")).toBe(true);
+    expect(app.texts()).toContain("project-on@fixture-market");
+    expect(app.texts()).toContain("project-off@fixture-market");
+    expect(app.texts()).toContain(translate("en","tools.project.pluginOn"));
+    expect(app.texts()).toContain(translate("en","tools.project.pluginOff"));
+    expect(app.shows("id:native-tools-metadata")).toBe(false);
+    await app.press("id:switch-environment");
     expect(app.count("id:check-details-doctor.skill-projection")).toBe(1);
 
     await app.press("id:environment-open-hooks");
@@ -628,29 +635,36 @@ describe("Batch 3B workspaces headless UI", () => {
 
   test("Tools project declaration card never displays a preceding same-label project response", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1280, height: 860 });
-    await app.press("id:environment-open-tools");
+    await app.press("id:switch-tools");
+    await app.press("id:tools-scope-project");
     expect(app.texts()).toContain("project-only-skill");
-    // The global Setup observation is independent of the project declaration receipt.
+    await app.press("id:tools-tab-mcp");
+    expect(app.texts()).toContain("project-mcp");
+    await app.press("id:tools-tab-connectors");
+    expect(app.texts()).toContain("project-on@fixture-market");
     await app.press("id:toggle-setup-state");
+    await app.press("id:tools-scope-machine");
     await app.waitFor("id:native-tools-metadata");
     expect(app.texts()).toContain("fixture@market");
     expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
-    await app.press("id:tools-select-b"); // A response is still retained in the fixture.
-    expect(app.texts()).not.toContain("project-only-skill");
-    expect(app.texts()).not.toContain("project-mcp");
-    expect(app.texts()).not.toContain("project-on@fixture-market");
-    expect(app.texts()).not.toContain("project-off@fixture-market");
+    await app.press("id:tools-select-b"); // A response is retained in the fixture.
     expect(app.texts()).toContain("fixture@market"); // independent global plugin observation
     expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
-    expect(app.texts()).not.toContain("codex-project-skill");
-    expect(app.texts()).not.toContain("codex-project-mcp");
-    expect(app.texts()).not.toContain("pi-project-skill");
-    expect(app.texts()).not.toContain("pi-project-override");
-    expect(app.texts()).not.toContain("agy-project-mcp");
+    await app.press("id:tools-scope-project");
+    expect(app.texts()).not.toContain("project-on@fixture-market");
+    expect(app.texts()).not.toContain("project-off@fixture-market");
+    expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
+    await app.press("id:tools-tab-mcp");
+    for (const name of ["project-mcp","codex-project-mcp","pi-project-override","agy-project-mcp"]) expect(app.texts()).not.toContain(name);
+    expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
+    await app.press("id:tools-tab-skills");
+    for (const name of ["project-only-skill","codex-project-skill","pi-project-skill"]) expect(app.texts()).not.toContain(name);
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
     await app.press("id:tools-read-b");
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.empty"));
     expect(app.texts()).not.toContain("project-only-skill");
+    await app.press("id:tools-tab-connectors");
+    await app.press("id:tools-scope-machine");
     expect(app.texts()).toContain("fixture@market");
     expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
   });
@@ -661,10 +675,10 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.type("id:environment-chat-input", "Keep the unsent repair draft");
     const draft = () => app.value("id:environment-chat-input");
     expect(draft()).toBe("Keep the unsent repair draft");
-    await app.press("id:environment-open-tools");
+    await app.press("id:switch-tools");
     expect(app.shows("id:tools-page")).toBe(true);
     expect(app.shows("id:environment-chat-input")).toBe(false);
-    await app.press("id:tools-open-environment");
+    await app.press("id:switch-environment");
     expect(app.shows("id:environment-chat-input")).toBe(true);
     expect(draft()).toBe("Keep the unsent repair draft");
   });
@@ -920,6 +934,26 @@ describe("Environment chat headless UI", () => {
 });
 
 describe("Environment chat polling", () => {
+  test("leaving Environment unmounts the page but does not send or abort its running repair", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+    // Close the drawer to reach the navigation, without ending the native turn.
+    await app.press("id:environment-chat-close");
+    await app.press("id:probe-switch-tools");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(app.shows("id:environment-page")).toBe(false);
+    expect(app.texts()).toContain("posts:1");
+    expect(app.texts()).toContain("aborts:0");
+    await app.press("id:probe-switch-tools");
+    await app.press("id:environment-chat-open");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.shows("id:environment-chat-turn-22222222-2222-4222-8222-222222222222")).toBe(true);
+    expect(app.texts()).toContain("posts:1");
+    expect(app.texts()).toContain("aborts:0");
+  });
+
   test("a read that cannot reach the server keeps the running transcript and its Abort button, and polling resumes", async () => {
     const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
