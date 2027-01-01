@@ -2,9 +2,6 @@ import "../theme/fonts";
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "../ui";
-import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
-import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type { ModuleDetailV1, ModuleIndexV1 } from "@rh/core/architecture/module-view";
@@ -16,9 +13,6 @@ import {
   type ArchitectureConditionalReader,
   type ArchitectureMapReader,
 } from "../features/architecture/architecture-api";
-import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
-import type { OfficeRepositoryView } from "../features/board/office-model";
-import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import type { DirectionReader } from "../features/direction/direction-api";
 import { DirectionView } from "../features/direction/DirectionView";
@@ -141,196 +135,6 @@ const SAMPLE_STALE_MAP_FILE: DocsFileV2 = {
   text: STALE_ARCHIMAP_TEXT,
   lines: docsLines(STALE_ARCHIMAP_TEXT),
   worktree_differs: false,
-};
-
-const SAMPLE_BOARD: BoardV1 = {
-  protocol: BOARD_PROTOCOL,
-  kind: "repo-harness.board",
-  observed_at: "2026-12-04T10:00:00.000Z",
-  repository: "aimpact-inc/repo-harness",
-  default_branch: "main",
-  acceptance_merge: "on",
-  parent: {
-    number: 500,
-    title: "Native NSH Console",
-    url: "https://github.com/aimpact-inc/repo-harness/issues/500",
-    state: "open",
-    labels: ["batch"],
-    milestone: null,
-  },
-  plan: { status: "absent", truncated: false },
-  merge_hold: { status: "none" },
-  items: [
-    {
-      number: 501,
-      title: "Docs and Office 2D",
-      url: "https://github.com/aimpact-inc/repo-harness/issues/501",
-      state: "open",
-      labels: ["tier:medium"],
-      tier: "medium",
-      milestone: null,
-      blocked_by: [],
-      claim: {
-        status: "active",
-        role: "worker",
-        url: "https://github.com/aimpact-inc/repo-harness/issues/501#issuecomment-1",
-        created_at: "2026-12-04T09:00:00.000Z",
-        bundle: null,
-        branch: "feat/batch-3c",
-      },
-      claim_status: { status_kind: "none" },
-      writer_completion: null,
-      open_questions: { status: "observed", questions: [] },
-      pull_requests: [601],
-      merge_hold: { status: "none" },
-    },
-  ],
-  pull_requests: [
-    {
-      number: 601,
-      url: "https://github.com/aimpact-inc/repo-harness/pull/601",
-      state: "open",
-      is_draft: false,
-      base_ref: "main",
-      base_sha: "0".repeat(40),
-      head_ref: "feat/batch-3c",
-      head_sha: "1".repeat(40),
-      head_committed_at: "2026-12-04T09:50:00.000Z",
-      merged_at: null,
-      closes: [501],
-      refs: [],
-      files: ["app/features/docs/DocsPage.tsx"],
-      cleared_hazard_paths: [],
-      required_check: {
-        status: "success",
-        completed_at: "2026-12-04T09:55:00.000Z",
-        contexts: [{ name: "Required / CI", status: "success" }],
-      },
-      acceptance: { status: "not_accepted" },
-      review_fail: null,
-      review_records: {
-        status: "observed",
-        gatekeeper: null,
-        reviewer: null,
-        head: { gatekeeper: false, reviewer: false },
-      },
-      open_questions: { status: "observed", questions: [] },
-      merge_readiness: null,
-      merge_readiness_observed_at: null,
-      tier: "medium",
-      dual_review: false,
-      second_review: "not_required",
-      gatekeeper_review: "none",
-      writer_models: ["gpt-6.2-sol"],
-      writer_family: "codex",
-      merge_hold: { status: "none" },
-    },
-  ],
-  path_owners: { status: "observed", owners: [] },
-  execution: {
-    status: "observed",
-    terminals: [],
-  },
-  seat_liveness: { status: "observed", probes: [] },
-  daily_run: {
-    status: "observed",
-    run_url: "https://github.com/aimpact-inc/repo-harness/actions/runs/2",
-    conclusion: "success",
-    created_at: "2026-12-04T06:00:00.000Z",
-    open_repair_issues: [],
-  },
-  tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
-};
-
-const SAMPLE_SEATS_DOC: BoardSeatsV1 = {
-  protocol: 1,
-  kind: "repo-harness.board-seats",
-  observed_at: "2026-12-04T10:00:00.000Z",
-  repository_id: REPO_ID,
-  seats: [
-    {
-      address: "t-orch",
-      name: "orchestrator",
-      agent: "claude-code",
-      state: "live",
-      status: "idle",
-      status_kind: "idle",
-      status_msg: null,
-      status_ms: 1733300000000,
-      turn: 1,
-      where: "space / tab 1",
-      branch: null,
-      seat_status: "observed",
-      seat: "orchestrator",
-      issue: null,
-      pr: null,
-      parent: "500",
-    },
-    {
-      address: "t-w1",
-      name: "worker-1",
-      agent: "codex",
-      state: "live",
-      status: "working",
-      status_kind: "working",
-      status_msg: "Porting native UI",
-      status_ms: 1733300000000,
-      turn: 2,
-      where: "space / tab 2",
-      branch: "feat/batch-3c",
-      seat_status: "observed",
-      seat: "worker-opus-high",
-      issue: 501,
-      pr: 601,
-      parent: "500",
-    },
-  ],
-};
-
-const SAMPLE_ATTENTION: BoardAttentionV1 = {
-  protocol: 2,
-  kind: "repo-harness.board-attention",
-  parent: 500,
-  observed_at: "2026-12-04T10:00:00.000Z",
-  findings: [],
-  unevaluated: [],
-};
-
-const SAMPLE_PARENTS_LIST: BoardParentsV1 = {
-  protocol: 5 as const,
-  kind: "repo-harness.board-parents" as const,
-  observed_at: "2026-12-04T10:00:00.000Z",
-  repository: "aimpact-inc/repo-harness",
-  parents: [
-    {
-      number: 500,
-      title: "Native NSH Console",
-      url: "https://github.com/aimpact-inc/repo-harness/issues/500",
-      updated_at: "2026-12-04T09:50:00.000Z",
-      sub_issues: { total: 4, completed: 2 },
-    },
-  ],
-};
-
-const SAMPLE_OFFICE_VIEWS: ReadonlyMap<string, OfficeRepositoryView> = new Map([
-  [
-    REPO_ID,
-    {
-      kind: "ready",
-      parents: { kind: "ready", list: SAMPLE_PARENTS_LIST },
-      seats: SAMPLE_SEATS_DOC,
-      boards: new Map([[SAMPLE_BOARD.parent.number, { state: "ok" as const, board: SAMPLE_BOARD }]]),
-    },
-  ],
-]);
-
-const SAMPLE_SETUP: OfficeSetupReads = {
-  repositories: [],
-  repositoriesError: null,
-  devActivity: null,
-  devActivityError: null,
-  botAccess: null,
-  botAccessReason: null,
 };
 
 const SAMPLE_MAP: ArchitectureMapV1 = {
@@ -616,8 +420,6 @@ type Tab =
   | "docs-refusal"
   | "docs-intent"
   | "docs-stale"
-  | "office-overview"
-  | "office-room"
   | "whiteboard"
   | "arch"
   | "arch-read"
@@ -674,7 +476,6 @@ function Batch3CTestRoot() {
   const plan = signal<EntryPlan | null>(null);
   const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
-  const conversationOpened = signal(false);
   const liveRepository = signal(REPO_ID);
   const liveGeneration = signal(0);
 
@@ -713,22 +514,6 @@ function Batch3CTestRoot() {
           onPress={() => tab.set("docs-stale")}
         >
           Docs Stale
-        </Button>
-        <Button
-          testID="switch-office-overview"
-          variant="outline"
-          size="sm"
-          onPress={() => tab.set("office-overview")}
-        >
-          Office Overview
-        </Button>
-        <Button
-          testID="switch-office-room"
-          variant="outline"
-          size="sm"
-          onPress={() => tab.set("office-room")}
-        >
-          Office Room
         </Button>
         <Button testID="switch-locale" size="sm" variant="outline" onPress={() => { toggleOperatorLocale(); }}>Language</Button>
         <Button testID="switch-whiteboard" variant="outline" size="sm" onPress={() => tab.set("whiteboard")}>Whiteboard</Button>
@@ -801,43 +586,6 @@ function Batch3CTestRoot() {
           initialFile={{ state: "ok", value: SAMPLE_STALE_MAP_FILE }}
           onOpen={() => {}}
         />
-      </If>
-
-      <If when={tab() === "office-overview"}>
-        <OfficeOverviewLive
-          repositories={[{ id: REPO_ID, label: "repo-harness" }]}
-          origin="http://127.0.0.1:43123"
-          refreshTick={0}
-          bbs={null}
-          setup={SAMPLE_SETUP}
-          initialViews={SAMPLE_OFFICE_VIEWS}
-          onOpen={() => {}}
-        />
-      </If>
-
-      <If when={tab() === "office-room"}>
-        <OfficeRoomLive
-          repository="repo-harness"
-          repositoryId={REPO_ID}
-          repositories={[{ id: REPO_ID, label: "repo-harness" }]}
-          parent={500}
-          parents={SAMPLE_PARENTS_LIST}
-          seats={SAMPLE_SEATS_DOC}
-          active={{ board: SAMPLE_BOARD, attention: SAMPLE_ATTENTION }}
-          reading={false}
-          problem={null}
-          bbs={null}
-          origin="http://127.0.0.1:43123"
-          refreshTick={0}
-          setupRows={[]}
-          showSetup={false}
-          onOpen={() => {}}
-          onOpenConversation={() => conversationOpened.set(true)}
-          initialQuestions={[]}
-        />
-        <If when={conversationOpened()}>
-          <Text testID="office-conversation-opened">conversation</Text>
-        </If>
       </If>
 
       <If when={tab() === "whiteboard"}>

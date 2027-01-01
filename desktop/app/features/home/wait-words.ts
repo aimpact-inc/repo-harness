@@ -1,7 +1,7 @@
 import type { BbsWaitV1 } from "@rh/core/board/bbs";
 import { t, type OperatorMessageKey } from "../../i18n";
 
-// The words of one owner wait. Home and the office use the same words for the same wait.
+// The words of one owner wait. Home uses the same words for the same wait.
 
 type WaitFacts = Pick<BbsWaitV1, "category" | "target_kind" | "target_number">;
 

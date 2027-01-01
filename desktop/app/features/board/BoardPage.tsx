@@ -1,12 +1,9 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import {
-  boardHomeLocation,
-  boardLayout,
+  boardRepository,
+  boardRepositoryLocation,
   boardLocation,
   boardPlace,
-  boardRoom,
-  boardRoomIsLoose,
-  type BoardLayout,
   type BoardPlace,
   type WorkspaceLocation,
 } from "../../api/location";
@@ -17,11 +14,6 @@ import type { BoardFindingV1 } from "@rh/core/board/attention";
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
 import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
-import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
-import type { BbsHomeV1 } from "@rh/core/board/bbs";
-import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
-import { fetchBbsHome } from "../../api/client";
-import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -56,7 +48,6 @@ import {
   type BadgeVariant,
   type StatusTone,
 } from "../../ui";
-import { fetchBotAccess } from "../bots/bots-api";
 import { QuestionsSection } from "../questions/QuestionsSection";
 import {
   BOARD_STAGES,
@@ -77,18 +68,11 @@ import {
   type BoardSeatsRead,
   type BoardStage,
 } from "./board-api";
-import { OfficeBack, OfficeOverviewLive, OfficeRoomLive } from "./OfficeLive";
-import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
-import {
-  OfficeSetupChecklist,
-  officeSetupRows,
-  officeToolingFails,
-  SKILL_UPDATE_COMMAND,
-} from "./OfficeSetupChecklist";
 import { TaskMap, TaskMapTabs, type TaskMapMode } from "./TaskMap";
 import { TaskDrawer } from "./TaskDrawer";
 
 const INFLIGHT_PREVIEW = 4;
+const SKILL_UPDATE_COMMAND = "rh update";
 type BoardTab = "all" | "attention" | Exclude<BoardStage, "closed">;
 
 const STAGE_TONE: Readonly<Record<BoardStage, StatusTone>> = {
@@ -144,23 +128,12 @@ function SeatsUnavailableBanner(props: { readonly reason: BoardParentsReason }) 
   );
 }
 
-function BoardHeader(props: {
-  readonly layout: BoardLayout;
-  readonly onLayoutChange: (next: BoardLayout) => void;
-}) {
+function BoardHeader() {
   return (
     <View class="gap-4">
-      <View class="flex-row flex-wrap items-center gap-3">
-        <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("nav.board")}
-        </Text>
-        <Tabs value={props.layout} onValueChange={(next) => props.onLayoutChange(next as BoardLayout)}>
-          <TabsList>
-            <TabsTrigger value="office">{t("board.office.layout.office")}</TabsTrigger>
-            <TabsTrigger value="list">{t("board.office.layout.list")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </View>
+      <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
+        {t("nav.board")}
+      </Text>
       <ItemSeparator />
     </View>
   );
@@ -170,23 +143,12 @@ export interface BoardPageProps {
   readonly locationItem: string | null;
   readonly repositories: readonly OperatorRepositoryV1[];
   readonly selectedRepoId: string | null;
-  readonly devActivity: DevActivitySnapshotV2 | null;
-  readonly devActivityError: string | null;
-  readonly repositoriesError: string | null;
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onOpen: (next: WorkspaceLocation) => void;
-  /** Opens the conversation of a room's repository, which can differ from the selected one. */
-  readonly onOpenConversation?: (repositoryId: string) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
   readonly initialBoard?: BoardRead;
-  readonly initialBotAccess?: BotAccessSnapshotV1;
-  readonly initialOfficeViews?: ReadonlyMap<string, OfficeRepositoryView>;
-  /** The BBS home read that names what waits for the owner; `null` reads none. */
-  readonly initialBbs?: BbsHomeV1 | null;
-  readonly readBbsHome?: typeof fetchBbsHome;
-  readonly initialQuestions?: readonly QuestionCardV1[];
 }
 
 export function BoardPage(props: BoardPageProps) {
@@ -206,12 +168,7 @@ export function BoardPage(props: BoardPageProps) {
   const boardRead = signal<{ readonly key: string; readonly read: BoardRead } | null>(
     null,
   );
-  const botAccess = signal<BotAccessSnapshotV1 | null>(props.initialBotAccess ?? null);
-  const botAccessReason = signal<string | null>(null);
-
-  const layout = computed(() => boardLayout(props.locationItem));
   const place = computed<BoardPlace | null>(() => boardPlace(props.locationItem));
-  const room = computed<string | null>(() => boardRoom(props.locationItem));
 
   const repoOptions = computed<readonly BoardRepositoryOption[]>(() =>
     props.repositories.map((r) => ({
@@ -220,10 +177,10 @@ export function BoardPage(props: BoardPageProps) {
     })),
   );
   const listRepository = computed(() =>
-    boardListRepository(repoOptions(), props.selectedRepoId),
+    boardRepository(props.locationItem) ?? boardListRepository(repoOptions(), props.selectedRepoId),
   );
   const activeRepoId = computed(
-    () => place()?.repository_id ?? room() ?? listRepository(),
+    () => place()?.repository_id ?? listRepository(),
   );
 
   // Effects for Parents + Seats
@@ -257,24 +214,9 @@ export function BoardPage(props: BoardPageProps) {
     return cur && cur.key === rid ? cur.read : null;
   });
 
-  const officeRoomParent = computed<number | null>(() => {
-    const p = place();
-    if (p) return p.parent;
-    if (boardRoomIsLoose(props.locationItem)) return null;
-    const cp = curParents();
-    const cs = curSeats();
-    if (cp?.state === "ok" && cs?.state === "ok") {
-      return activeParent(cp.list, cs.seats);
-    }
-    return null;
-  });
-
   const activeBoardTarget = computed<{ readonly repository_id: string; readonly parent: number } | null>(() => {
     const p = place();
-    if (p) return { repository_id: p.repository_id, parent: p.parent };
-    const r = room();
-    const rp = officeRoomParent();
-    return r !== null && rp !== null ? { repository_id: r, parent: rp } : null;
+    return p === null ? null : { repository_id: p.repository_id, parent: p.parent };
   });
 
   // Effect for active Board
@@ -288,42 +230,6 @@ export function BoardPage(props: BoardPageProps) {
       void fetchBoard(o, sub, signal).then((res) => {
         if (!signal.aborted) boardRead.set({ key, read: res });
       });
-    });
-  });
-
-  // Effect for Office checklist bot-access
-  effect(() => {
-    const o = props.origin;
-    const _tick = props.refreshTick;
-    if (layout() !== "office" || props.initialBotAccess || !o) return;
-    const ctrl = new AbortController();
-    void fetchBotAccess(o, ctrl.signal).then((res) => {
-      if (ctrl.signal.aborted) return;
-      if (res.state === "ok") {
-        botAccess.set(res.snapshot);
-        botAccessReason.set(null);
-      } else {
-        botAccessReason.set(res.reason);
-      }
-    });
-    return () => ctrl.abort();
-  });
-
-  // What waits for the owner, from the BBS home read. A failed read keeps nothing, so no stale wait is shown.
-  const bbs = signal<BbsHomeV1 | null>(props.initialBbs ?? null);
-  effect(() => {
-    const _tick = props.refreshTick;
-    if (layout() !== "office" || props.initialBbs !== undefined || !props.origin) return;
-    const read = props.readBbsHome ?? fetchBbsHome;
-    return pollBoardCache((signal) => {
-      void read().then(
-        (home) => {
-          if (!signal.aborted) bbs.set(home.state === "ok" ? home.home : null);
-        },
-        () => {
-          if (!signal.aborted) bbs.set(null);
-        },
-      );
     });
   });
 
@@ -370,165 +276,13 @@ export function BoardPage(props: BoardPageProps) {
   });
 
   const now = () => Date.now();
-  const handleLayoutChange = (next: BoardLayout) => {
-    if (next === layout()) return;
-    const p = place();
-    if (p) {
-      props.onOpen(boardLocation({ ...p, layout: next }));
-    } else {
-      props.onOpen(boardHomeLocation(next));
-    }
-  };
-
   return (
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <BoardHeader layout={layout()} onLayoutChange={handleLayoutChange} />
+      <BoardHeader />
 
       <QuestionsSection origin={props.origin} repositoryId={activeRepoId()} refreshTick={props.refreshTick} />
 
-      <If when={layout() === "office"}>
-        <If
-          when={room() ?? place()?.repository_id ?? null}
-          else={
-            <OfficeOverviewLive
-              repositories={repoOptions()}
-              origin={props.origin}
-              refreshTick={props.refreshTick}
-              bbs={bbs()}
-              setup={{
-                repositories: props.repositories,
-                repositoriesError: props.repositoriesError,
-                devActivity: props.devActivity,
-                devActivityError: props.devActivityError,
-                botAccess: botAccess(),
-                botAccessReason: botAccessReason(),
-              }}
-              onOpen={props.onOpen}
-              initialViews={props.initialOfficeViews}
-            />
-          }
-        >
-          {(roomRepoId) => {
-            const roomRepo = () =>
-              props.repositories.find((r) => r.repository_id === roomRepoId());
-            const repoName = () => roomRepo()?.display_name || roomRepoId();
-            // A link can name a room of a repository that is not registered. It has no conversation to open.
-            const openConversation = () => {
-              const open = props.onOpenConversation;
-              return open === undefined || roomRepo() === undefined ? undefined : () => open(roomRepoId());
-            };
-            const emptySeats = {
-              protocol: 1 as const,
-              kind: "repo-harness.board-seats" as const,
-              observed_at: "",
-              repository_id: "1",
-              seats: [],
-            };
-            const seatDoc = () => {
-              const s = curSeats();
-              return s?.state === "ok" ? s.seats : emptySeats;
-            };
-            const active = () =>
-              activeBoard() && activeAttention()
-                ? { board: activeBoard()!, attention: activeAttention()! }
-                : null;
-            const roomModel = computed(() => officeRoom(seatDoc(), active()));
-            const parentList = () => {
-              const list = curParents();
-              return list?.state === "ok" ? list.list : null;
-            };
-            // Why the board of the room's parent is not there. Without a word, the desks would only lack their titles.
-            const boardProblem = () => {
-              if (officeRoomParent() === null) return null;
-              const cur = boardRead();
-              const read = props.initialBoard ?? (cur?.key === `${roomRepoId()}#${officeRoomParent()}` ? cur.read : null);
-              return read?.state === "unavailable" ? read.reason : null;
-            };
-            const reading = () =>
-              officeRoomParent() !== null && activeBoard() === null && boardProblem() === null;
-            const setupRowsList = computed(() =>
-              officeSetupRows(
-                {
-                  repositories: props.repositories,
-                  repositoriesError: props.repositoriesError,
-                  devActivity: props.devActivity,
-                  devActivityError: props.devActivityError,
-                  botAccess: botAccess(),
-                  botAccessReason: botAccessReason(),
-                },
-                {
-                  repositoryId: roomRepoId(),
-                  parent: officeRoomParent(),
-                  parents: curParents(),
-                  seats: curSeats(),
-                  plan:
-                    officeRoomParent() === null
-                      ? "no_parent"
-                      : activeBoard()
-                        ? activeBoard()!.plan
-                        : "unread",
-                },
-              ),
-            );
-            return (
-              <View class="gap-4">
-                <If
-                  when={seatsUnavailable()}
-                  else={
-                    <OfficeRoomLive
-                      repositoryId={roomRepoId()}
-                      repository={repoName()}
-                      repositories={repoOptions()}
-                      parent={officeRoomParent()}
-                      parents={parentList()}
-                      seats={curSeats()?.state === "ok" ? (curSeats() as Extract<BoardSeatsRead, { state: "ok" }>).seats : null}
-                      active={active()}
-                      reading={reading()}
-                      problem={boardProblem()}
-                      bbs={bbs()}
-                      origin={props.origin}
-                      refreshTick={props.refreshTick}
-                      setupRows={setupRowsList()}
-                      showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
-                      onOpen={props.onOpen}
-                      onOpenConversation={openConversation()}
-                      initialQuestions={props.initialQuestions}
-                    />
-                  }
-                >
-                  {(reason) => (
-                    <View class="gap-4">
-                      <OfficeBack onBack={() => props.onOpen(boardHomeLocation("office"))} />
-                      <SeatsUnavailableBanner reason={reason()} />
-                    </View>
-                  )}
-                </If>
-
-                <If
-                  when={
-                    place() !== null &&
-                    place()!.issue !== null &&
-                    activeBoard() &&
-                    activeAttention()
-                  }
-                >
-                  <TaskDrawer
-                    board={activeBoard()!}
-                    attention={activeAttention()!}
-                    item={drawerItem()}
-                    issue={place()!.issue}
-                    order={[]}
-                    place={place()!}
-                    onOpen={props.onOpen}
-                  />
-                </If>
-              </View>
-            );
-          }}
-        </If>
-      </If>
-
-      <If when={layout() === "list" && place() === null}>
+      <If when={place() === null}>
         <View class="gap-4">
           <View class="flex-row flex-wrap items-center justify-between gap-3">
             <Text class="text-lg font-semibold text-foreground">{t("board.subject.title")}</Text>
@@ -598,7 +352,6 @@ export function BoardPage(props: BoardPageProps) {
                                         repository_id: listRepository()!,
                                         parent: p().number,
                                         issue: null,
-                                        layout: "list",
                                       }),
                                     )
                                   }
@@ -644,7 +397,7 @@ export function BoardPage(props: BoardPageProps) {
         </View>
       </If>
 
-      <If when={layout() === "list" && place() !== null}>
+      <If when={place() !== null}>
         <If
           when={activeBoard() && activeAttention()}
           else={
@@ -736,7 +489,7 @@ export function BoardPage(props: BoardPageProps) {
                     <Text class="text-xs text-muted-foreground">{b().repository}</Text>
                   </View>
                   <TaskMapTabs mode={mapMode()} onChange={mode => mapMode.set(mode)} />
-                  <Button size="sm" variant="ghost" onPress={() => props.onOpen(boardHomeLocation("list"))}>
+                  <Button size="sm" variant="ghost" onPress={() => props.onOpen(boardRepositoryLocation(p().repository_id))}>
                     {t("board.subject.title")}
                   </Button>
                 </View>

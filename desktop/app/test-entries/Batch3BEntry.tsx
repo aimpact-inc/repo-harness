@@ -2,7 +2,6 @@ import "../theme/fonts";
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { WorkspaceLocation } from "../api/location";
-import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
@@ -32,27 +31,6 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
     access_mode: "read_write",
   },
 ];
-
-const SAMPLE_DEV_ACTIVITY: DevActivitySnapshotV2 = {
-  projection_version: "repo-harness.dev-activity.v2",
-  collected_at: "2026-12-04T10:00:00.000Z",
-  status: "ready",
-  unreadable_registrations: 0,
-  repositories: [
-    {
-      repository_id: REPO_ID,
-      display_name: "repo-harness",
-      github: "aimpact-inc/repo-harness",
-      default_branch: "main",
-      sources: [
-        { kind: "github", status: "ok", reason: null, observed_at: "2026-12-04T09:58:00.000Z" },
-        { kind: "git", status: "ok", reason: null, observed_at: "2026-12-04T09:59:00.000Z" },
-      ],
-    },
-  ],
-  items: [],
-  attention: [],
-};
 
 const SAMPLE_SETUP: SetupSnapshotV2 = {
   projection_version: "repo-harness.setup.v2",
@@ -481,14 +459,6 @@ function Batch3BTestRoot() {
             Seats unavailable
           </Button>
           <Button
-            testID="switch-board-office-room"
-            size="sm"
-            variant="outline"
-            onPress={() => boardItem.set(`office/${REPO_ID}`)}
-          >
-            Office room
-          </Button>
-          <Button
             testID="toggle-setup-state"
             size="sm"
             variant="outline"
@@ -538,9 +508,6 @@ function Batch3BTestRoot() {
               locationItem={boardItem()}
               repositories={SAMPLE_REPOS}
               selectedRepoId={REPO_ID}
-              devActivity={SAMPLE_DEV_ACTIVITY}
-              devActivityError={null}
-              repositoriesError={null}
               origin={null}
               refreshTick={0}
               onOpen={handleOpen}
@@ -551,7 +518,6 @@ function Batch3BTestRoot() {
                   : { state: "ok", seats: SAMPLE_SEATS_BOARD }
               }
               initialBoard={{ state: "ok", board: SAMPLE_BOARD }}
-              initialBotAccess={SAMPLE_BOT_ACCESS}
             />
           </If>
         </View>

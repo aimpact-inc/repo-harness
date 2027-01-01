@@ -773,35 +773,21 @@ describe("Repository conversation", () => {
     expect(bodies("feedback").map((body) => body.binding)).toEqual([binding("a")]);
   });
 
-  test("opens a room's repository while another one is selected, and focuses that orchestrator's Herdr pane", async () => {
+  test("shows the repository of a Progress list address while another one is selected", async () => {
     const { app, bodies, openLink } = await openConsole(
       { read: ({ repository_id }) => ok(page(repository_id!)), focus: () => ok({ status: "focused" }) },
       1_600,
     );
-    // The sidebar lists every repository, so only the title bar tells which one a page shows.
     const shown = () => app.texts().slice(0, 2);
     await openLink("docs");
     await app.waitUntil(() => shown()[1] === en("nav.docs"));
     expect(shown()[0]).toBe("repo-harness");
-    await openLink(`board/office/${SECOND}`);
-    await app.waitFor("id:office-thing-orchestrator");
-    await app.press("id:office-thing-orchestrator");
-    await app.press("id:office-open-conversation");
-    await app.waitFor("text:Plan the next wave.");
-    expect(shown()).toEqual(["repo-harness-page", en("nav.chat")]);
-    expect(bodies("read")[0]).toEqual({ repository_id: SECOND, mode: "open" });
-    await app.press("id:conversation-open-pane");
-    await app.waitFor(`text:${en("conversation.pane.done")}`);
-    expect(bodies("focus")).toEqual([
-      { repository_id: SECOND, binding: binding("a"), request_id: "00000000-0000-4000-8000-000000000001" },
-    ]);
+    await openLink(`board/${SECOND}`);
+    await app.waitUntil(() => shown()[1] === en("nav.board"));
+    expect(shown()).toEqual(["repo-harness-page", en("nav.board")]);
+    expect(bodies("read")).toEqual([]);
     expect(bodies("feedback")).toEqual([]);
-    expect(bodies("read").every((body) => body.repository_id === SECOND)).toBe(true);
-
-    await openLink("board/office/repo_aaaaaaaaaaaaaaaa");
-    await app.waitFor("id:office-thing-orchestrator");
-    await app.press("id:office-thing-orchestrator");
-    expect(app.shows("id:office-open-conversation")).toBe(false);
+    expect(bodies("focus")).toEqual([]);
   });
 
   test("focuses a bound worker pane from its thread view, disables unbound workers, and isolates focus notes", async () => {

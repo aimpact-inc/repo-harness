@@ -44,7 +44,7 @@ function layout(ids: readonly string[], edges: readonly Connection[]) {
 }
 
 const mapViews = [
-  { mode: "list", icon: "list", label: "board.office.layout.list" },
+  { mode: "list", icon: "list", label: "board.map.list" },
   { mode: "workflow", icon: "workflow", label: "board.map.workflow" },
   { mode: "whiteboard", icon: "layers", label: "board.map.whiteboard" },
 ] as const;

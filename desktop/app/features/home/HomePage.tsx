@@ -1,6 +1,6 @@
 import { Scroll } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
-import { boardRoomLocation, type WorkspaceLocation } from "../../api/location";
+import { boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
 import { registeredLabel } from "../../api/reads";
 import { t } from "../../i18n";
 import { openOrchestrator } from "../conversation/conversation-api";
@@ -27,7 +27,7 @@ async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer>
 }
 
 export function HomePage(props: HomePageProps) {
-  const board = (id: string) => props.onNavigate(boardRoomLocation(id));
+  const board = (id: string) => props.onNavigate(boardRepositoryLocation(id));
 
   return (
     <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12">

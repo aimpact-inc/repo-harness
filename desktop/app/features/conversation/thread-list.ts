@@ -6,8 +6,19 @@ import { conversationSeatRef, type ConversationHost, type ConversationThreadV1 }
 import { ageWords } from "../../api/reads";
 import { t } from "../../i18n";
 import type { BadgeVariant } from "../../ui";
-import { workerFamily } from "../board/office-live";
+import type { WorkerFamily } from "../home/home-view";
 import { activityText, threadName } from "./ConversationThread";
+
+const FAMILY: Readonly<Record<string, WorkerFamily>> = {
+  "claude-code": "claude",
+  claude: "claude",
+  codex: "codex",
+  pi: "pi",
+  antigravity: "agy",
+  agy: "agy",
+};
+
+const workerFamily = (agent: string | null): WorkerFamily | null => (agent === null ? null : FAMILY[agent] ?? null);
 
 export type ThreadSeat = Extract<BoardParentsSeatV1, { readonly seat_status: "observed" }>;
 
