@@ -110,6 +110,7 @@ describe('operator structural write boundary', () => {
       'conversation_feedback',
       'conversation_focus',
       'setup',
+      'project_tool_declarations',
       'environment_chat_messages',
       'environment_chat_abort',
       'environment_chat',

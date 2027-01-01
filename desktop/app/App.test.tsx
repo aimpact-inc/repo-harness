@@ -607,6 +607,10 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).not.toContain(wait);
     expect(app.shows("id:skill-row-think")).toBe(true);
     expect(app.shows("id:native-tools-metadata")).toBe(true);
+    expect(app.shows("id:project-tool-declarations")).toBe(true);
+    expect(app.texts()).toContain("project-only-skill");
+    expect(app.texts()).toContain("project-mcp");
+    expect(app.texts()).toContain("project.example.com");
     expect(app.texts()).toContain("fixture@market");
     expect(app.texts()).toContain("1.2.3");
     expect(app.texts()).toContain("docs.example.com");
@@ -630,6 +634,19 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-notify");
     expect(app.shows("id:notify-section")).toBe(true);
     expect(app.shows("id:hc-section")).toBe(true);
+  });
+
+  test("Tools project declaration card never displays a preceding same-label project response", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:environment-open-tools");
+    expect(app.texts()).toContain("project-only-skill");
+    await app.press("id:tools-select-b"); // A response is still retained in the fixture.
+    expect(app.texts()).not.toContain("project-only-skill");
+    expect(app.texts()).not.toContain("project-mcp");
+    expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
+    await app.press("id:tools-read-b");
+    expect(app.texts()).toContain(translate("en", "setup.nativeTools.empty"));
+    expect(app.texts()).not.toContain("project-only-skill");
   });
 
   test("Tools navigation keeps the live Environment controller and its unsent draft", async () => {
