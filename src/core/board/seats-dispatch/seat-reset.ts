@@ -47,12 +47,6 @@ const MIB = 1024 * 1024;
  */
 const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = { claude: 32 * MIB, pi: 32 * MIB, antigravity: 4 * MIB };
 export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => SEAT_RESET_TRANSCRIPT_BYTES[host];
-/** The historical reset request action retained for explicit reconciliation. */
-export type SeatResetAction = 'reset';
-
-export function isSeatResetAction(value: unknown): value is SeatResetAction {
-  return value === 'reset';
-}
 
 /** The issue fixes this path; a resumed seat reads it after `/clear`, `/new` or relaunch. */
 const SEATS_ROOT = '/tmp/repo-harness-seats';
@@ -108,8 +102,7 @@ export function workerMeterDirectory(seat: WorkerSeatId, repository: string | nu
   }
   return `${SEATS_ROOT}/${repository ?? 'worker'}/${seat}`;
 }
-export const seatHandoffPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/handoff.md`;
-/** The hook writes this file when it blocks the stop; a handoff older than it is stale. */
+/** Historical reset request path retained for tests that verify Stop never creates or overwrites it. */
 export const seatResetRequestPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/request.json`;
 
 /** The SessionStart sources that record a new session segment of the seat. */
@@ -122,19 +115,3 @@ export function isSeatSessionSource(value: unknown): value is SeatSessionSource 
 
 /** The SessionStart hook writes this file for a new session of the seat: the new-session signal of the reset. */
 export const seatSessionPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/session.json`;
-/** One JSON line per reset failure. It is the only record of the rewrite and resend counts. */
-export const seatResetLogPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/reset-log.jsonl`;
-const requestTimestamp = (requestedAt: string): string => requestedAt.replace(/\D/gu, '');
-
-/** The SessionStart record written for an open reset request in the new session segment. */
-export const seatResetSessionStartedPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/started-${requestTimestamp(requestedAt)}.json`;
-/** The durable reset acknowledgement written by `rh seats ack-reset` in the new session segment. */
-export const seatResetAckPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/ack-${requestTimestamp(requestedAt)}.json`;
-
-/** Maximum age of an open reset request before the reset, `ack-reset`, and ack confirmation reject it as expired. */
-export const SEAT_RESET_REQUEST_TTL_MS = 30 * 60_000;
-
-/** True when a reset request timestamp is invalid, in the future, or older than the TTL. */
-export function isSeatResetRequestExpired(requestedAtMs: number, nowMs: number): boolean {
-  return !Number.isFinite(requestedAtMs) || nowMs < requestedAtMs || nowMs - requestedAtMs > SEAT_RESET_REQUEST_TTL_MS;
-}
