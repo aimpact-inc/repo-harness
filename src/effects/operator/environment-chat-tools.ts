@@ -1,3 +1,4 @@
+import { ENVIRONMENT_CHAT_WITHHELD, publicEnvironmentChatText } from '../../core/security/chat-text';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -10,12 +11,10 @@ import {
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
   ENVIRONMENT_SEAT_TIERS_ACTION,
   environmentRepairPlan,
-  ENVIRONMENT_CHAT_WITHHELD,
   hasEnvironmentChatMask,
   isEnvironmentChatSessionId,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
-  publicEnvironmentChatText,
   type EnvironmentChatToolCategory,
   type EnvironmentChatToolV1,
   type EnvironmentDocZone,

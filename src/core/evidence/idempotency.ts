@@ -45,3 +45,8 @@ export function computeIdempotencyKey(input: IdempotencyInput): string {
   };
   return sha256Prefixed(canonicalize(composite));
 }
+
+/** A lower-case canonical UUID has one spelling across transport entrances. */
+export function parseOperatorRequestId(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value) ? value : null;
+}

@@ -5,7 +5,7 @@
  * changed, the quoted entries, and in a new session the last turns.
  */
 import { decodeReaders } from '../evidence/decode-readers';
-import { isPublicPmText } from './public-board-text';
+import { isPublicPmText } from '../security/public-board-text';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 import { GOAL, type BoardEntry, type DirectionBoard } from './whiteboard';
 import { GOAL_MAX_CHARS, type ChangedEntry } from './whiteboard-edit';

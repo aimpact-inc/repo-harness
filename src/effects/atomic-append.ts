@@ -55,9 +55,9 @@ export function createFileExclusiveDurably(
  * Publish `content` at `target` by an exclusive durable create of `temporary`, a rename and a
  * directory fsync. The caller names `temporary` because some stores sweep orphans by that name.
  * A create or rename failure removes `temporary` and rethrows, except a create EEXIST: that file
- * belongs to someone else. A directory fsync failure reaches the caller unchanged.
+ * belongs to someone else. A caller may recheck a held revision immediately before each rename; a refusal removes the temporary file. A directory fsync failure reaches the caller unchanged.
  */
-export function publishFileByRename(target: string, content: Buffer, temporary: string): void {
+export function publishFileByRename(target: string, content: Buffer, temporary: string, beforeRename?: () => void): void {
   try {
     createFileExclusiveDurably(temporary, content);
   } catch (error) {
@@ -65,7 +65,7 @@ export function publishFileByRename(target: string, content: Buffer, temporary: 
     throw error;
   }
   try {
-    retryWindowsSharingRace(() => renameSync(temporary, target));
+    retryWindowsSharingRace(() => { beforeRename?.(); renameSync(temporary, target); });
   } catch (error) {
     removeBestEffort(temporary);
     throw error;

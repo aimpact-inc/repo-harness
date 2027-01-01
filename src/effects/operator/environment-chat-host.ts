@@ -1,3 +1,4 @@
+import { localEnvironmentChatText } from '../../core/security/chat-text';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,7 +17,6 @@ import {
   isEnvironmentChatRuntimeId,
   isEnvironmentChatSessionId,
   isEnvironmentSeatTiersPreview,
-  localEnvironmentChatText,
   type EnvironmentChatRuntimeId,
   type EnvironmentChatCleanupState,
   type EnvironmentChatLaunchState,

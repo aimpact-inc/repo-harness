@@ -244,7 +244,7 @@ const isBotComment = (comment: DispatchIssueCommentV1): boolean =>
 
 const ISSUE_REF_LIST = /^#[1-9][0-9]*(?:,\s*#[1-9][0-9]*)*$/u;
 
-function parseScopeChangeComment(comment: BoardCommentV1): { readonly affects: readonly number[] } | null {
+export function parseScopeChangeComment(comment: BoardCommentV1): { readonly affects: readonly number[] } | null {
   if (comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() !== SCOPE_CHANGE_HEADER) return null;
   const rawRe = field(comment.body, 'Re');
   const changed = field(comment.body, 'Changed');
