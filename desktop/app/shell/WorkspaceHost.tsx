@@ -6,6 +6,7 @@ import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
+import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionProjectView } from "../features/direction/DirectionView";
@@ -31,6 +32,7 @@ export interface WorkspaceHostProps {
   readonly home: HomeView;
   readonly threads: ThreadFacts;
   readonly questions: QuestionFeedView;
+  readonly quota: QuotaController;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }
@@ -166,6 +168,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <Each of={[props.origin ?? ""]} key={origin => origin}>
           {(origin) => <EnvironmentWorkspace
             active={workspace() === "environment"}
+            quota={props.quota}
+            place={loc()}
             snapshot={setupLoader.data()}
             loading={setupPending()}
             failedReason={setupFailedReason()}

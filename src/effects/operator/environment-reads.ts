@@ -122,7 +122,8 @@ export function createEnvironmentRead(
         const env = options.env ?? process.env;
         const seatsConfiguration = await readSeatsConfigurationAsync(env);
         const exhaustion = seatsConfiguration.seats.routing.exhausted_at_or_above_used;
-        const value = await (options.read_quota ?? (() => readQuotaReport(env, exhaustion, { seatsConfiguration })))();
+        // The sidebar always shows Antigravity, also when no seat uses it.
+        const value = await (options.read_quota ?? (() => readQuotaReport(env, exhaustion, { seatsConfiguration, extraAccounts: ['agy_gemini'] })))();
         let report;
         try { report = decodeQuotaReport(value); } catch {
           sendRefusal(request, response, 502, errorBody('quota_invalid', 'The quota report failed validation.'), headOnly);

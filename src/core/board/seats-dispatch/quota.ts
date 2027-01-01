@@ -497,9 +497,15 @@ export function decodeAgyUsage(stdout: string, observedAt: string): Record<AgyQu
     if (columns.length !== 4) return null;
     const [pool, label, remaining, reset] = columns;
     const account = AGY_USAGE_POOLS.get(pool), window = AGY_USAGE_WINDOWS.get(label);
-    if (account === undefined || window === undefined || !/^\d+(?:\.\d+)?%$/u.test(remaining)) return null;
+    if (account === undefined || window === undefined || samples[account].some(sample => sample.window === window.window)) return null;
+    // agy turns the five-hour limit of a pool off while the weekly limit of that pool is used up.
+    if (remaining === 'disabled' && reset === '' && window.window_minutes === FIVE_HOUR_WINDOW_MINUTES) {
+      samples[account].push({ ...window, used_percent: null, resets_at: null, absent: true, reason: 'agy disabled the five-hour limit' });
+      continue;
+    }
+    if (!/^\d+(?:\.\d+)?%$/u.test(remaining)) return null;
     const percent = Number(remaining.slice(0, -1));
-    if (percent > 100 || samples[account].some(sample => sample.window === window.window)) return null;
+    if (percent > 100) return null;
     // agy can leave the reset field empty for a full five-hour window or report the Unix epoch for an unscheduled reset.
     let resetsAt: number | null = null;
     if (reset === '') {

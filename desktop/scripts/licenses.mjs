@@ -9,7 +9,7 @@ const TEXT = /^(licen[sc]e|copying|unlicen[sc]e)/i;
 const REQUIRED = { "kubai-icons-nsh": ["LICENSE", "THIRD-PARTY-NOTICES.txt"] };
 const FONT = /SIL OPEN FONT LICENSE Version 1\.1[\s\S]+Permission is hereby granted, free of charge/;
 /**
- * What the app carries without a package: Bun and the fonts. Each file must hold its license, and the check reads this
+ * What the app carries without a package: Bun, the fonts and the agent marks. Each file must hold its license, and the check reads this
  * list and not the source directory. Bun ships its notices without a license text, and names MIT for itself, LGPL-2 for
  * JavaScriptCore and LGPL-2.1 for TinyCC, which it links statically.
  */
@@ -22,6 +22,8 @@ const MATERIALS = [
   { name: "IBMPlexSans", license: "OFL-1.1", files: { "IBMPlexSans-OFL.txt": FONT } },
   { name: "JetBrainsMono", license: "OFL-1.1", files: { "JetBrainsMono-OFL.txt": FONT } },
   { name: "SpaceGrotesk", license: "OFL-1.1", files: { "SpaceGrotesk-OFL.txt": FONT } },
+  // The agent marks in `assets/logos/agents`: one-color outlines of lobe-icons a94750e3.
+  { name: "LobeIcons", license: "MIT", source: "https://github.com/lobehub/lobe-icons", files: { "LobeIcons-LICENSE.txt": /Permission is hereby granted, free of charge/ } },
 ];
 const spdx = id => join(desktop, "licenses/spdx", `${id}.txt`);
 const materialFiles = ({ name, files, standard = {} }) => ({ ...files, ...Object.fromEntries(Object.entries(standard).map(([id, text]) => [`${name}-LICENSE-${id}.txt`, text])) });
