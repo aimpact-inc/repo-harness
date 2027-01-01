@@ -55,7 +55,7 @@ These rules come from the owner. They hold before any other rule in this brief.
 | D11 | The console talks only to the advisor seat. | Replaced. The resident advisor is removed (#4357). The Desktop input sends ordinary messages to the orchestrator mailbox |
 | D13 | "Environment" means the local agent work environment. | In force |
 | D14 | A short sidebar. | Seven items; Tools replaces Conversation only after Bot navigation is accepted, see §4 |
-| D15 | The former Pixel Office is retired. | Superseded by the owner (2027-01-01); Progress uses the list. A new design will be proposed separately. [Former design at afb8c5fc](https://github.com/aimpact-inc/repo-harness/blob/afb8c5fc391fe2ac44a33e6e4b62ace281c7ed13/docs/prds/DESIGN-operator-console-uiux.md#7-progress-the-pixel-office). |
+| D15 | The former Pixel Office is retired. | Superseded by the owner (2027-01-01); Progress uses the list. The new design is [Software Factory](DESIGN-software-factory.md). [Former design at afb8c5fc](https://github.com/aimpact-inc/repo-harness/blob/afb8c5fc391fe2ac44a33e6e4b62ace281c7ed13/docs/prds/DESIGN-operator-console-uiux.md#7-progress-the-pixel-office). |
 | D16, D17 | Worktree, CLI, tools, rules and tests pages are deleted. | Tools is restored by #4778; the other pages stay deleted. |
 | D18 | "Ask agent to fix" opens an environment chat drawer. | In force. The chat runs on a restricted `claude` subprocess, not OAR |
 
@@ -107,7 +107,7 @@ Data: host session logs through per-host adapters (PRD «Rendering»). The input
 
 ## 7. Progress
 
-The former Pixel Office building, rooms, and boss-command interface were retired by the owner on 2027-01-01. Progress shows the existing repository parent list, tasks, and questions. A fresh design will be proposed independently.
+The former Pixel Office building, rooms, and boss-command interface were retired by the owner on 2027-01-01. Progress shows the existing repository parent list, tasks, and questions. The new design is [Software Factory](DESIGN-software-factory.md).
 
 ## 8. Cards
 
@@ -183,7 +183,7 @@ The static views in this change render from small view models. Each live source 
 | V8 | A new plan that waits for the owner's review is in the queue | No wait category names a plan review | Not drawn |
 | V9 | Letters fly between the orchestrator, the postman and the desks | No read gives the moment of a letter or a wake | Not drawn |
 | V5 | Environment runtime card shows wake method and latency | Setup snapshot has no wake data | Take from the A0 host matrix (#4350) |
-| V6 | Former office advisor dialog and boss commands | Pixel Office retired | No corresponding route; the new design is pending. |
+| V6 | Former office advisor dialog and boss commands | Pixel Office retired | No corresponding route. The [Software Factory](DESIGN-software-factory.md) has no commands. |
 
 ## 13. Acceptance scenarios
 

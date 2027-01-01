@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>body{margin:0}[hidden]{display:none!important}</style>
+<title>軟件工廠播放</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Software factory playback with pixel-art workers. An isometric all-repository campus opens into a single repository's board, where cards move along a production board from request through building, testing and review to shipping; the same sample day drives both views. Viewers play, scrub, or follow one piece of work. Also known as a pixel office, agent kanban or development replay.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#FBF7EF,#111B27);--card:light-dark(#fff,#14202E);--sub:light-dark(#F4EEE1,#0E1822);--line:light-dark(#DBCFB6,#294056);--ink:light-dark(#14202E,#EEF2F7);--mut:light-dark(#51647B,#9DACBC);--acc:light-dark(#A54B15,#F08A3C);--onacc:light-dark(#fff,#14202E);--bad:light-dark(#B91C1C,#FCA5A5);--ok:light-dark(#18714A,#8FD18A);--warn:light-dark(#8F5503,#E0B25C)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans","Noto Sans TC","PingFang TC",sans-serif;overflow-x:clip}
+.band{padding-block:20px;padding-left:max(3vw,16px,env(safe-area-inset-left,0px));padding-right:max(3vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:auto}
+h1,h2{font-family:"Space Grotesk","Noto Sans TC",sans-serif;line-height:1.15;margin:0;text-wrap:balance}
+h1{font-size:32px}h2{font-size:24px}
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.top p{margin:2px 0 0;color:var(--mut);font-size:14px}
+button,select{font:inherit;font-weight:500;min-height:44px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 14px;cursor:pointer}
+select{font-size:16px;max-width:100%}
+button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--onacc)}
+:focus-visible{outline:3px solid #6FA8E6;outline-offset:2px}
+.modes{display:flex;gap:6px;flex-wrap:wrap}
+
+.top{margin-bottom:10px}
+.nums{display:flex;gap:22px;align-items:center}.nums div{font-size:14px;color:var(--mut)}.nums b{font:700 28px "Space Grotesk",sans-serif;color:var(--ink);margin-inline-start:6px;font-variant-numeric:tabular-nums}
+.nums .ship b{color:var(--ok)}.nums .wait b{color:var(--warn)}
+.px{image-rendering:pixelated;display:block;flex:none}
+.wide{max-width:1900px}.crew{display:flex;gap:6px 26px;overflow-x:auto;padding:10px 4px 0;margin-bottom:0}
+.crew div{display:flex;gap:10px;align-items:flex-end;flex:none;font-size:13px;line-height:1.35;color:var(--mut)}.crew p{margin:0 0 8px}.crew b{display:block;color:var(--ink);font-size:15px}
+.crew .off .px{filter:grayscale(1);opacity:.45}
+.frame{border:2px solid #14202E;border-radius:12px;overflow:clip;background:var(--card)}
+.view{overflow-x:auto;overflow-y:clip}
+.board{display:grid;grid-template-columns:repeat(6,minmax(138px,1fr));min-width:840px;position:relative;background:var(--sub)}
+.board::before{content:"";grid-column:1/-1;grid-row:2;height:18px;background:#3B5470 repeating-linear-gradient(90deg,#0000 0 20px,#51647B 20px 24px);border-block:2px solid #14202E;animation:belt 1.4s linear infinite}
+.board.stop::before{animation-play-state:paused}
+@keyframes belt{to{background-position:24px 0}}
+.col{grid-row:3;padding:14px 10px 20px;min-height:440px;border-inline-end:1px solid var(--line)}.col:last-child{border:0}
+.head{grid-row:1;display:flex;justify-content:space-between;padding:12px 14px;font-weight:600;font-size:17px}.head span{color:var(--mut);font-variant-numeric:tabular-nums}
+.c4{background:light-dark(#FBF0DC,#33291A)}.head.c4{color:var(--warn)}.c5{background:light-dark(#E4F2EA,#15302B)}
+.card{position:relative;width:100%;height:auto;min-height:112px;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;text-align:start;margin-bottom:16px;padding:10px 12px;border:2px solid #14202E;border-radius:4px;box-shadow:0 4px 0 #14202E;font-weight:400;line-height:1.35}
+:root[data-theme=dark] .card{border-color:#51647B}
+.card.dim{opacity:.3}.card.fail{border-color:#DC2626}.card.hold{border-color:#D9870A}.card.me{outline:3px solid #6FA8E6;outline-offset:2px}
+.tag{display:inline-block;font-size:13px;font-weight:600;color:#14202E;padding:0 6px;margin:0 0 5px}
+.card b{display:block;font-size:16px;font-weight:600}.card small{display:block;font-size:13px;color:var(--mut);white-space:nowrap}.card small.bad{color:var(--bad)}.card small.wait{color:var(--warn)}
+.who{position:absolute;right:-8px;bottom:-6px;animation:bob .7s steps(2) infinite}.who.idle,.stop .who{animation:none}
+@keyframes bob{50%{transform:translateY(-4px)}}
+.bugs{position:absolute;right:54px;bottom:-4px}.ask{position:absolute;right:50px;bottom:6px}
+.scan{position:absolute;inset:0 auto 0 0;width:14px;background:#6FA8E666;animation:scan 1.3s linear infinite;pointer-events:none}.stop .scan{animation:none}@keyframes scan{to{left:calc(100% - 14px)}}
+.stamp{position:absolute;right:8px;bottom:10px;border:2px solid var(--ok);color:var(--ok);font-weight:700;font-size:14px;padding:0 7px;transform:rotate(-6deg)}
+.bit{position:absolute;width:6px;height:6px;right:40px;top:30px;pointer-events:none}
+.more{font-size:14px;color:var(--mut);margin:0;text-align:center}
+.campus{position:relative;overflow:hidden;height:max(560px,calc(100vh - 236px));background:#0E1822}canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}canvas.drag{cursor:grabbing!important}
+.hud{position:absolute;background:#14202EF2;border:2px solid #0A121B;color:#FBFBF7;font-size:14px;padding:10px 12px}.hud p{margin:0 0 4px;font-weight:600}.hud i{display:inline-block;width:10px;height:10px;margin-inline-end:8px;flex:none}
+#score{top:12px;right:12px;width:264px;max-height:calc(100% - 200px);overflow-y:auto}#score p b{font:700 28px "Space Grotesk",sans-serif;color:#F0A41F;margin-inline-end:4px}#score button{display:flex;align-items:center;width:100%;min-height:28px;padding:0 4px;border:0;border-radius:3px;background:none;color:#FBFBF7;font-size:14px}#score button:hover{background:#294056}#score span{flex:1;text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#score em{font-style:normal;color:#C9D5DF}#score em.w{background:#F0A41F;color:#14202E;padding:0 6px;font-weight:600}#score small{width:54px;text-align:end;color:#8FD18A;font-size:13px}
+#feed{right:12px;bottom:12px;width:372px;color:#C9D5DF;font-size:13px;pointer-events:none}#feed div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#feed div:last-child{color:#FBFBF7;font-weight:600}
+#tools{left:12px;bottom:12px;display:flex;gap:5px;align-items:center;padding:7px 9px}#tools button{min-height:36px;padding:0 11px;background:#294056;color:#FBFBF7;border-color:#51647B;font-size:14px}#tools button[aria-pressed=true]{background:#F08A3C;color:#14202E}#tools span{font-size:13px;color:#C9D5DF;margin-inline:5px 2px}
+.frame.full{position:fixed;inset:0;z-index:20;border-radius:0;display:flex;flex-direction:column}.frame.full .campus{flex:1;height:auto;min-height:0}
+.deck{border-top:2px solid #14202E;padding:12px 16px;background:var(--card)}
+.now{display:flex;gap:14px;align-items:baseline;min-height:30px;font-size:18px;font-weight:500}time{font-family:"Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;font-weight:600}.now time{flex:none;font-size:24px;color:var(--acc)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.track{position:relative;flex:1 1 300px;height:44px}
+.track input{position:absolute;inset:0;width:100%;height:44px;margin:0;accent-color:#E8742C;cursor:pointer}
+.ticks i{position:absolute;bottom:1px;width:3px;height:8px;background:var(--mut);pointer-events:none}
+.ticks i.bad{background:#DC2626;height:11px}.ticks i.ship{background:#1F8A5B;height:11px}.ticks i.wait{background:#D9870A;height:11px}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:32px;align-items:start}
+ol{list-style:none;margin:12px 0 0;padding:0;max-height:352px;overflow-y:auto;border-block:1px solid var(--line)}
+li button{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;align-items:center;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;font-weight:400;padding:8px 6px}
+li.on button{background:var(--sub);font-weight:600}li.later{opacity:.55}
+.bad{color:var(--bad)}.ship{color:var(--ok)}.wait{color:var(--warn)}
+dl{margin:12px 0 0}dt{font-weight:600;margin-top:12px}dd{margin:0;color:var(--mut)}
+.note{font-size:14px;color:var(--mut)}
+
+body{min-width:920px}@media(max-width:1100px){.card{min-height:144px}}.repos button{white-space:nowrap}.repos{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}.repos i{display:inline-block;width:12px;height:12px;border:2px solid #14202E;margin-inline-end:8px;vertical-align:-1px}.repos em{font-style:normal;font-size:13px;color:var(--warn);margin-inline-start:8px}.repos [aria-pressed=true]{background:var(--sub);color:var(--ink);border:2px solid var(--ink)}.repos span{color:var(--mut);font-size:14px}
+@media(prefers-reduced-motion:reduce){*,*::before{animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<section class="band"><div class="in wide">
+ <div class="top"><div><h1>軟件工廠</h1><p id="scope">示例資料</p></div>
+ <div class="nums"><div>進行中<b id="nrun">0</b></div><div class="wait">等你<b id="nwait">0</b></div><div class="ship">今日出廠<b id="nship">0</b></div></div>
+ <div class="modes" role="group" aria-label="畫面"><button id="v-floor">全廠</button><button id="v-line">產線</button></div></div>
+ <div class="repos" id="repos"></div>
+ <div class="crew" id="crew"></div>
+ <div class="frame">
+  <div class="view" id="p-line" hidden><div class="board" id="board"></div></div>
+  <div class="view campus" id="p-floor"><canvas id="cv" role="img" aria-label="全廠像素園區：總部連到各 Repo 工廠，再連到共用的 agent、測試中心和發射場。文字事件列在下方。"></canvas>
+   <div class="hud" id="score"></div><div class="hud" id="feed"></div>
+   <div class="hud" id="tools"><span>Repo</span><button id="n3">3</button><button id="n6">6</button><button id="n12">12</button><span>縮放</span><button id="zo" aria-label="縮小">−</button><button id="zi" aria-label="放大">＋</button><button id="zf">看全部</button><button id="big">全螢幕</button></div></div>
+  <div class="deck">
+   <div class="now"><time id="clock">09:00</time><span id="cap"></span></div>
+   <div class="ctl"><button id="play">播放</button><button id="live">直播</button><div class="track"><div class="ticks" id="ticks"></div><input id="seek" type="range" min="540" max="1000" step="1" aria-label="時間"></div>
+   <button id="speed" aria-label="播放速度">1 倍速</button><select id="pick" aria-label="跟哪件工作"></select></div>
+  </div>
+ </div>
+</div></section>
+<section class="band"><div class="in cols">
+ <div><h2 id="logh">今天的生產紀錄</h2><ol id="log"></ol></div>
+ <div><h2>單 Repo 還是多 Repo</h2><dl>
+ <dt>全廠：多 Repo</dt><dd>所有工廠共用 agent、測試中心和發射場。每件進行中的工作有一個角色分身，腳下的顏色代表 Repo。全亮的軌道是此刻的交接，暗的是今天走過的。指向任何一站，會看到它服務過哪些 Repo；點工廠就進入它的產線。</dd>
+ <dt>產線：單 Repo</dt><dd>目標、PM 和工作順序都屬於一個 Repo。混在一起，不同 Repo 的卡片會互相擠掉。</dd>
+ <dt>切換時不漏事</dt><dd>上方的 Repo 列會顯示其他 Repo 的「等你」件數。切換後播放時間不變。</dd>
+ <dt>怎麼擴容</dt><dd>版面由資料排出來。每四個 Repo 一個街區，滿了就加一區；同一種 agent 的工作變多，平台自動變大。左下角可以試 3、6、12 個 Repo。</dd>
+ <dt>跨 Repo 的工作</dt><dd>各自留在自己的產線。第一版不畫跨 Repo 的連線。</dd>
+ <dt>某個 Repo 讀不到</dt><dd>只有那座工廠停燈，其他照常播放。示例在 data-service 的 12:10 至 13:10。</dd></dl></div>
+</div></section>
+</main>
+<script>
+{
+const ART={"boss": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAsCAYAAAAEuLqPAAABqUlEQVR42mNgIBE4L3D/77zA/T+x4oQAE6mWU0MNWQ5ANvj13TcY8shipDiCidQgg1mkV2sMtwTGxuYwQoCRVA3IFmMDl5rPMtIsDdACEOVaEQW9/+QY/ubBJUaKHECuxaQ4hIUYA66E/CPLYp01TORFAczn5FqMyxHYQoLmiXCH/TvScgE1fY/uCGxpiomUoCQmTolVN2jKgVEHECwHuHQSIGUBwwIGUsoMmD6G/ROGeAh8u4Ld5/OOPkbhJ1nLEqWPYAjASitSshIu8OT1BwYGBgYGj4NCOEtCFnINR/cxTapjSkrFJ68/4PU5SSFAXnQIUV4OENOgoLRRgrM6ZufF7oMnl/YzMDAwMNxVV0cRV755k4GBgYFBRs8Rq76fn98RToSwOMdlOSWAnVcIbj6yQwZPXUCs73EFMSE5ZLOR2wVkhQA2iwhZPlodDx0HnHV/QzPLsJnNhK0WJMYR9uxSJFsOK9IJlgPUqIqJNZOJkrKf1FDAZgcLpT4jxxFDo034+fUjqlrExsFDWpsQlwZKLCe5TYjNEYQSKqmDGky0agkRa+ZoXQAAEnKrnT3+qz0AAAAASUVORK5CYII=", "claude": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAcCAYAAAB75n/uAAABpElEQVR4nMVWMUvDQBT+EuziqEMQWkok0Lnp0AZ0L4VOTh3sz+gqrv0JjhZxciqETi4KaYbaWQgG0aVL/0CHOoRLL3fv0kuN+E2Pu/e+L5d3794zoIFavbWl1r8+F8a+2CMd4pfblrQ3nc0xRrKfJ6TcqNVbW0b8HcWkT9WxE6GgohQhFxm5ipiHH8Y4Oz1WikgLRch5LKMVKWJS5HcPz1hGq0ICTcfCyNtIFyJVO/TLRYgnMVWOg8kag8k6l0zHxwTkrx9M1viIXlNbRU75iL9KeYKyoBQ4dy7g9a9yg3V8SIHH6xMAQDB9Su1DfADAKOv2ALuiazpWepsyb5HbGKb22/t9IXK3MYTbkGMzAnmkfhij17Yle1+sCSQvIwtUVXCvbcMPY5JcBM9hAOVVMS/Aqvn/6qB0AZYHXajyJa6ZQNLyxkEFVWeXPN6m0GvbaDoW6cu/pplrOp3N0e92JJG8lina5An4U/wWYlf78ySTPRlIRhWdulhGK/S7HVzeLADII0zu2DLyNgCQJlMkZig8tvAiAMCERLCcHTR4UUIidEbHHy4+8TjEhwQkAAAAAElFTkSuQmCC", "claude-headset": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAfCAYAAAD0ma06AAACQUlEQVR4nL2WMW8TMRTHf4faBTY6REi9nlKdlIGpPaE2UrowVS2ZmDrACp+gK+rab1BGqoounQ6iTCxBSiIUMiGBdGoUwpKBbmUp0jEUuz6fnXOSwn/y2c/+3bOfnx/MID+IUj+I0lnmLrgC1O9q/el1IybTPxr2vLmAAiQBf9WOzzD1ix+YBLYO+EGUigUFoEiqvQ1q7BQwHdQ6iHK2cbPDYXsxB7ZBcx0qbDTseX4QpQL0IxkYPVsOyxIs5tigRiCQgdlAqhrdAQ+W7magYh3V7o7JO9F2hQHsbJRZC0vsV68ywaZHuATq59Y6iHh98oF+MnYCCgkoXAePDs24Kwam8cymfjKWwaRu64IKMmnv+AKAt8/uWxcvslHP0/ODKF15tCUHT578kt7tHV9wnnxkNaxZF5xk00/GnP5+LL+/f2plg+Z/qBC4GtbyKWwGGyeg2J52fGY9HxcbVbnkrUenyyK6jUgCa2GJ068FQID1ynPZ/vztTSFQn7tesc/1YLr71+gO2Nko59omvXh/j5eV88x9lBfSD6J0v3rFWljKbIkNCjjBAJlfpYcqdNYs89D7CUDt3QoAR7uXMtvkMs1t6mj3cuL4rQG/pEtOdrl7GDc7U4Ea3YHxRbG9MhngaNjzDtuLLIc3waC2TRLvoMlWPz+wbGnc7FDf3sxBJ5UYetvJQ7jxcl6ZvDMC/7Um1qXg/vr3kzH17U22XvUAezFcWJqLDAQYM496VrZtnAoooIAsjnSZape5gDpYlwtI6A9xOkHvRW3H+QAAAABJRU5ErkJggg==", "codex": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABoAAAAgCAYAAAAMq2gFAAAB5UlEQVR4nK2Wv0/CQBTHPyWMDjibij8Ww0hjYkggbv4BjC4OxjARE/8TFwkhxn+AP8DJBAyLgdG4KL+iayFxpg7NlfZ6V6+U73L0cb1P37t3751FCtlFxws/z6dDy/Rd44l20fFml2dMX14DW/UnbwzLmYKACCStjD0C36v90yoAs7d+qtCl8iiL8rJB3vAkJc2VvY082EXHKze7iYt/jT4AOCqfaOcMu22s7+cILPghIGKhrHLHvQgsr4Ks3luZILlSg93DGi5ggzefDq1YMqzeWxSODwA2HlUfGksGgMXnhOunCgCdqwmLz0lgNxmVXur+6FwNAAJgViWeo23CEkHr8A0yg5R7pIOoPDP9CC1oG14YgbYND/Zo2G37hlJj48WCRUsN3HEvYouUIG/vgt3DWmaQgMRKEPjV1gbPzYwhBgFF49OVftHwZM3e+kq73CYSkyHcMnRVvdy8BdatQafIHpkurlO4R43u68DaM0tAkgByBsmSE0gGKttEWohqjioSOZP2DXD3UABg/rj0x/Plv++AvxV20fFiodvEI9CHT4TOuARVyjtK+2D0G7O54x5Ilxdl1mVJBnfcw6nfqLMuLFGK5AX+U/hj5KoAigMrShFA2nIkDqzqqpx4d05za9UBhP4Ahhj/U9HxTzIAAAAASUVORK5CYII=", "pi": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABoAAAAcCAYAAAB/E6/TAAABFElEQVR4nGNkQAOy8sb/0cUoBY8fnmVkQbfk2uRiig2+uG8ng2oAJ5xvEs/wnwWbwg9PnlBsGTpgorqJOABWH1EDmMSfhrMfPzzLSNBHEqm5DFadK8mSf/zwLOPjh2cZGRiICDolFRuK5GFg8MTRsfJwiuRhgL4+IrY0eHjrKgpfXk2beItk5Y3/O1X3IwnhzqykGIwO6BZ09Iujxw/PMu5rLYTH0cVAHZpYxIgugCthyJnaYjXg0enDWMVhJQIMYFQTxLoQn6HYAFyBrLzx/4JZS4k2fEJaNNGWMDCg+ejSw1dEWwQDxIQCRg1LCri6NYZotdreOGpYYsD3NzdJUj/8MuyoRYPfIpRcTYvmMAMDJMMCAP3SUlSd/2MdAAAAAElFTkSuQmCC", "cat": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAdCAYAAAC5UQwxAAACI0lEQVR4nLWXsUoDQRCG/4SIlWm0sDAERIiInRwopBAVJIUiGBDfIKWFYGGdQrCwvDdQIYXYiJCIRQrhSBfEQAgELWzSxEosYhH2nJ3MbO4C/tVOdma+u92d2UsCgjLZtQG137uNhOQ3SVxKCqqcZK3filcYcD9JUhyHWgaFZZdXAADdt9fQnt05BwD0qmUAwOzOeTimftQuXnWtNw0HBmYCACC9uh2O+81aaPebNWueztF5A6bQpLg2DBZXrtiRJe206/j5fBGd6ZNHAfSbNXilB31JXbBJxaEJDZbLn4bjVv0yUnIthkLFPczlT9Fp19Fp10cSuWBRYtRD819KaXu3uJSPnUyLSa9uI/ABr4RBEvgrZEkbe4exwTyGnu7Yh+brOrCSzRx7Y2PoobGBNxX7UTcXxDcwUAqz9Pxhmf25VggMm3evWkYaOTkBkwqKIKvwA78wtqXdH11Y9v7tmepr9m6k8DkUkNsVh2lQekh4a7Puw/duI+GVhndf4MvQ3YMty368e1LfyuSk8+pNrtXnNzul02w/pYZNJd74rk8KDnBJypWikwAQ+AV4JUx8c9CuYnIBkG8LAPj5fMHU/LoIm5pfFyGar8nVq5bl28IExoFpc1qupCkF1/K5YFF9Ar+ATHZtkByWwoMzIMpejvMRWxsXrUOzH+Ng2nePkdXaAHNKh0Xr6jpcvLvwXGJrM2AzSR8iinhyqQ4n+s+gKcp/kF+GznO7DWh5twAAAABJRU5ErkJggg==", "cat-standing": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAoCAYAAADt5povAAAClElEQVR4nL1Yv4tTQRD+ckSuMk0sDlECIkTkrOTBCQmIdyAplAMPRf+CV15xYJFOSCEIXiPkL/AHXHFoEYREBFMIj6sM4kEIhJMgQprYeCjEIsze7L7ZfbtR81U72Zn5dmdnZ+clBwHnS1enXD4aHuQkvXns8pLR3nZJ+21rF1NTT4JkZ5JqAicrXboMABh++azk4kYdADBuNwAAxY26GnM9Lm/tDrWdqgGRkQEAFFbX1XjS6yh50uto83yOzxMxJ10SY2OQhcJlmwrpoN/Fr28fRWW+ch+CSa+DKG7ZQ+oimxcmac5GVq7sqPFh94mXc5sNJxXPsFzZwaDfxaDfTTlykfnYWJPmfyFvO7sLFyvBzmw2hdV1JE0gijFdAk4usoRrt+4EE5s2PLuDk+bHi0Rzdvp+lGnDk0YnfLmnL/X6OXEHRMrJNLz/qomTM4eKUBXvcbuBAsqyAwNWIg9oFz9p1jJL2ut7jzX59quHTn0KJ4CTkJqkgFyuTDIf0u93t9W4Osrr7+HR8CAXxbO3L2nKpDc3b2jy2/13mkwZ+fPRG3EB1pfcFuJjI0uX2XkSWRS38OHs75TP6ihvJyTSkILOz8tGaC1t87wes4pSc+qkepp/heoojwdXjpX8/NOyfg85/uZtpLoJAE+f7afmg3Z4amVN/F1aWBS3kDQ31Tizp/Elc81RAiXNmupZvQhdZCE63oQ+ZynpzAqJvkvvkLpIQ5LLmjTjdiNVZXwc21pJgrhDCoXvuZigrOSPgbNrI7haDwl8dxIZ4CjeZDRPLSXndBXEzjuLzHU25oeM2d5zBFUaSnETg37dOwrBxdtcufnVm4WFd96Lb/WzFOguFlfWAMhnGKK38B1m3kMu21I95G+WP9jli03Tlp1KAAAAAElFTkSuQmCC", "bug": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAWCAYAAADafVyIAAAA+UlEQVR42r1VIQ7DMAx0owwVrqyk0kBZn7LHDPYBg3vMnjJWMGmkbINFAx2K5Nix41TqDF377PM5LgCxphvWphtWKDQpz2kJJeDSN1bg/XpUJUVwDM5VGaQCcyblmIBubZtkcpnnbH61BbikkA8z1MZyruuk/74sWW2qlEihcwlYKhSYYEzmGL+fqPPTNAEAwLPvI1Dsx0yuh2MkvJPGY+1eig2Ynq0ZEZZ2nvPTZh3sbJ69VqSBJKY2PopnZoCF1NaTMWACGx+X9WTsrwGbnaJByekOTJx0lumcsbBU5JQm/zsV2rHLFaLAKQbe8nMpWUs6Dbf1zltjfuxxmby4qG17AAAAAElFTkSuQmCC", "sign": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAYAAABWzo5XAAAAUklEQVR42mOUlTf+z0AFwMRAJcACY9y/d5wsAxSVLGnkInRgGLcPq/j5RU50CiNCNuNyIf1chO4SXGFDfxcRcgnVXcRETBgRirFhHkaMg648AgAO+xULFXsFlwAAAABJRU5ErkJggg=="},SZ={"boss": [32, 44], "claude": [24, 28], "claude-headset": [28, 31], "codex": [26, 32], "pi": [26, 28], "cat": [28, 29], "cat-standing": [28, 40], "bug": [24, 22], "sign": [18, 18]};
+const $=i=>document.getElementById(i),T0=540,T1=1000,TR=12;
+const lines=[{n:'repo-harness',c:'#F08A3C'},{n:'web-app',c:'#4CC38A'},{n:'data-service',c:'#6FA8E6',gap:[730,790]},{n:'docs-site',c:'#E879B9'},{n:'mobile-app',c:'#F4D35E'},{n:'billing',c:'#A78BFA'},{n:'search-api',c:'#5EEAD4'},{n:'design-kit',c:'#B8E05A'},{n:'data-sync',c:'#FF9EB5'},{n:'cli-tools',c:'#C89B6D'},{n:'admin',c:'#7DD3FC'},{n:'infra',c:'#D9D9F3'}];
+let NR=6;
+const names=['需求','製造','測試','審查','出廠'],X=[92,0,352,458,584];
+const P=[
+{l:0,id:'#4775',n:'Bot 模式入口',w:'codex',r:'claude',s:0,e:[[545,0],[560,1],[660,2],[675,1,'bad'],[720,2],[740,3],[790,4]]},
+{l:0,id:'#4777',n:'Thread 歸檔',w:'claude',r:'codex',s:1,e:[[610,0],[630,1],[800,2],[820,3],[870,4]]},
+{l:0,id:'#4776',n:'Code 模式終端',w:'codex',r:'claude',s:0,wait:[965,9999],e:[[780,0],[810,1],[930,2],[950,3]]},
+{l:0,id:'#4778',n:'工具頁',w:'pi',r:'codex',s:1,e:[[700,0],[815,1],[905,2],[920,3],[945,4]]},
+{l:0,id:'#4781',n:'通知中心',w:'cat',r:'claude',s:1,e:[[740,0],[770,1],[860,2],[880,3],[930,4]]},
+{l:0,id:'#4779',n:'對話紀錄',w:'claude',r:'codex',s:1,e:[[880,0]]},
+{l:1,id:'#212',n:'登入頁',w:'pi',r:'cat',s:0,wait:[730,748],e:[[570,0],[590,1],[700,2],[715,3],[760,4]]},
+{l:1,id:'#215',n:'匯出報表',w:'claude',r:'cat',s:0,e:[[730,0],[750,1],[880,2],[895,1,'bad'],[960,2]]},
+{l:1,id:'#218',n:'付款提醒',w:'codex',r:'cat',s:1,e:[[650,0],[770,1],[835,2],[850,3],[900,4]]},
+{l:1,id:'#221',n:'深色圖表',w:'pi',r:'claude',s:1,e:[[900,0]]},
+{l:2,id:'#86',n:'登入修復',w:'claude',r:'codex',s:1,e:[[545,0],[557,1],[610,2],[625,3],[680,4]]},
+{l:2,id:'#88',n:'星盤快取',w:'cat',r:'codex',s:0,e:[[600,0],[620,1],[690,2],[705,3],[850,4]]},
+{l:2,id:'#91',n:'通知設定',w:'pi',r:'codex',s:1,e:[[860,0],[885,1]]},
+{l:1,id:'#223',n:'客戶篩選',w:'pi',r:'claude',s:1,e:[[800,0],[826,1]]},
+{l:2,id:'#95',n:'推播排程',w:'codex',r:'claude',s:1,e:[[795,0],[812,1],[905,2],[925,3],[975,4]]},
+{l:2,id:'#96',n:'語系切換',w:'cat',r:'codex',s:1,e:[[800,0],[822,1],[925,2],[940,3]]},
+{l:2,id:'#93',n:'搜尋排序',w:'cat',r:'claude',s:0,e:[[920,0]]}];
+// sample work for the extra repositories, the same on every load
+{let z=7;const rnd=()=>(z=(z*16807)%2147483647)/2147483647,ag=['codex','claude','pi','cat'],nm=['首頁改版','快取清理','權限檢查','批次匯入','錯誤提示','列表分頁','郵件範本','離線模式','排序修正','圖示更新'];let id=300;
+for(let l=3;l<12;l++)for(let k=0;k<4;k++){const a=Math.round(548+k*95+rnd()*60),b=a+14+Math.round(rnd()*20),c=b+45+Math.round(rnd()*80),w=Math.floor(rnd()*4),r=(w+1+Math.floor(rnd()*3))%4,e=[[a,0],[b,1],[c,2]];let d=c;if(rnd()<.2){e.push([c+13,1,'bad'],[c+55,2]);d=c+55}const f=d+14+Math.round(rnd()*8),h=f+22+Math.round(rnd()*50);e.push([f,3],[h,4]);const p={l,id:'#'+(id+=3),n:nm[Math.floor(rnd()*10)],w:ag[w],r:ag[r],s:k%2,e:e.filter(x=>x[0]<T1)};if(l===7&&k===2)p.wait=[f+6,h-5];P.push(p)}}
+const who={codex:'Codex',claude:'Claude',pi:'Pi',cat:'Antigravity'};
+const waits=(p,t)=>!!p.wait&&t>=p.wait[0]&&t<p.wait[1];
+const EV=[];
+P.forEach((p,i)=>{const pm='pm'+p.l;p.e.forEach(([t,s,k])=>EV.push({t,i,k:k||(s===4?'ship':''),x:k?'測試失敗，退回製造':['PM 收下需求，畫好藍圖',who[p.w]+' 開工','送進測試機','測試通過，'+who[p.r]+' 開始審查','審查通過，合併出廠'][s],h:k?['ci',p.w]:[['you',pm],[pm,p.w],[p.w,'ci'],['ci',p.r],[p.r,pm]][s]}));
+ if(p.wait){EV.push({t:p.wait[0],i,k:'wait',x:'審查停下，等你在 Bot chat 裡決定',h:[pm,'you']});if(p.wait[1]<T1)EV.push({t:p.wait[1],i,k:'',x:'你在 Bot chat 裡決定了，繼續審查',h:['you',pm]})}});
+EV.sort((a,b)=>a.t-b.t);
+const fmt=t=>String(Math.floor(t/60)).padStart(2,'0')+':'+String(Math.floor(t%60)).padStart(2,'0');
+const dur=m=>{m=Math.floor(m);return m<60?m+' 分':Math.floor(m/60)+' 時'+(m%60?' '+m%60+' 分':'')};
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let t=T0,view='floor',repo=0,live=false,playing=!still,speed=1,sel=-1,last=0,hits=[],uk='',bk='';
+const cv=$('cv'),g=cv.getContext('2d');g.imageSmoothingEnabled=false;
+const img={};
+const pix=(n,z,c='',a='')=>`<img class="px ${c}" src="${ART[n]}" width="${SZ[n][0]*z}" height="${SZ[n][1]*z}" alt="${a}">`;
+// campus: an isometric topology. u runs along the process (you, repos, agents, test and launch), v separates peers.
+const AG=['codex','claude','pi','cat'],PAD=170;
+let W=720,H=440,OX=0,OY=0,U=[],ND={},HS={},AVE=0,VX=0,UX=0,COLS=1,Z=2,tx=0,ty=0,fitZ=2,track=null,trackKey='';
+const I=(u,v,z=0)=>[OX+u-v,OY+(u+v)/2-z],B=i=>lines[i].c,lane=l=>(l-(NR-1)/2)*Math.min(7,22/Math.max(1,NR-1)),LN=()=>lines.slice(0,NR);
+// positions come from the number of repositories and the busiest minute of each agent
+function layout(){ND={};HS={you:27,ci:28,dock:30};COLS=Math.ceil(NR/4);OX=OY=0;
+ AG.forEach(k=>{let m=0;for(let q=T0;q<=T1;q+=5){let n=0;P.forEach(p=>{if(p.l>=NR)return;let j=-1;p.e.forEach((e,i)=>{if(e[0]<=q)j=i});if(j>=0&&(p.e[j][1]===1&&p.w===k||p.e[j][1]===3&&p.r===k))n++});m=Math.max(m,n)}HS[k]=Math.max(27,Math.ceil(Math.sqrt(m))*13+4)});
+ const big=Math.max(...AG.map(k=>HS[k])),half=[27,...Array(COLS).fill(27),big,30],u=[0];U=[];
+ for(let i=1;i<half.length;i++){U.push(u[i-1]+half[i-1]+40);u.push(u[i-1]+half[i-1]+81+half[i])}
+ ND.you=[0,0,0];lines.forEach((L,l)=>{if(l>=NR)return;const k=Math.floor(l/4);ND['pm'+l]=[u[1+k],COLS===1?(l-(NR-1)/2)*120:[-62,62,-186,186][l%4],1+k];HS['pm'+l]=27});
+ let v=0;const at=AG.map((k,i)=>{if(i)v+=HS[AG[i-1]]+HS[k]+56;return v});AG.forEach((k,i)=>ND[k]=[u[COLS+1],at[i]-v/2,COLS+1]);
+ const s=Math.max(80,v/4);ND.ci=[u[COLS+2],-s,COLS+2];ND.dock=[u[COLS+2],s,COLS+2];
+ VX=Math.max(...Object.values(ND).map(n=>Math.abs(n[1])))+75;UX=u[COLS+2]+62;
+ const q=Object.keys(ND).map(k=>{const[x,y]=I(ND[k][0],ND[k][1]);return[x-HS[k]*2-4,x+HS[k]*2+4,y-64,y+HS[k]+24]}),x0=Math.min(...q.map(a=>a[0])),x1=Math.max(...q.map(a=>a[1])),y0=Math.min(...q.map(a=>a[2])),y1=Math.max(...q.map(a=>a[3]));
+ OX=Math.round(PAD-x0);OY=Math.round(PAD-y0);W=Math.ceil(x1-x0+PAD*2);H=Math.ceil(y1-y0+PAD*2);base=null;track=null;trackKey=''}
+function size(){const d=Math.max(2,Math.round(devicePixelRatio||1)),w=Math.round(cv.clientWidth*d),h=Math.round(cv.clientHeight*d);if(w&&h&&(cv.width!==w||cv.height!==h)){cv.width=w;cv.height=h;fit()}}
+// whole-number scale keeps every pixel square
+function fit(){const w=W-PAD*2,h=H-PAD*2;fitZ=Math.max(1,Math.floor(Math.min(cv.width/w,cv.height/h)+.14));Z=fitZ;tx=Math.round((cv.width-W*Z)/2);ty=Math.round((cv.height-H*Z)/2)}
+function zoom(n,cx=cv.width/2,cy=cv.height/2){n=Math.max(1,Math.min(10,n));const x=(cx-tx)/Z,y=(cy-ty)/Z;Z=n;tx=Math.round(cx-x*Z);ty=Math.round(cy-y*Z);hold()}
+function hold(){const m=90;tx=Math.min(cv.width-(PAD+m)*Z,Math.max(tx,(m+PAD-W)*Z));ty=Math.min(cv.height-(PAD+m)*Z,Math.max(ty,(m+PAD-H)*Z))}
+let G2=g,hot=null,hudKey='';
+const R=(c,x,y,w,h)=>{G2.fillStyle=c;G2.fillRect(Math.round(x),Math.round(y),w,h)};
+const txt=(s,x,y,c='#FBFBF7',z=10,a='left',b=600)=>{G2.fillStyle=c;G2.textAlign=a;G2.font=b+' '+z+'px "IBM Plex Sans","Noto Sans TC","PingFang TC",sans-serif';G2.fillText(s,x,y)};
+const poly=(p,c)=>{G2.fillStyle=c;const ys=p.map(q=>q[1]);for(let y=Math.round(Math.min(...ys));y<Math.round(Math.max(...ys));y++){let a=1e9,b=-1e9;p.forEach(([x0,y0],i)=>{const[x1,y1]=p[(i+1)%p.length],m=y+.5;if((y0<=m&&y1>m)||(y1<=m&&y0>m)){const x=x0+(x1-x0)*(m-y0)/(y1-y0);a=Math.min(a,x);b=Math.max(b,x)}});if(b>=a)G2.fillRect(Math.round(a),y,Math.max(1,Math.round(b)-Math.round(a)),1)}};
+const flat=(u,v,a,b,z,c)=>poly([I(u-a,v-b,z),I(u+a,v-b,z),I(u+a,v+b,z),I(u-a,v+b,z)],c);
+const block=(u,v,a,b,z,h,top,l,r)=>{const e=1;flat(u,v,a+e,b+e,z+h+1,'#0A121B');
+ poly([I(u-a,v+b,z+h),I(u+a,v+b,z+h),I(u+a,v+b,z),I(u-a,v+b,z)],l);poly([I(u+a,v+b,z+h),I(u+a,v-b,z+h),I(u+a,v-b,z),I(u+a,v+b,z)],r);flat(u,v,a,b,z+h,top)};
+const wins=(u,v,a,b,z,n,on)=>{for(let i=0;i<n;i++){const k=(i+.5)/n*2-1,c=(i*7+u+z)%3<on?'#FFD98A':'#1B2D40';let[x,y]=I(u+a*k,v+b,z);R(c,x-3,y-5,5,6);[x,y]=I(u+a,v-b*k,z);R(c,x-2,y-5,5,6)}};
+const line=(p,c,w,dash)=>{let run=0;for(let i=1;i<p.length;i++){const[x0,y0]=I(...p[i-1]),[x1,y1]=I(...p[i]),n=Math.round(Math.abs(x1-x0)/2),sx=Math.sign(x1-x0)*2,sy=Math.sign(y1-y0);G2.fillStyle=c;for(let k=0;k<n;k++,run++)if(!dash||(run+1e5-dash)%14<4)G2.fillRect(Math.round(x0+k*sx),Math.round(y0+k*sy)-(w>>1),2,w)}};
+const route=(a,b,l)=>{const A=ND[a],C=ND[b],d=lane(l),s=Math.sign(C[2]-A[2]),c0=(s>0?U[A[2]]:U[A[2]-1])+d,c1=(s>0?U[C[2]-1]:U[C[2]])+d,p=[[A[0]+s*(HS[a]-2),A[1]+d],[c0,A[1]+d]];if(Math.abs(C[2]-A[2])>1)p.push([c0,AVE+d],[c1,AVE+d]);p.push([c1,C[1]+d],[C[0]-s*(HS[b]-2),C[1]+d]);return p};
+const along=(p,f)=>{const L=p.slice(1).map((q,i)=>Math.abs(q[0]-p[i][0])+Math.abs(q[1]-p[i][1]));let r=Math.max(0,Math.min(1,f))*L.reduce((a,b)=>a+b);for(let i=0;i<L.length;i++){if(r<=L[i]||i===L.length-1){const k=L[i]?r/L[i]:0;return I(p[i][0]+(p[i+1][0]-p[i][0])*k,p[i][1]+(p[i+1][1]-p[i][1])*k)}r-=L[i]}};
+const pic=(n,x,foot,z=1.5)=>{const m=img[n];if(m){z=Math.max(1,Math.floor(z*Z))/Z;const w=m.width*z,h=m.height*z;G2.drawImage(m,Math.round((x-w/2)*Z)/Z,Math.round((foot-h)*Z)/Z,w,h)}};
+const plate=(s,x,y,c,ink='#14202E',z=10)=>{G2.font='600 '+z+'px "IBM Plex Sans","Noto Sans TC",sans-serif';const w=Math.ceil(G2.measureText(s).width)+12;R('#0A121B',x-w/2-1,y-1,w+2,z+8);R(c,x-w/2,y,w,z+6);txt(s,x,y+z+1,ink,z,'center')};
+const place=(p,s)=>s===0?'pm'+p.l:s===1?p.w:s===2?'ci':s===3?p.r:'dock';
+// where a piece is now: on a track (path and fraction), or in a node
+function spot(p){if(p.l>=NR)return null;let j=-1;p.e.forEach((e,i)=>{if(e[0]<=t)j=i});
+ if(j<0){const d=p.e[0][0]-t;return d>TR?null:{path:route('you','pm'+p.l,p.l),f:1-d/TR,s:0}}
+ const[a,s,bad]=p.e[j],n=p.e[j+1];
+ if(bad&&t-a<TR)return{path:route('ci',p.w,p.l),f:(t-a)/TR,s:2,bad:1};
+ if(n&&!n[2]&&n[0]-t<TR)return{path:route(place(p,s),place(p,n[1]),p.l),f:1-(n[0]-t)/TR,s};
+ if(s===4)return t-a>20?null:{node:'dock',s,age:t-a};
+ return{node:place(p,s),s,bad}}
+function crate(x,y,c,s,bad){R('#0A121B',x-8,y-15,16,16);if(s===0){R('#BFE0FB',x-7,y-13,14,11);R('#2D5BB8',x-5,y-11,7,2);R('#2D5BB8',x-5,y-7,9,1)}else{R(c,x-7,y-14,14,14);R('#ffffff66',x-7,y-14,14,2);R('#00000040',x-7,y-3,14,3);R('#F6EFE0',x-1,y-14,3,14)}if(bad){R('#DC2626',x-2,y-27,4,6);R('#DC2626',x-2,y-19,4,3)}}
+let base=null;
+function still0(){base=document.createElement('canvas');base.width=W;base.height=H;G2=base.getContext('2d');G2.imageSmoothingEnabled=false;
+ R('#0E1822',0,0,W,H);for(let i=0;i<W*H/2200;i++)R(i%7?'#294056':'#74879B',(i*193)%W,(i*i*31+i*57)%H,1,1);
+ const gu=(UX-62)/2,gh=gu+124;flat(gu,0,gh,VX,0,'#1B2D40');poly([I(gu-gh,VX),I(gu+gh,VX),I(gu+gh,VX,-9),I(gu-gh,VX,-9)],'#14202E');poly([I(gu+gh,VX),I(gu+gh,-VX),I(gu+gh,-VX,-9),I(gu+gh,VX,-9)],'#14202E');
+ for(let q=gu-gh;q<=gu+gh;q+=26)line([[q,-VX],[q,VX]],'#22384E',1);for(let q=-VX;q<=VX;q+=26)line([[gu-gh,q],[gu+gh,q]],'#22384E',1);
+ const byCol=[];Object.entries(ND).forEach(([k,n])=>(byCol[n[2]]||(byCol[n[2]]=[])).push([k,n]));const roads=[];
+ U.forEach((c,i)=>{const near=[...byCol[i],...byCol[i+1]],vs=near.map(([,n])=>n[1]);if(COLS>1&&i<=COLS)vs.push(AVE);roads.push([[c,Math.min(...vs)-7],[c,Math.max(...vs)+7]]);byCol[i].forEach(([k,n])=>roads.push([[n[0]+HS[k]-2,n[1]],[c,n[1]]]));byCol[i+1].forEach(([k,n])=>roads.push([[c,n[1]],[n[0]-HS[k]+2,n[1]]]))});
+ if(COLS>1)roads.push([[U[0],AVE],[U[COLS],AVE]]);
+ roads.forEach(q=>line(q,'#0E1822',31));roads.forEach(q=>line(q,'#294056',25));
+ // headquarters
+ block(0,0,27,27,0,6,'#51647B','#294056','#3B5470');block(0,0,19,19,6,24,'#74879B','#2F4A64','#3F5C78');wins(0,0,19,19,16,4,2);wins(0,0,19,19,27,4,1);block(0,0,13,13,30,18,'#9DACBC','#3B5470','#51647B');wins(0,0,13,13,42,3,2);
+ // factories
+ LN().forEach((L,l)=>{const[u,v]=ND['pm'+l];block(u,v,27,27,0,4,'#51647B','#294056','#3B5470');block(u-5,v-4,18,19,4,20,'#C9D5DF','#74879B','#9DACBC');for(let i=0;i<3;i++)block(u-17+i*12,v-4,4,19,24,7,B(l),B(l),'#F6EFE0');wins(u-5,v-4,18,19,15,4,2);block(u-17,v-19,3,3,24,24,'#DC2626','#86390F','#A54B15')});
+ // agent pads
+ AG.forEach(k=>{const[u,v]=ND[k],q=HS[k];block(u,v,q,q,0,6,'#3B5470','#1B2D40','#294056');flat(u,v,q-5,q-5,7,'#51647B');block(u-q+15,v-q+13,6,9,7,13,'#CF9A68','#774C2C','#A06C42');block(u-q+15,v-q+13,3,7,20,11,'#566C86','#14202E','#8FD18A')});
+ // test centre
+ {const[u,v]=ND.ci;block(u,v,28,28,0,5,'#51647B','#294056','#3B5470');block(u,v,22,23,5,28,'#C9D5DF','#9DACBC','#DCE5EC');block(u,v,24,25,33,5,'#6FA8E6','#2D5BB8','#4A7FCB');block(u-8,v-8,8,8,38,8,'#FBFBF7','#9DACBC','#C9D5DF');
+  poly([I(u-12,v+23,25),I(u+12,v+23,25),I(u+12,v+23,5),I(u-12,v+23,5)],'#14202E');poly([I(u-9,v+23,22),I(u+9,v+23,22),I(u+9,v+23,19),I(u-9,v+23,19)],'#4CC38A');poly([I(u+22,v+17,29),I(u+22,v-17,29),I(u+22,v-17,13),I(u+22,v+17,13)],'#14202E')}
+ // launch pad
+ {const[u,v]=ND.dock;block(u,v,30,30,0,5,'#51647B','#294056','#3B5470');flat(u,v,22,22,6,'#14202E');flat(u,v,18,18,6,'#F0A41F');flat(u,v,14,14,6,'#14202E');block(u-20,v-16,4,4,5,58,'#DC2626','#86390F','#B91C1C')}
+ G2=g}
+function rocket(x,y,c,fire,fr){if(fire){for(let i=0;i<9;i++){const w=10-i;R(i<3?'#FFF3B0':i<6?'#F0A41F':'#DC2626',x-w/2+(i+fr)%2,y+i*3,w,3)}}R('#0A121B',x-8,y-32,16,33);R('#FBFBF7',x-7,y-31,14,31);R('#C9D5DF',x+3,y-31,4,31);R('#0A121B',x-6,y-38,12,7);R(c,x-5,y-37,10,7);R(c,x-3,y-41,6,4);R('#2D5BB8',x-3,y-25,6,6);R('#9FD3F2',x-2,y-24,3,3);R(c,x-11,y-9,4,10);R(c,x+7,y-9,4,10);R(c,x-7,y-12,14,3)}
+function scene(now){const fr=still?0:Math.floor(now/120);if(!base)still0();hits=[];G2=g;size();g.setTransform(1,0,0,1,0,0);g.fillStyle='#0E1822';g.globalAlpha=1;g.fillRect(0,0,cv.width,cv.height);g.setTransform(Z,0,0,Z,tx,ty);g.imageSmoothingEnabled=false;g.drawImage(base,0,0);
+ const SS=P.map(st),pos=P.map(spot),past=EV.filter(e=>e.t<=t&&P[e.i].l<NR),on=n=>SS.some((s,i)=>s&&!gapOn(P[i].l)&&pos[i]&&pos[i].node===n);
+ // lit tracks: used today, brighter when recent or hovered
+ const E={};past.forEach(e=>{const h=e.h[1].startsWith('pm')&&e.k==='ship'?[e.h[0],'dock']:e.h,k=h.join('>')+'>'+P[e.i].l,q=E[k]||(E[k]={h,l:P[e.i].l,n:0});q.n++;q.t=e.t;q.k=e.k;q.i=e.i});
+ const all=Object.values(E).sort((a,b)=>a.t-b.t);
+ const nowOn=new Set();P.forEach((p,i)=>{const s=SS[i];if(!s||gapOn(p.l))return;if(s.c===1)nowOn.add('pm'+p.l+'>'+p.w+'>'+p.l);if(s.c===2)nowOn.add(p.w+'>ci>'+p.l);if(s.c===3)nowOn.add('ci>'+p.r+'>'+p.l);if(s.c===4)nowOn.add('pm'+p.l+'>you>'+p.l)});
+ const touch=q=>hot===null||q.h.includes(hot)||hot==='pm'+q.l;
+ const busyT=q=>nowOn.has(q.h.join('>')+'>'+q.l)||P.some((p,i)=>p.l===q.l&&pos[i]&&pos[i].path&&q.i===i&&t-q.t<TR);
+ const look=all.map(q=>{const ok=(sel<0||P[sel].l===q.l)&&!gapOn(q.l);return{q,hi:ok&&(hot!==null?touch(q):busyT(q)),a:ok&&hot===null?.24:.08}}).sort((a,b)=>a.hi-b.hi),tk=look.map(x=>x.q.h.join()+x.q.l+x.hi+x.a).join('|'),lw=NR>6?4:5;
+ if(tk!==trackKey){trackKey=tk;if(!track){track=document.createElement('canvas');track.width=W;track.height=H}G2=track.getContext('2d');G2.globalAlpha=1;G2.clearRect(0,0,W,H);look.forEach(({q,hi,a})=>{G2.globalAlpha=hi?1:a;line(route(...q.h,q.l),B(q.l),hi?lw:2)});G2=g}
+ g.drawImage(track,0,0);look.forEach(({q,hi})=>{if(hi)line(route(...q.h,q.l),'#FFFFFF',2,1+(fr%14))});
+ // idle nodes and node life
+ const nw=SS.filter((s,i)=>s&&s.c===4&&!gapOn(P[i].l)).length;
+ {const[x,y]=I(0,0,48);R('#14202E',x-1,y-22,2,20);R(nw&&fr%6<3?'#FFF3B0':'#F0A41F',x-4,y-27,8,7);if(nw){for(let k=0;k<2;k++){const r=10+((fr*2+k*18)%36);g.globalAlpha=1-r/48;line([[-r,-r],[r,-r],[r,r],[-r,r],[-r,-r]].map(q=>[q[0],q[1],8]),'#F0A41F',2)}g.globalAlpha=1}plate(nw?'等你 '+nw+' 件':'你',I(0,0)[0],I(0,0)[1]+32,nw?'#F0A41F':'#F6EFE0','#14202E',11)}
+ LN().forEach((L,l)=>{const[u,v]=ND['pm'+l],[x,y]=I(u,v),G=gapOn(l),run=SS.filter((s,i)=>s&&P[i].l===l&&s.c>0&&s.c<5).length;
+  if(!G&&run)for(let i=0;i<5;i++){const a=(fr+i*9)%45,[sx,sy]=I(u-17,v-19,48);g.globalAlpha=.75*(1-a/45);R('#C9D5DF',sx-3+a*.35+(i%2)*2,sy-4-a*.8,4+(a>>3),4+(a>>3))}g.globalAlpha=1;
+  pic('boss',x+6,y+25+(SS.some((s,i)=>s&&P[i].l===l&&s.c===0)&&fr%6<3?-1:0),1);
+  if(G){flat(u,v,30,30,25,'#0A121BCC');flat(u,v,30,30,1,'#0A121BCC')}
+  plate(G?lines[l].n+' 沒有資料':lines[l].n,x,y+30,G?'#51647B':B(l),G?'#FBFBF7':'#14202E',11);const wt=SS.filter((s,i)=>s&&P[i].l===l&&s.c===4).length;if(wt&&!G)plate('等你',x+34,y-44+(fr%6<3?-1:0),'#F0A41F','#14202E',10);hits.push({n:'pm'+l,l,x:x-52,y:y-50,w:104,h:98})});
+ AG.forEach(k=>{const[u,v]=ND[k],[x,y]=I(u,v),js=P.map((p,i)=>({p,i,o:pos[i]})).filter(q=>q.o&&q.o.node===k&&!gapOn(q.p.l)),n=js.length;
+  const gg=Math.ceil(Math.sqrt(n)),at=n<2?[[6,4]]:n===2?[[6,-13],[6,13]]:js.map((_,m)=>[(Math.floor(m/gg)-(gg-1)/2)*26,(m%gg-(gg-1)/2)*26]);
+  if(!n){pic(k,x+2,y+14,1);for(let q=0;q<3;q++){const a=(fr+q*12)%36;R('#9DACBC',x+12+q*3+(a>>3),y-16-(a>>1),2+q,2)}}
+  js.forEach((q,m)=>{const[a,b]=at[m],[sx,sy]=I(u+a,v+b,7),rv=q.o.s===3,hold=SS[q.i].c===4,z=n<2?1.5:1,T=n<2?17:11;g.globalAlpha=sel>=0&&sel!==q.i?.35:1;
+   flat(u+a,v+b,T,T,8,B(q.p.l));flat(u+a,v+b,T-3,T-3,8,fr%8<4&&!hold?'#FFFFFF55':'#14202E55');
+   pic(k==='claude'&&rv?'claude-headset':k==='cat'&&rv?'cat-standing':k,sx+4,sy+6+(!hold&&(fr+m)%4<2?-2:0),k==='cat'&&rv?1:z);crate(sx-(n<2?18:10),sy+9,B(q.p.l),q.o.s);
+   if(!rv&&(fr+m)%3===0){R('#FFF3B0',sx-14,sy-9,2,2);R('#F0A41F',sx-9,sy-13,3,3)}if(rv&&!hold){g.globalAlpha*=.35;flat(u+a,v+b,T,3,9+(fr+m*5)%22,'#FFF3B0');g.globalAlpha=1}
+   if(hold)pic('sign',sx+14,sy-22+(fr%6<3?-1:0),1);if(sel===q.i)plate(q.p.id,sx,sy+10,'#14202E','#FBFBF7',9);g.globalAlpha=1;hits.push({i:q.i,x:sx-16,y:sy-26,w:32,h:36})});
+  plate(who[k]+(n?' · '+n+' 件':''),x,y+HS[k]+6,n?'#F6EFE0':'#3B5470',n?'#14202E':'#C9D5DF');hits.unshift({n:k,x:x-HS[k]*2,y:y-HS[k]-16,w:HS[k]*4,h:HS[k]*2+40})});
+ {const[u,v]=ND.ci,[x,y]=I(u,v),w=on('ci'),f=P.some((p,i)=>pos[i]&&pos[i].bad&&pos[i].path&&!gapOn(p.l)),c=f?'#DC2626':w?'#6FA8E6':'#4CC38A';if(f||w){g.globalAlpha=.35;flat(u,v,28,28,6,c);g.globalAlpha=1}for(let q=0;q<5;q++){const[sx,sy]=I(u+22,v+13-q*6.5,15),hh=w?3+((fr+q*3)%5)*2:f?10:5;R(c,sx-2,sy-hh,4,hh)}if(f)pic('bug',x-30,y-32+(fr%4<2?-2:0),1);plate(f?'測試中心 · 沒過':w?'測試中心 · 檢查中':'測試中心',x,y+33,f?'#DC2626':w?'#6FA8E6':'#F6EFE0',f?'#FFFFFF':'#14202E');hits.push({n:'ci',x:x-50,y:y-54,w:100,h:104})}
+ {const[u,v]=ND.dock,[x,y]=I(u,v),go=P.map((p,i)=>({p,o:pos[i]})).filter(q=>q.o&&q.o.node==='dock').sort((a,b)=>a.o.age-b.o.age)[0];
+  if(go){const a=go.o.age,l=Math.max(0,a-4),yy=y-6-l*l*1.5;if(a>2){for(let i=0;i<12;i++){const q=(i*37)%60-30,s=3+((fr+i)%4);g.globalAlpha=Math.max(0,.8-l/18);R(i%3?'#C9D5DF':'#9DACBC',x+q*(1+l/12),y-4+(i%4)*3,s+3,s)}g.globalAlpha=1}if(yy>-50)rocket(x,yy,B(go.p.l),a>2,fr);if(a>2)plate(go.p.id+' 出廠！',x,y+33,'#4CC38A','#14202E',11);else plate('準備出廠',x,y+33,'#F6EFE0')}
+  else{rocket(x,y-6,'#9DACBC',0,0);plate('發射場',x,y+33,'#F6EFE0')}hits.push({n:'dock',x:x-50,y:y-56,w:100,h:106})}
+ // pieces
+ const cnt={};P.forEach((p,i)=>{const o=pos[i];if(!o||o.node==='dock'||gapOn(p.l)||o.s%2&&o.node)return;let x,y;if(o.path){const back=[.02,.04,.06,.08,.1,.12,.14];back.forEach((b,k)=>{if(o.f-b>0){const[q,z]=along(o.path,o.f-b);g.globalAlpha=.8-k*.1;R(o.bad?'#F87171':B(p.l),q-3+k*.3,z-4+k*.3,6-(k>>1),6-(k>>1))}});g.globalAlpha=1;[x,y]=along(o.path,o.f);y+=3}
+  else{const k=cnt[o.node]=(cnt[o.node]||0)+1;[x,y]=I(ND[o.node][0],ND[o.node][1]);if(o.s===2){x-=20-((k-1)%4)*13;y+=18+((k-1)%4)*3-Math.floor((k-1)/4)*12}else{x-=26-(k-1)*6;y+=14-(k-1)*9;if(k>3)return}}
+  if(sel>=0&&sel!==i)g.globalAlpha=.3;crate(x,y,B(p.l),o.s,o.path&&o.bad);if(o.path||sel===i)plate(p.id,x,y+3,'#14202E','#FBFBF7',9);if(sel===i){g.strokeStyle='#FFFFFF';g.lineWidth=1;g.strokeRect(Math.round(x)-11.5,Math.round(y)-18.5,23,22)}g.globalAlpha=1;hits.push({i,x:x-12,y:y-18,w:24,h:24})});
+ // score board
+ const rows=LN().map((L,l)=>{const q=P.map((p,i)=>p.l===l?SS[i]:null).filter(Boolean);return{L,l,G:gapOn(l),w:q.filter(s=>s.c===4).length,a:q.filter(s=>s.c>0&&s.c<4).length,z:q.filter(s=>s.c===0).length,d:q.filter(s=>s.c===5).length}}),open=rows.filter(q=>!q.G&&q.a+q.w).length;
+ const hk=JSON.stringify(rows.map(q=>[q.w,q.a,q.z,q.d,q.G]))+hot+past.length+NR;if(hk!==hudKey){hudKey=hk;rows.sort((a,b)=>b.w-a.w||b.G-a.G||b.a-a.a||a.l-b.l);
+  $('score').innerHTML=`<p><b>${open}</b> 個 Repo 同時開工</p>`+rows.map(q=>`<button data-l="${q.l}"><i style="background:${q.L.c}"></i><span>${q.L.n}</span><em class="${q.w?'w':''}">${q.G?'沒有資料':q.w?'等你 '+q.w:q.a?'做 '+q.a+' 件':'閒置'}</em><small>出廠 ${q.d}</small></button>`).join('');
+  if(hot){const q=all.filter(q=>q.h.includes(hot)),nm=hot==='ci'?'測試中心':hot==='dock'?'發射場':hot.startsWith('pm')?lines[+hot.slice(2)].n+' PM':who[hot];$('feed').innerHTML=`<p>${nm}：今天的交接</p>`+LN().map((L,l)=>({L,n:q.filter(e=>e.l===l).reduce((a,e)=>a+e.n,0)})).filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,5).map(x=>`<div><i style="background:${x.L.c}"></i>${x.L.n}　${x.n} 次</div>`).join('')}
+  else $('feed').innerHTML=past.slice(-5).map(e=>`<div><i style="background:${B(P[e.i].l)}"></i><time>${fmt(e.t)}</time> ${P[e.i].id} ${e.x}</div>`).join('')}
+}
+
+const inR=p=>view==='floor'?p.l<NR:p.l===repo;
+const st=p=>{if(p.l>=NR)return null;let j=-1;p.e.forEach((e,i)=>{if(e[0]<=t)j=i});if(j<0)return null;const[a,s,k]=p.e[j];return waits(p,t)?{c:4,s,a:p.wait[0]}:{c:s===4?5:s,s,a,bad:k}};
+function gapOn(l){const q=lines[l].gap;return!!q&&t>=q[0]&&t<q[1]};
+// board
+const cards=P.map((p,i)=>{const b=document.createElement('button');b.className='card';b.onclick=()=>follow(sel===i?-1:i);return b});
+const heads=['需求','製造','測試','審查','等你','出廠'];
+$('board').innerHTML=heads.map((h,i)=>`<div class="head c${i}" style="grid-column:${i+1}">${h}<span></span></div>`).join('')+heads.map((h,i)=>`<div class="col c${i}" style="grid-column:${i+1}"></div>`).join('');
+const cols=[...$('board').querySelectorAll('.col')],hs=[...$('board').querySelectorAll('.head span')];
+function board(){const S=P.map(p=>p.l===repo?st(p):null),key=S.map((s,i)=>s?[s.c,s.a,gapOn(P[i].l)]:0).join('|')+sel+'/'+repo;
+ $('board').classList.toggle('stop',!playing&&!live);
+ if(key!==bk){const first=!bk||!bk.endsWith('/'+repo),was=cards.map(c=>c.isConnected?c.getBoundingClientRect():null),old=cards.map(c=>c.dataset.c);bk=key;
+  cols.forEach((col,c)=>{const q=P.map((p,i)=>i).filter(i=>S[i]&&S[i].c===c).sort((a,b)=>c===0||c===4?S[a].a-S[b].a:S[b].a-S[a].a);hs[c].textContent=q.length;
+   const show=q.slice(0,4);if(sel>=0&&q.includes(sel)&&!show.includes(sel))show[3]=sel;
+   col.replaceChildren(...show.map(i=>cards[i]));if(q.length>4){const m=document.createElement('p');m.className='more';m.textContent='另有 '+(q.length-4)+' 件';col.append(m)}});
+  P.forEach((p,i)=>{const s=S[i],c=cards[i];if(!s)return;const G=gapOn(p.l);c.dataset.c=s.c;
+   c.className='card'+(s.bad?' fail':'')+(s.c===4?' hold':'')+(sel>=0&&sel!==i?' dim':'')+(sel===i?' me':'');
+   const say=G&&s.c<5?'沒有資料':['排隊等開工',s.bad?'測試沒過，重做':who[p.w]+' 製造中','測試機檢查中',who[p.r]+' 審查中','審查停下','審查通過'][s.c];
+   const firstIn=s.c===0&&cols[0].firstChild===c;
+   c.innerHTML=`<span class="tag" style="background:${lines[p.l].c}">${p.id}</span><b>${p.n}</b><small class="${s.bad?'bad':s.c===4?'wait':''}">${say}</small><small class="age"></small>`+
+    (s.c===0?(firstIn?pix('boss',1.5,'who'):''):s.c===1?pix(p.w,2,'who'+(G?' idle':''))+(s.bad?pix('bug',1.5,'bugs'):''):s.c===2?(G?'':'<i class="scan"></i>'):s.c===3?pix(p.r==='claude'?'claude-headset':p.r==='cat'?'cat-standing':p.r,p.r==='cat'?1.5:2,'who'+(G?' idle':'')):s.c===4?pix(p.r==='claude'?'claude-headset':p.r,2,'who idle')+pix('sign',1.5,'ask'):'<span class="stamp">出廠</span>');
+   if(!still&&!first&&c.isConnected&&view==='line'){const n=c.getBoundingClientRect(),o=was[i];
+    if(o){const x=o.left-n.left,y=o.top-n.top;if(x||y){const mv=old[i]!==c.dataset.c;c.style.zIndex=mv?5:1;c.animate(mv?[{transform:`translate(${x}px,${y}px)`},{transform:`translate(${x*.5}px,${y*.5-26}px) rotate(${x<0?3:-3}deg)`,offset:.5},{transform:'none'}]:[{transform:`translate(${x}px,${y}px)`},{transform:'none'}],{duration:mv?1000:450,easing:'ease-in-out'}).onfinish=()=>c.style.zIndex=''}}
+    else c.animate([{transform:'translateY(-30px)',opacity:0},{transform:'none',opacity:1}],{duration:450});
+    if(s.c===5&&old[i]!=='5'&&playing)for(let k=0;k<14;k++){const b=document.createElement('i');b.className='bit';b.style.background=['#F08A3C','#4CC38A','#6FA8E6','#F0A41F'][k%4];c.append(b);const a=k/14*6.28;b.animate([{transform:'none',opacity:1},{transform:`translate(${Math.cos(a)*70}px,${Math.sin(a)*46}px)`,opacity:0}],{duration:1100,delay:800,fill:'both',easing:'ease-out'}).onfinish=()=>b.remove()}}})}
+ P.forEach((p,i)=>{const s=S[i],a=cards[i].querySelector('.age');if(s&&a)a.textContent=gapOn(p.l)&&s.c<5?'':s.c===5?fmt(s.a)+' 出廠':'已 '+dur(t-s.a)})}
+function crew(S){const j={boss:[],codex:[],claude:[],pi:[],cat:[]};P.forEach((p,i)=>{const s=S[i];if(!s||gapOn(p.l))return;if(s.c===0)j.boss.push(p.id);if(s.c===1)j[p.w].push('製造 '+p.id);if(s.c===3)j[p.r].push('審查 '+p.id)});
+ $('crew').innerHTML=Object.entries(j).map(([k,v])=>`<div class="${v.length||k==='boss'?'':'off'}">${pix(k,1.5)}<p><b>${k==='boss'?'PM':who[k]}</b>${v.length?(k==='boss'?'排隊 '+v.length+' 件':v.join('、')):k==='boss'?'沒有排隊':'沒有進行中的工作'}</p></div>`).join('')}
+function ui(force){const evs=EV.filter(e=>sel>=0?e.i===sel:inR(P[e.i]));let k=-1;evs.forEach((e,i)=>{if(e.t<=t)k=i});
+ $('clock').textContent=fmt(t);$('seek').value=t;$('seek').setAttribute('aria-valuetext',fmt(t));
+ const key=[NR,view,repo,live,sel,k,playing,speed,gapOn(2)].join();if(key===uk&&!force)return;uk=key;
+ const A=P.map(st),S=A.map((s,i)=>inR(P[i])?s:null);$('repos').hidden=view==='floor';$('crew').hidden=view==='floor';$('scope').textContent='示例資料：'+NR+' 個 Repo，一個工作日';[3,6,12].forEach(n=>$('n'+n).setAttribute('aria-pressed',n===NR));$('repos').innerHTML=lines.slice(0,NR).map((L,l)=>{const w=A.filter((s,i)=>P[i].l===l&&s&&s.c===4).length;return`<button data-l="${l}" aria-pressed="${l===repo}"><i style="background:${L.c}"></i>${L.n}${w?`<em>等你 ${w}</em>`:''}</button>`}).join('');
+ if($('pick').dataset.k!==view+repo+'/'+NR){$('pick').dataset.k=view+repo+'/'+NR;$('pick').innerHTML='<option value="-1">看全部工作</option>'+P.map((p,i)=>inR(p)?`<option value="${i}">跟 ${p.id} ${p.n}</option>`:'').join('')}
+ {const u=S.some((s,i)=>s&&s.c<5&&gapOn(P[i].l));$('nrun').textContent=S.filter((s,i)=>s&&s.c>0&&s.c<4&&!gapOn(P[i].l)).length+(u?'+':'')}$('nwait').textContent=S.filter(s=>s&&s.c===4).length;$('nship').textContent=S.filter(s=>s&&s.c===5).length;crew(S);
+ const e=evs[k];$('cap').textContent=e?P[e.i].id+' '+P[e.i].n+'：'+e.x:'工廠剛開門';$('cap').className=e?e.k:'';
+ ['line','floor'].forEach(v=>{$('v-'+v).setAttribute('aria-pressed',v===view);$('p-'+v).hidden=v!==view});
+ $('live').setAttribute('aria-pressed',live);$('play').textContent=playing?'暫停':t>=T1?'從頭回放':'播放';$('speed').textContent=speed+' 倍速';$('pick').value=sel;
+ $('logh').textContent=sel>=0?P[sel].id+' 的製造過程':'今天的生產紀錄'+(view==='floor'?'':'：'+lines[repo].n);
+ const ol=$('log');ol.innerHTML=evs.map((e,i)=>`<li class="${i===k?'on':i>k?'later':''}"><button data-t="${e.t}"><time>${fmt(e.t)}</time><span><b>${P[e.i].id}</b> <span class="${e.k}">${e.x}</span></span></button></li>`).join('');
+ const on=ol.children[k];if(on)ol.scrollTop=Math.max(0,on.offsetTop-ol.offsetTop-130);
+ $('ticks').innerHTML=evs.map(e=>`<i class="${e.k}" style="left:calc(8px + (100% - 16px)*${(e.t-T0)/(T1-T0)})"></i>`).join('')}
+let shown=-99;function draw(now){if(view==='line')board();else if(view==='floor'){if(now-shown<30)return;shown=now;scene(now)};}
+function paint(){ui(1);draw(performance.now())}
+function follow(i){sel=i;if(i>=0){repo=P[i].l;t=Math.max(T0,P[i].e[0][0]-4);live=false;playing=!still}paint()}
+function jump(v){t=v;playing=false;live=false;paint()}
+['line','floor'].forEach(v=>$('v-'+v).onclick=()=>{view=v;full(false);if(sel>=0&&v!=='floor')repo=P[sel].l;paint()});
+$('play').onclick=()=>{if(t>=T1)t=sel>=0?Math.max(T0,P[sel].e[0][0]-4):T0;live=false;playing=!playing;paint()};
+$('live').onclick=()=>{t=T1;live=true;playing=false;paint()};
+$('speed').onclick=()=>{speed=speed===1?2:speed===2?4:1;ui(1)};
+$('seek').oninput=e=>jump(+e.target.value);$('pick').onchange=e=>follow(+e.target.value);
+$('log').onclick=e=>{const b=e.target.closest('button');if(b)jump(+b.dataset.t)};
+const dev=e=>{const q=cv.getBoundingClientRect();return[(e.clientX-q.left)*cv.width/q.width,(e.clientY-q.top)*cv.height/q.height]};
+const find=e=>{const[a,b]=dev(e),x=(a-tx)/Z,y=(b-ty)/Z;return hits.slice().reverse().find(h=>x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h)};
+let grab=null;
+cv.onpointerdown=e=>{const[a,b]=dev(e);grab={a,b,tx,ty,m:false};cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(grab){const[a,b]=dev(e);if(Math.hypot(a-grab.a,b-grab.b)>6)grab.m=true;if(grab.m){tx=Math.round(grab.tx+a-grab.a);ty=Math.round(grab.ty+b-grab.b);hold();cv.classList.add('drag')}return}const h=find(e);hot=h&&h.n||null;cv.style.cursor=h&&(h.i!==undefined||h.l!==undefined)?'pointer':'grab'};
+cv.onpointerleave=()=>{if(!grab)hot=null};cv.onpointercancel=()=>{grab=null;cv.classList.remove('drag')};
+const enter=(r,i)=>{sel=i;repo=r;hot=null;view='line';$('p-floor').parentElement.classList.remove('full');paint()};
+cv.onpointerup=e=>{const m=grab&&grab.m;grab=null;cv.classList.remove('drag');if(m)return;const h=find(e);if(!h)return;if(h.i!==undefined)enter(P[h.i].l,h.i);else if(h.l!==undefined)enter(h.l,-1)};
+cv.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();const n=Date.now();if(n-wheelAt<110)return;wheelAt=n;zoom(Z+(e.deltaY<0?1:-1),...dev(e))},{passive:false});let wheelAt=0;
+$('score').onclick=e=>{const b=e.target.closest('button');if(b)enter(+b.dataset.l,-1)};
+[3,6,12].forEach(n=>$('n'+n).onclick=()=>{NR=n;if(repo>=n)repo=0;if(sel>=0&&P[sel].l>=n)sel=-1;hot=null;layout();fit();paint()});
+$('zi').onclick=()=>zoom(Z+1);$('zo').onclick=()=>zoom(Z-1);$('zf').onclick=()=>fit();
+const full=v=>{const f=$('p-floor').parentElement;f.classList.toggle('full',v);$('big').textContent=f.classList.contains('full')?'離開全螢幕':'全螢幕'};$('big').onclick=()=>full();addEventListener('keydown',e=>{if(e.key==='Escape')full(false)});
+layout();
+$('repos').onclick=e=>{const b=e.target.closest('button');if(b){repo=+b.dataset.l;sel=-1;paint()}};
+function loop(now){const d=Math.min(.1,(now-last)/1000);last=now;if(playing){t=Math.min(T1,t+d*7*speed);if(t>=T1){playing=false;live=true}}ui();draw(now);if(still&&!playing)setTimeout(()=>requestAnimationFrame(loop),250);else requestAnimationFrame(loop)}
+t=842;
+const q=location.hash.slice(1).match(/^at-(line|floor)-(\d+)-(\d)(?:-(\d+))?$/);if(q){if(q[4]){NR=+q[4];layout()}view=q[1];t=+q[2];repo=+q[3];playing=false}
+Promise.all(Object.entries(ART).map(([k,v])=>new Promise(r=>{const i=new Image();i.onload=()=>{img[k]=i;r()};i.onerror=r;i.src=v}))).then(()=>{ui(1);requestAnimationFrame(n=>{last=n;loop(n)})});
+}
+</script>
+</body>
+</html>

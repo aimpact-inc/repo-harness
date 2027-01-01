@@ -12,6 +12,7 @@ the PRD is the snapshot
 | Design system (live) | Claude design-system artifact: https://claude.ai/artifact/JyoYEw29VBRwmBRnnKf3TT (private until shared). Read at version `1793028749-cefd` |
 | Design system (repo copy) | [`design-system/`](design-system/README.md): README, `tokens.json`, component guidelines, logos and mascots |
 | Architecture History view (#1300) | [`mockups/1300-architecture-history.html`](mockups/1300-architecture-history.html): self-contained HTML. Timeline, milestone map, delta styles for added, removed and renamed nodes and changed relations, and six states. Data is the repo-harness model at 28 real milestones, aggregated per capability in the `archctx history` v1 shape |
+| Software Factory | [`mockups/software-factory.html`](mockups/software-factory.html): self-contained interactive HTML with sample data. Campus of 3, 6 or 12 repositories and the Line of one repository on one timeline. Brief: [`DESIGN-software-factory.md`](../../prds/DESIGN-software-factory.md) |
 
 ## Page inventory
 
