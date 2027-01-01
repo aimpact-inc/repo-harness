@@ -72,7 +72,7 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 ```diff
 --- /dev/null
 +++ b/~/.codex/rules/repo-harness.rules
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,200 @@
 +# Approved rh command allowlist for CLAUDE.md life-cycle rule 2 (issue #3978, parent #3968)
 +# and PR #3982 (a86b94913) deployment/environment gh api write denials.
 +# Excludes I1/I2, release, deployment, direct `rh publication merge`,
