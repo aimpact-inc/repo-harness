@@ -430,35 +430,6 @@ export function DocsPage(props: DocsPageProps) {
                                 )}
                               </If>
 
-                              <If when={intent().archimapPath}>
-                                {(mapPath) => (
-                                  <Button
-                                    testID={`docs-intent-${mapPath()}`}
-                                    variant="ghost"
-                                    size="sm"
-                                    class="w-full"
-                                    selected={effectivePath() === mapPath()}
-                                    onPress={() =>
-                                      props.onOpen({
-                                        workspace: "docs",
-                                        module: null,
-                                        item: mapPath(),
-                                      })
-                                    }
-                                  >
-                                    <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                                      <Icon
-                                        name="network"
-                                        class="size-3.5 text-muted-foreground shrink-0"
-                                      />
-                                      <Text class="min-w-0 shrink line-clamp-1 text-sm text-foreground">
-                                        {t("docs.intent.archimap")}
-                                      </Text>
-                                    </View>
-                                  </Button>
-                                )}
-                              </If>
-
                               <If when={intent().adrPaths.length > 0}>
                                 <View class="pt-1 gap-0.5">
                                   <Text class="px-2 py-0.5 text-xs font-medium text-muted-foreground">

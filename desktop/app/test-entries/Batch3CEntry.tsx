@@ -572,7 +572,9 @@ function Batch3CTestRoot() {
           refreshTick={0}
           initialTree={{ state: "ok", value: SAMPLE_INTENT_TREE }}
           initialFile={{ state: "ok", value: SAMPLE_ADR_FILE }}
-          onOpen={() => {}}
+          onOpen={(loc) => {
+            if (loc.item === SAMPLE_STALE_MAP_FILE.path) tab.set("docs-stale");
+          }}
         />
       </If>
 

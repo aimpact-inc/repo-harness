@@ -177,7 +177,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 |---|---|---|
 | Copy (Mermaid, diagram source) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Refusal and stale-baseline notices | `Alert` (`warning` / `destructive`) appears in place, no motion | Identical |
-| Intent row pick (`docs/spec.md`, `docs/adr/ADR-*.md`, `archimap.html`) | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview and retired-options strip | `motion-reduce:transition-none` |
+| Intent row pick (`docs/spec.md`, `docs/adr/ADR-*.md`) | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview and retired-options strip | `motion-reduce:transition-none` |
 | Cross-surface jump (`#board`, `#architecture`, `#architecture/<cap>`) | `Button` (`outline` / `ghost`) `motion.press` and `motion.color`; workspace swaps in the same pass | Scale clamps to `1`, no transition |
 | All `docs/` archive disclosure and tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
 | Docs file pick | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview | `motion-reduce:transition-none` |

@@ -234,7 +234,6 @@ export function svgDataUrl(svg: string): string {
 }
 
 export const SPEC_DOC_PATH = "docs/spec.md";
-export const ARCHIMAP_DOC_PATH = "docs/architecture/archimap.html";
 
 const ADR_FILE_PATTERN = /^docs\/adr\/(ADR-[0-9]{4,})(?:-(.+))?\.md$/u;
 const CAPABILITY_TOKEN = /^capability\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
@@ -255,34 +254,30 @@ export function adrDisplayParts(path: string): { readonly code: string; readonly
 export interface IntentDocsPartition {
   readonly specPath: string | null;
   readonly adrPaths: readonly string[];
-  readonly archimapPath: string | null;
   readonly otherCount: number;
   readonly hasIntentCore: boolean;
 }
 
 export function partitionIntentDocs(tree: DocsTreeV1): IntentDocsPartition {
   let specPath: string | null = null;
-  let archimapPath: string | null = null;
   const adrPaths: string[] = [];
   for (const { path } of tree.files) {
     if (path === SPEC_DOC_PATH) specPath = path;
-    else if (path === ARCHIMAP_DOC_PATH) archimapPath = path;
     else if (isAdrDocPath(path)) adrPaths.push(path);
   }
   adrPaths.sort((left, right) => left.localeCompare(right));
   const pinnedCount =
-    (specPath === null ? 0 : 1) + adrPaths.length + (archimapPath === null ? 0 : 1);
+    (specPath === null ? 0 : 1) + adrPaths.length;
   return {
     specPath,
     adrPaths,
-    archimapPath,
     otherCount: Math.max(0, tree.files.length - pinnedCount),
     hasIntentCore: specPath !== null || adrPaths.length > 0,
   };
 }
 
 export function isPinnedIntentDocPath(path: string): boolean {
-  return path === SPEC_DOC_PATH || path === ARCHIMAP_DOC_PATH || isAdrDocPath(path);
+  return path === SPEC_DOC_PATH || isAdrDocPath(path);
 }
 
 export function resolveActiveDocsPath(
