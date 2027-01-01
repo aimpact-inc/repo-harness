@@ -14,7 +14,11 @@ mount(() => (
     </If>
     <BoardPage
       locationItem={null}
-      repositories={[{ repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" }]}
+      repositories={[
+        { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
+        { repository_id: "repo_fedcba9876543210", display_name: "Mobile", access_mode: "read_write" },
+        { repository_id: "repo_1111111111111111", display_name: "Offline", access_mode: "read_write" },
+      ]}
       selectedRepoId={null}
       origin="http://127.0.0.1:43123"
       refreshTick={1}

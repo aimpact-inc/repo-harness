@@ -20,57 +20,78 @@ export function localDay(at: number, daysBack = 0): string {
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
 }
 
-/**
- * The day of one repository while the calling view is open. `date` null is today, also after midnight.
- * A day that is read stays when a later read fails; its `observed_at` shows the age.
- */
-export function createDayFeed(options: {
+/** Keep a single subscription per visible repository when switching between the campus and a line. */
+export function createDayFeeds(options: {
   readonly origin: Accessor<string | null>;
-  readonly repositoryId: Accessor<string | null>;
+  readonly ids: Accessor<readonly string[]>;
   readonly date: Accessor<string | null>;
-}): Accessor<DayRead> {
-  const read = signal<DayRead>({ state: "pending" });
+}) {
+  const reads = signal<ReadonlyMap<string, DayRead>>(new Map());
   effect(() => {
     const origin = options.origin();
-    const repositoryId = options.repositoryId();
-    const chosen = options.date();
-    read.set({ state: "pending" });
-    if (origin === null || repositoryId === null) return;
-    const ended = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let shown: { readonly date: string; readonly etag: string | null } | null = null;
-    const next = async (): Promise<void> => {
-      const date = chosen ?? localDay(Date.now());
-      if (shown !== null && shown.date !== date) {
-        shown = null;
-        read.set({ state: "pending" });
-      }
-      const answer = await getConditionalJson(
-        origin, `/api/v1/repositories/${encodeURIComponent(repositoryId)}/board/day?date=${date}`, shown?.etag ?? null, ended.signal,
-      );
-      if (ended.signal.aborted) return;
-      let wait = READY_POLL_MS;
-      if (answer.status === 200) {
-        try {
-          const day = decodeBoardDay(answer.body);
-          shown = { date, etag: answer.etag };
-          read.set({ state: "ok", day });
-        } catch {
-          if (shown === null) read.set({ state: "unavailable", reason: "day_invalid" });
+    const date = options.date();
+    const active = new Map<string, () => void>();
+    reads.set(new Map());
+    if (!origin) return;
+    effect(() => {
+      const ids = new Set(options.ids());
+      for (const [id, stop] of active) {
+        if (!ids.has(id)) {
+          stop();
+          active.delete(id);
+          reads.update((prev) => {
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          });
         }
-      } else if (answer.status === "refused" && answer.code === "day_pending") {
-        wait = PENDING_POLL_MS;
-      } else if (answer.status !== 304 && shown === null) {
-        const code = answer.status === "refused" ? answer.code : "unreachable";
-        read.set({ state: "unavailable", reason: BOARD_DAY_READ_FAILURES.find((reason) => reason === code) ?? "unreachable" });
       }
-      timer = setTimeout(() => void next(), wait);
-    };
-    void next();
-    return () => {
-      clearTimeout(timer);
-      ended.abort();
-    };
+      for (const id of ids) {
+        if (!active.has(id)) {
+          active.set(id, watchDay(origin, id, date, (read) => reads.update((prev) => new Map(prev).set(id, read))));
+        }
+      }
+    });
+    return () => { for (const stop of active.values()) stop(); };
   });
-  return read;
+  return reads;
+}
+
+/** Preserve a good read across a transient failure. The observation time stays on the page. */
+function watchDay(origin: string, repositoryId: string, chosen: string | null, publish: (value: DayRead) => void) {
+  const ended = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let shown: { readonly date: string; readonly etag: string | null } | null = null;
+  const next = async (): Promise<void> => {
+    const date = chosen ?? localDay(Date.now());
+    if (shown !== null && shown.date !== date) {
+      shown = null;
+      publish({ state: "pending" });
+    }
+    const answer = await getConditionalJson(
+      origin, `/api/v1/repositories/${encodeURIComponent(repositoryId)}/board/day?date=${date}`, shown?.etag ?? null, ended.signal,
+    );
+    if (ended.signal.aborted) return;
+    let wait = READY_POLL_MS;
+    if (answer.status === 200) {
+      try {
+        const day = decodeBoardDay(answer.body);
+        shown = { date, etag: answer.etag };
+        publish({ state: "ok", day });
+      } catch {
+        if (shown === null) publish({ state: "unavailable", reason: "day_invalid" });
+      }
+    } else if (answer.status === "refused" && answer.code === "day_pending") {
+      wait = PENDING_POLL_MS;
+    } else if (answer.status !== 304 && shown === null) {
+      const code = answer.status === "refused" ? answer.code : "unreachable";
+      publish({ state: "unavailable", reason: BOARD_DAY_READ_FAILURES.find((reason) => reason === code) ?? "unreachable" });
+    }
+    timer = setTimeout(() => void next(), wait);
+  };
+  void next();
+  return () => {
+    clearTimeout(timer);
+    ended.abort();
+  };
 }

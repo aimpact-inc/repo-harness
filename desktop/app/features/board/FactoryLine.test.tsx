@@ -1,3 +1,4 @@
+import { campusLayout } from "./campus-layout";
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
 import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
@@ -28,6 +29,63 @@ const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) =>
 };
 
 describe("the Line on Progress", () => {
+  test("the campus keeps the factory blocks clear of busy agent platforms, the test center and launch pad", () => {
+    for (const count of [1, 3, 4, 5, 8, 12]) {
+      const layout = campusLayout(count, new Map([["claude", 8], ["other", 8]]));
+      expect(layout.factories.length).toBe(count);
+      const sites = [layout.home, ...layout.factories, ...layout.stations.values()];
+      for (const [index, site] of sites.entries()) {
+        for (const peer of sites.slice(index+1)) {
+          const span = site.radius + peer.radius;
+          const clear = Math.abs(site.x-peer.x) >= 2*span || Math.abs(site.y-peer.y) >= span+40;
+          expect(clear).toBe(true);
+        }
+      }
+    }
+  });
+
+  test("campus isolates an offline repository and opens the chosen line at the paused minute", async () => {
+    const mobile = "repo_fedcba9876543210";
+    const offline = "repo_1111111111111111";
+    let requests = 0;
+    const { app } = await openLine(() => ok(day(at(12))), {
+      network: {
+        [DAY]: () => ok(day(at(12))),
+        [DAY.replace("repo_0123456789abcdef", mobile)]: () => {
+          requests++;
+          return ok(day(at(12), [pull(35)], [
+            { kind: "worker", receipt: "mobile", at: at(8), issues: [], runtime: "claude", seat: "A", model: null, pull_request: 35 },
+          ]));
+        },
+        [DAY.replace("repo_0123456789abcdef", offline)]: () => refused("day_read_failed"),
+      },
+    });
+    await app.press("id:board-view-campus");
+    await app.waitFor("id:line-play");
+    await app.wait(100);
+    expect(app.texts("id:campus-active")).toEqual([translate("en", "campus.active", {count:2})]);
+    expect(app.texts("id:campus-missing")).toEqual([translate("en", "campus.noData", {count:1})]);
+    expect(app.texts("id:campus-repo-" + offline).join(" ")).toContain(translate("en","line.reason.day_read_failed"));
+    await app.press("id:campus-full");
+    await app.press("id:campus-plus");
+    await app.drag("id:campus-map", {x:40,y:10});
+    await app.press("id:campus-fit");
+    await app.press("id:campus-full");
+    await app.press("id:line-play");
+    await app.wait(2400);
+    await app.press("id:line-play");
+    const clock = app.texts("id:line-clock");
+    expect(clock).not.toEqual(["12:00"]);
+    await app.press("id:campus-repo-" + mobile);
+    await app.waitFor("id:line-card-35");
+    expect(app.texts("id:line-clock")).toEqual(clock);
+    expect(app.texts("id:line-repo")).toEqual(["Mobile"]);
+    expect(app.shows("id:line-art-35-claude")).toBe(true);
+    expect(requests).toBe(1);
+    await app.press("id:board-view-campus");
+    expect(app.texts("id:line-clock")).toEqual(clock);
+  });
+
   test("the list stays first and reads no day; the Line shows a failed check, an unknown agent and no released word", async () => {
     const { app, asked } = await openLine(() => ok(day(at(12))));
     expect(app.shows("id:board-parents-filter")).toBe(true);
