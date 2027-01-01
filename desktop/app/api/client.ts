@@ -251,6 +251,7 @@ export function createOperatorStore(): OperatorStore {
 
   const closeConversation = () =>
     batch(() => {
+      code.set(null);
       conversationRepoId.set(null);
       openThread.set(null);
     });

@@ -955,7 +955,7 @@ describe("Repository conversation", () => {
 });
 
 test("Code opens the selected repository and returns to Bot without navigation", async () => {
-  const { app, bodies } = await openConsole({ read: () => ok(CONVERSATION) });
+  const { app, bodies, clock } = await openConsole({ read: () => ok(CONVERSATION) });
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
   expect(bodies("read")[0]).toEqual({repository_id:FIRST, mode:"open"});
@@ -965,8 +965,14 @@ test("Code opens the selected repository and returns to Bot without navigation",
   await app.waitUntil(() => !app.shows("id:code-area"));
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
-  await app.press("id:mode-bot");
-  expect(bodies("close").length).toBeGreaterThan(0);
+  await app.press("id:host-stop");
+  await app.waitUntil(() => bodies("close").length === 2);
+  const reads = bodies("read").length;
+  await app.press("id:host-ready");
+  await app.waitFor("id:mode-code");
+  await clock.runFor(5000);
+  expect(app.shows("id:code-area")).toBe(false);
+  expect(bodies("read")).toHaveLength(reads);
 });
 
 test("a worker jump preserves the open conversation and its unsent message", async () => {
