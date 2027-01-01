@@ -158,8 +158,9 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         ? null : 'mail_scope_denied';
     case 'bbs_context':
     case 'bbs_match':
-      return binding.kind === 'seat' && binding.seat.role === 'orchestrator'
-        && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID && binding.seat.repository_id === operation.repository_id
+      return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id
+        && (binding.seat.role === 'worker' || binding.seat.role === 'gatekeeper'
+          || (binding.seat.role === 'orchestrator' && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID))
         ? null : 'mail_scope_denied';
     case 'read_execution_slots':
       return binding.kind === 'supervisor'
@@ -189,7 +190,8 @@ function canSendMailboxMessage(
   if (binding.seat.repository_id !== recipient.repository_id) return false;
   switch (binding.seat.role) {
     case 'worker':
-      return purpose === 'report' && recipient.role === 'orchestrator';
+      return (purpose === 'report' && recipient.role === 'orchestrator')
+        || (purpose === 'coordinate' && recipient.role === 'worker' && recipient.assignment_id !== binding.seat.assignment_id);
     case 'orchestrator':
       return purpose === 'coordinate';
     case 'gatekeeper':

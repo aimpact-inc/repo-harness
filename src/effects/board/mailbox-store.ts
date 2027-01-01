@@ -1300,6 +1300,15 @@ export class MailboxStore {
     return true;
   }
 
+  /** A read-only fact must still belong to the exact running, unstopped PM attempt. */
+  isCurrentPmReadClaim(scope: PmInputScope, claim: PmInputRow): boolean {
+    const current = this.pmInput(scope.repository_id, claim.request_id);
+    return current !== null && samePmScope(scope, claim) && samePmScope(scope, current)
+      && current.seq === claim.seq && current.payload_sha256 === claim.payload_sha256
+      && claim.attempt_id !== null && current.attempt_id === claim.attempt_id
+      && current.state === 'running' && current.stop_requested_at === null;
+  }
+
   /** Prior conversation for an exact live claim; not another conversation store or queue. */
   readPmRunningThread(scope: PmInputScope, requestId: string, attemptId: string, payloadSha256: string): PmThreadView | null {
     const row = this.pmInput(scope.repository_id, requestId);
