@@ -2195,13 +2195,6 @@ process.stdin.on('end', () => process.exit(answered ? 0 : 7));
   expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])).toEqual([
     ['box', 'sh'], ['win', 'sh'], ['win', 'powershell'], ['git-win', 'sh'], ['git-win', 'powershell'], ['cold', 'sh'], ['cold', 'sh'], ['gone', 'sh'], ['slow', 'sh'], ['slow', 'sh'],
   ]);
-
-  // The page shows the last reading at once; a machine that gives none keeps the one before it.
-  const reader = createMachinesReader(env);
-  const [one, two] = await Promise.all([reader.load('box'), reader.load('box')]);
-  expect(one).toBe(two);
-  expect(one.reading).toMatchObject({ cores: 4 });
-  expect((await reader.load('gone')).reading).toBeNull();
 });
 
 posixTest('machines reader: a name that Herdr gives to another host, or drops, does not keep the load of the old machine', async () => {
@@ -2231,7 +2224,12 @@ process.stdin.once('data', chunk => {
   };
   set(['a'], 16);
   expect(await shown()).toEqual([['a', null]]);
-  await reader.load('mini');
+  const [one, two] = await Promise.all([reader.load('mini'), reader.load('mini')]);
+  expect(one).toBe(two);
+  expect(await shown()).toEqual([['a', 16]]);
+  // A reading that fails keeps the one before it.
+  set(['a'], null);
+  expect((await reader.load('mini')).reading).toBeNull();
   expect(await shown()).toEqual([['a', 16]]);
 
   // The name goes to host b, and b gives no load.
@@ -2250,9 +2248,15 @@ process.stdin.once('data', chunk => {
   expect((await late).reading?.cores).toBe(8);
   expect(await shown()).toEqual([['c', 4]]);
 
-  // The machine goes away and comes back.
-  set([], 4);
+  // The machine goes away and comes back while a read runs: the new one does not join that read or get its load.
+  set(['c'], 8, 1_500);
+  const before = reader.load('mini');
+  await Bun.sleep(500);
+  set([], 2);
   expect(await shown()).toEqual([]);
-  set(['c'], 4);
+  set(['c'], 2);
   expect(await shown()).toEqual([['c', null]]);
+  expect((await reader.load('mini')).reading?.cores).toBe(2);
+  expect((await before).reading?.cores).toBe(8);
+  expect(await shown()).toEqual([['c', 2]]);
 });
