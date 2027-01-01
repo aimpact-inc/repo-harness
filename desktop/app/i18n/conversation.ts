@@ -1,5 +1,4 @@
 export const en = {
-  'code.terminals': 'Terminals',
   'code.open': 'Open in Code',
   'code.show': 'Open terminal',
   'code.splitRight': 'Split right',
@@ -140,7 +139,6 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
-  'code.terminals': '终端',
   'code.open': '在 Code 中打开',
   'code.show': '打开终端',
   'code.splitRight': '向右分屏',

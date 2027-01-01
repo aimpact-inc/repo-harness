@@ -30,7 +30,7 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
-import { ChatList, type OpenProjects } from "./ChatList";
+import { ChatList, CodeRail, type OpenProjects } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -229,7 +229,11 @@ export function NavRail(props: NavRailProps) {
           <SidebarSeparator class="mb-2" />
         </If>
         <If when={!isCollapsed()} else={<View class="flex-1" />}>
-          <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
+          <If when={code()} else={
+            <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
+          }>
+            <CodeRail store={props.store} reported={props.home.repositories} chats={props.chats} />
+          </If>
         </If>
 
         <SidebarSeparator />

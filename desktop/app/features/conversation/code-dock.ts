@@ -1,5 +1,6 @@
 import { context, type Signal } from "nsh";
 import { Menu } from "nsh/desktop";
+import type { ConversationHost } from "@rh/core/operator/conversation";
 import type { PaneAction } from "repo-harness-native";
 import { t } from "../../i18n";
 import type { DockAreaLayout, DockAreaRef, DockNode } from "../../ui";
@@ -44,6 +45,14 @@ export function frontOf(node: DockNode, id: string): string | null {
   return node.panels.includes(id) ? node.panels[node.activeIndex ?? 0] ?? null : null;
 }
 
+export interface CodeTab {
+  readonly id: string;
+  readonly name: string;
+  /** The name with the agent, for a screen reader. */
+  readonly label: string;
+  readonly host: ConversationHost | null;
+}
+
 export function createDockCommands(options: {
   project: string;
   ids: string[];
@@ -54,6 +63,7 @@ export function createDockCommands(options: {
   /** Gives the keyboard to a pane. */
   focus: (id: string) => void;
   panelForSeat: (seat: string) => string | undefined;
+  tab: (id: string) => CodeTab;
   layout: () => DockAreaLayout;
   apply: (layout: DockAreaLayout) => void;
   zoomed: () => string | null;
@@ -129,6 +139,8 @@ export function createDockCommands(options: {
     writable: options.writable,
     focused: options.focused,
     panelForSeat: options.panelForSeat,
+    /** The open terminals, in the order of the panes. */
+    tabs: (): CodeTab[] => open().map(options.tab),
     visible: options.visible,
     mode: () => arrangement(layout().center),
     menu(id: string, at: { x: number; y: number }) {

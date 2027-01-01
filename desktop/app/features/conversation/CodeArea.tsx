@@ -114,6 +114,7 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
   const controls = createDockCommands({
     ids, project, layout, apply, zoomed, dock: () => dock, writable: () => props.writable,
     visible: shown, focused, focus,
+    tab: id => ({ id, name: name(id), label: label(id), host: find(id)?.host ?? null }),
     panelForSeat: seat => props.threads.find(thread => thread.seat_ref === seat)?.thread_id,
   });
   channel?.set(controls);
@@ -129,6 +130,7 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
         class="flex-1 min-h-0"
         layout={layout()}
         compact={false}
+        single={controls.mode() === "tabs"}
         onLayoutChange={event => {
           const chosen = chosenTab(layout().center, event.layout.center);
           const before = ids.filter(open);
@@ -151,7 +153,7 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
         })}
         handleAccessibilityLabel={t("code.resize")}
         renderTab={tab => (
-          <DockTabLabel testID={"code-tab-" + tab.panel} label={name(tab.panel)} active={tab.active}
+          <DockTabLabel testID={"code-pane-" + tab.panel} label={name(tab.panel)} active={tab.active}
             focused={tab.active && focused() === tab.panel}
             onReselect={() => focus(tab.panel)}
             onContextMenu={event => controls.menu(tab.panel, event.pagePosition)}>

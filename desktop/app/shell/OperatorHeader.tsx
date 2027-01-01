@@ -11,6 +11,7 @@ import { LAYOUT } from "../theme/tokens";
 import { Badge, Button, Icon, Popover, SegmentedControl, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
 import { NewProjectDialog } from "./NewProjectDialog";
+import { CodeTabs } from "./CodeTabs";
 import { currentRepository, openRepository } from "./repository";
 import { RepositoryList } from "./RepositoryList";
 
@@ -116,11 +117,13 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Tooltip>
       </View>
       <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
-        <RepositorySwitch store={props.store} home={props.home} />
-        <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
-        <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
-          {props.store.code() ? t("code.terminals") : t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
-        </Text>
+        <If when={!props.store.code()} else={<If when={dock?.()}>{(controls) => <CodeTabs controls={controls()} />}</If>}>
+          <RepositorySwitch store={props.store} home={props.home} />
+          <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
+          <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
+            {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
+          </Text>
+        </If>
       </View>
 
       <View class="flex-row items-center gap-2 pl-2 pr-4">
