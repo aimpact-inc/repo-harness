@@ -3,6 +3,7 @@ import { CommandLine } from "../../components/CommandLine";
 import { StatTile } from "../../components/StatTile";
 import { WorkerTile } from "../../components/WorkerTile";
 import { t, type OperatorMessageKey } from "../../i18n";
+import { PageHeader } from "../../components/PageHeader";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardHeader, CardTitle, Separator, Spinner, type BadgeVariant } from "../../ui";
 import type { HomeFreshness, HomeGap, HomeRepository, HomeRepositoryState, HomeStat, HomeView, HomeWait } from "./home-view";
@@ -255,18 +256,14 @@ export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewAc
   };
   return (
     <View testID="home-overview" class="gap-5">
-      <View class="flex-row items-center gap-4">
-        <View class="flex-1 min-w-0 gap-1">
-          <Text testID="home-scope" class="text-xs font-medium text-muted-foreground">
-            {[scope(), props.view.updated ? t("console.home.updated", { time: props.view.updated }) : null]
-              .filter(Boolean).join(" · ")}
-          </Text>
-          <Text testID="home-summary" role="header" class="text-2xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-            {homeSummary(props.view)}
-          </Text>
-        </View>
-        <Button testID="home-open-chat" onPress={() => props.onOpenChat()}>{t("console.home.openChat")}</Button>
-      </View>
+      <PageHeader
+        title={homeSummary(props.view)}
+        titleID="home-summary"
+        subtitle={[scope(), props.view.updated ? t("console.home.updated", { time: props.view.updated }) : null]
+          .filter(Boolean).join(" · ")}
+        subtitleID="home-scope"
+        actions={<Button testID="home-open-chat" size="sm" onPress={() => props.onOpenChat()}>{t("console.home.openChat")}</Button>}
+      />
       <View class="grid gap-3" style={TILES}>
         <Each of={props.view.stats} key={stat => stat.id}>
           {stat => (

@@ -35,20 +35,6 @@ const SKILL_CELL: Readonly<
 
 const skillOwners = new Map(skillManifest.packages.map((pkg) => [pkg.name, pkg.owner]));
 
-/** The abnormal states of one skill in words, hosts in the same state on one line. */
-function problemsOf(skill: SetupSkill, hosts: readonly SetupHost[]): readonly string[] {
-  const byState = new Map<SkillCell, SetupHost[]>();
-  for (const host of hosts) {
-    const row = skill.hosts[host];
-    if (row === null || row.ok) continue;
-    const cell = skillCell(skill, host);
-    byState.set(cell, [...(byState.get(cell) ?? []), host]);
-  }
-  return [...byState].map(
-    ([cell, names]) => `${names.map(hostName).join(", ")}: ${t(SKILL_CELL[cell].key)}`,
-  );
-}
-
 function tiersOf(skills: readonly SetupSkill[]) {
   const groups = new Map<SkillTier | null, SetupSkill[]>();
   for (const skill of skills) {
@@ -107,7 +93,7 @@ function ConfiguredMcp(props:{readonly title:OperatorMessageKey;readonly rows:Se
     <If when={props.rows !== null}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
         <Each of={props.rows ?? []} key={entry=>entry.id}>
-          {(entry)=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
+          {(entry)=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
         </Each>
       </If>
     </If>
@@ -125,7 +111,7 @@ export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
         <If when={(props.tools.claude_plugins?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
           <Each of={props.tools.claude_plugins ?? []} key={entry => entry.id}>
             {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2">
-              <Text class="text-sm">{entry().id}</Text>
+              <Text class="text-sm text-foreground">{entry().id}</Text>
               <View class="gap-1">
                 <Text class="text-xs text-muted-foreground">{entry().version ?? t("setup.nativeTools.versionUnknown")}</Text>
                 <Text class="text-xs text-muted-foreground">{t(entry().configured_enabled === true ? "setup.nativeTools.pluginUserOn" : entry().configured_enabled === false ? "setup.nativeTools.pluginUserOff" : "setup.nativeTools.pluginUserUnknown")}</Text>
@@ -138,13 +124,13 @@ export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
       <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.codexPlugins")}</Text>
       <If when={props.tools.codex_plugin_declarations!==null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
         <If when={(props.tools.codex_plugin_declarations?.length??0)>0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-          <Each of={props.tools.codex_plugin_declarations??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled?"setup.nativeTools.pluginUserOn":"setup.nativeTools.pluginUserOff")}</Text></Row>}</Each>
+          <Each of={props.tools.codex_plugin_declarations??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled?"setup.nativeTools.pluginUserOn":"setup.nativeTools.pluginUserOff")}</Text></Row>}</Each>
         </If>
       </If>
       <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.agyPlugins")}</Text>
       <If when={props.tools.antigravity_plugins!==null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
         <If when={(props.tools.antigravity_plugins?.length??0)>0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-          <Each of={props.tools.antigravity_plugins??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().version??t("setup.nativeTools.versionUnknown")}</Text></Row>}</Each>
+          <Each of={props.tools.antigravity_plugins??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().version??t("setup.nativeTools.versionUnknown")}</Text></Row>}</Each>
         </If>
       </If>
       <Text class="text-xs text-muted-foreground">{t("setup.nativeTools.piPluginsUnsupported")}</Text>
@@ -214,7 +200,6 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV3 | null })
                                   testID={`skill-row-${skill().name}`}
                                   name={skill().name}
                                   detail={skill().summary ?? undefined}
-                                  problems={problemsOf(skill(), hosts())}
                                   hosts={hosts()}
                                   cell={(host) => {
                                     const state = SKILL_CELL[skillCell(skill(), host)];

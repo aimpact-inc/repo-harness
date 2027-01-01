@@ -45,7 +45,7 @@ mount(() => (
         onOpenRepository={(id) => last.set(`repo:${id}`)}
         onOpenChat={() => last.set("chat")}
       />
-      <Text testID="home-overview-last">{last()}</Text>
+      <Text testID="home-overview-last" class="text-foreground">{last()}</Text>
     </View>
   </Scroll>
 ));

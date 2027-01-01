@@ -212,6 +212,8 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
     // Retire the deletion instead of demanding a test edge. The non-code guard
     // keeps a deleted script or test under the same prefix fail-closed.
     if (previousSources.has(path) && !sources.has(path) && path.startsWith('evals/skill-routing/') && !/\.[cm]?[jt]sx?$/.test(path)) { retired.push(path); continue; }
+    // Deleted TLA+ specification files are non-code inputs to the retired manual TLA check.
+    if (previousSources.has(path) && !sources.has(path) && path.startsWith('specs/tla/') && /\.(?:tla|cfg)$/.test(path)) { retired.push(path); continue; }
     uncovered.push(path);
   }
   return { graph: { reverse, data, excluded }, tests: fullReasons.length ? allTests : [...tests].sort(), uncovered, dailyOnly, retired, fullReasons };

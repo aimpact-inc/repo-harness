@@ -1308,7 +1308,7 @@ process.exit(1);
     expect(calls).toEqual(['app-server --help', '--version', 'login status']);
   });
 
-  test.skipIf(process.platform === 'win32')('launch checks the quota-selected orchestrator model when the configured model is absent from the catalog', () => {
+  test.skipIf(process.platform === 'win32')('retired Orchestrator cannot launch even when the historical quota route selects a model', () => {
     const f = poolFixture('claude');
     const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
@@ -1323,16 +1323,17 @@ process.exit(1);
     } }));
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
-    const result = launchSeat('orchestrator', f.env);
-    expect(result.status, result.stderr).toBe(0);
-    const argv = JSON.parse(readFileSync(tab, 'utf8')).argv as string[];
-    expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 2)).toEqual(['--model', 'opus']);
+    const result=launchSeat('orchestrator',f.env);
+    expect([result.status,result.stdout,JSON.parse(result.stderr).error]).toEqual([1,'','seat_retired']);
+    expect(existsSync(tab)).toBe(false);
   });
 
   test.skipIf(process.platform === 'win32')('launch ignores a stale negative and sends the unchanged free id only to the tab', () => {
     const f = poolFixture('claude');
     const free = 'private-free-id';
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: free } };
+    const worker={runtime:'claude' as const,model:free,effort:'medium'};
+    const id=workerSeatId(worker);
+    const seats={...DEFAULT_SEATS_CONFIG,workers:workerSeats(worker)};
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const negative = f.run(['--json'], { SEAT_POOL_CLAUDE: 'signed_out' });
     expect(negative.status, negative.stderr).toBe(0);
@@ -1340,9 +1341,9 @@ process.exit(1);
     writeFileSync(f.cache, stale);
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
-    const result = launchSeat('orchestrator', f.env);
+    const result = launchSeat(id, f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, model: 'seats.orchestrator.model', placement: { tab: 'tb1' } });
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, model: `seats.workers.${id}.model`, placement: { tab: 'tb1' } });
     expect(result.stdout + result.stderr).not.toContain(free);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain(free);
     expect(readFileSync(f.cache, 'utf8')).toBe(stale);

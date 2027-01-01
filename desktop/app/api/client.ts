@@ -188,6 +188,7 @@ export async function postWrite<T = unknown>(
 }
 
 export interface CodeSelection {
+  readonly seatRef?: string;
   readonly repositoryId: string;
   readonly binding: string | null;
 }
