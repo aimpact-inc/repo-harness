@@ -9,7 +9,7 @@ function fixture() {
     repository_id: 'R_repo', issue_id: 'I_issue', campaign_id: 'campaign', actor_id: 'executor',
     goal: { revision: 'goal-sha', content: 'Implement the reviewed feature.' },
     policy: { reviewer: 'Codex', user_waiver: 'forbidden', policy_sha256: `sha256:${'a'.repeat(64)}` },
-    allowed_paths: ['src/**'], benchmark: 'required', oracles: [],
+    allowed_paths: ['src/**'], oracles: [],
     verification_plan: { protocol: 1, checks: [{ id: 'behavior', kind: 'command', command: 'test -f feature.txt', cwd: '.',
       phase: 'verification', cost: 'normal', evidence_policy: 'current_exact', necessity: 'Verify feature.', inputs: { env: [] } }] },
   };
@@ -17,7 +17,7 @@ function fixture() {
     protocol: 1, kind: 'repo-harness-upstream-control-approval', authorization_ref: 'upstream-decision-1', bot_id: 'bot', action: 'admit',
     repository_id: input.repository_id, issue_id: input.issue_id, campaign_id: input.campaign_id, execution_actor: input.actor_id,
     parent_scope: { issue_ids: [input.issue_id], allowed_paths: [...input.allowed_paths], policy: { ...input.policy },
-      benchmark: input.benchmark, not_before: now - 100, expires_at: now + 1000 },
+      not_before: now - 100, expires_at: now + 1000 },
     admission_sha256: createReviewAdmission(input).admission_sha256, repository_root: repositoryRoot,
     expected_revision: 0, expires_at: now + 500,
   };
@@ -60,7 +60,6 @@ test('requests enforce identity, parent scope, policy, current time and exact tr
     f => { f.approval.parent_scope.allowed_paths = ['other/**']; },
     f => { f.approval.parent_scope.allowed_paths = ['../src/**']; },
     f => { f.approval.parent_scope.policy.policy_sha256 = `sha256:${'b'.repeat(64)}`; },
-    f => { f.approval.parent_scope.benchmark = 'not_required'; },
     f => { f.input.policy.user_waiver = 'allowed'; },
     f => { f.approval.parent_scope.not_before = now + 1; },
     f => { f.approval.parent_scope.expires_at = now; },
@@ -81,7 +80,7 @@ test('closed schemas reject coercion, unknown fields and wrong action domains', 
     const f = fixture(); Object.assign(f.approval, { [field]: value });
     expect(() => f.verify()).toThrow('control_approval_invalid');
   }
-  for (const [field, value] of [['issue_ids', ['I_issue', 'I_issue']], ['allowed_paths', []], ['benchmark', ['required']],
+  for (const [field, value] of [['issue_ids', ['I_issue', 'I_issue']], ['allowed_paths', []],
     ['expires_at', '1800000001000'], ['extra', true]] as const) {
     const f = fixture(); Object.assign(f.approval.parent_scope, { [field]: value });
     expect(() => f.verify()).toThrow('control_approval_invalid');
@@ -140,4 +139,10 @@ test('Bot cannot change reviewer while retaining the parent policy digest', () =
   f.input.policy.reviewer = 'Claude';
   f.approval.admission_sha256 = createReviewAdmission(f.input).admission_sha256;
   expect(() => f.verify()).toThrow('policy');
+});
+
+test.each(['required','not_required'] as const)('retired benchmark control scope (%s) is refused', benchmark => {
+  const f = fixture();
+  Object.assign(f.approval.parent_scope, { benchmark });
+  expect(() => f.verify()).toThrow('control_approval_invalid');
 });

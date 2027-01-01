@@ -32,7 +32,6 @@ export const RUN_HELP_GROUPS = [
   {
     label: 'Verification & maintenance',
     helpers: [
-      'validate-harness-profile-benchmark',
       'check-deploy-sql-order',
       'check-agent-tooling',
       'check-context-files',

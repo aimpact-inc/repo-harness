@@ -4,7 +4,7 @@ kind: capability
 name: Evals And Checks
 status: active
 layer: scripts
-summary: "Runs repository verification, contract gates, benchmarks, and evaluation suites."
+summary: "Runs repository verification, contract gates and skill evaluation suites."
 responsibilities:
   - "Own machine-verifiable checks, bounded verifier execution, and evaluation evidence."
   - "Own the test suite, CI coverage selection and the CI report."
@@ -18,8 +18,6 @@ source:
     - tests/**
     - evals/**
     - scripts/run-skill-evals.ts
-    - scripts/run-harness-profile-benchmark.ts
-    - scripts/validate-harness-profile-benchmark.ts
     - scripts/verify-sprint.sh
     - scripts/check-agent-tooling.sh
     - bunfig.toml

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -8,7 +8,6 @@ import {
   HOOK_EVENT_TELEMETRY_PROTOCOL,
 } from '../../src/cli/hook/event-telemetry';
 import type { HookIdentity } from '../../src/cli/hook/hook-input';
-import { piProviderUsage, readHookMetrics } from '../../scripts/run-harness-profile-benchmark';
 
 const scratch: string[] = [];
 
@@ -27,23 +26,6 @@ function identity(overrides: Partial<HookIdentity> = {}): HookIdentity {
 }
 
 describe('HRD-08 event telemetry authority', () => {
-  test('reads Pi usage from completed assistant turns without counting streamed snapshots', () => {
-    const turn = (input: number, output: number, cacheRead: number) => ({
-      type: 'turn_end', message: { role: 'assistant', usage: { input, output, cacheRead } },
-    });
-    const stream = [
-      { type: 'message_update', usage: { input: 100, output: 100, cacheRead: 100 } },
-      turn(14, 3, 18),
-      turn(26, 5, 29),
-    ].map((event) => JSON.stringify(event)).join('\n');
-    expect(piProviderUsage(stream)).toMatchObject({
-      turn_count: 2, input_tokens: 40, cached_input_tokens: 47, output_tokens: 8, usage_authority: 'structured-provider',
-    });
-    const incomplete = JSON.stringify({ type: 'turn_end', message: { role: 'assistant' } });
-    expect(piProviderUsage(`${stream}\n${incomplete}`)).toMatchObject({
-      turn_count: 3, input_tokens: null, cached_input_tokens: null, usage_authority: 'unavailable',
-    });
-  });
   test('writes one v2 record that carries the resolved identity', () => {
     const repoRoot = tempDir('hrd08-event-telemetry-');
     const record = createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent' }).finalize({
@@ -101,10 +83,5 @@ describe('HRD-08 event telemetry authority', () => {
     expect(telemetry.finalize(result).reason).toBe('ok');
   });
 
-  test('the benchmark reader rejects the retired per-script protocol', () => {
-    const repoRoot = tempDir('hrd08-retired-protocol-');
-    mkdirSync(join(repoRoot, '.ai/harness/runs'), { recursive: true });
-    writeFileSync(join(repoRoot, HOOK_EVENT_TELEMETRY_PATH), `${JSON.stringify({ protocol: 1, script: 'prompt-guard.sh' })}\n`);
-    expect(() => readHookMetrics(repoRoot)).toThrow('invalid or mixed hook event telemetry protocol');
-  });
+
 });

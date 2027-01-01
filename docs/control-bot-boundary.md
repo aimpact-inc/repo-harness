@@ -28,7 +28,7 @@ is rejected, including in previously serialized admission requests.
 `approval` uses the closed `ControlApproval` schema in
 `src/core/review/control-delegation.ts`. It binds the upstream reference, Bot,
 repository, issue, campaign, execution actor, parent issue/path scope, complete
-policy fields, benchmark requirement, expiry, local root, revision and exact
+policy fields, expiry, local root, revision and exact
 admission digest. The Bot and execution actor must differ. Validation returns a
 detached frozen snapshot. Expiry uses epoch milliseconds and is exclusive.
 

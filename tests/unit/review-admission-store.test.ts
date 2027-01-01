@@ -20,7 +20,7 @@ function fixture(goal = { revision: 'goal-1', content: 'Preserve feedback and ac
   const root = tmpWorkspace('review-admitted-repo'), home = tmpWorkspace('review-admitted-home'); roots.push(root, home); initGitRepo(root);
   const input: ReviewAdmissionInput = { issue_number: 903, execution_mode: 'contract', repository_id: 'R_provider', issue_id: 'I_903', campaign_id: 'review', actor_id: 'U_owner',
     goal, oracles: [],
-    policy: { reviewer: 'Codex', user_waiver: 'forbidden', policy_sha256: hash('policy') }, allowed_paths: ['src/**'], benchmark: 'not_required',
+    policy: { reviewer: 'Codex', user_waiver: 'forbidden', policy_sha256: hash('policy') }, allowed_paths: ['src/**'],
     verification_plan: { protocol: 1, checks: [{ id: 'behavior', kind: 'command', command: 'test -f feature.txt', cwd: '.', phase: 'verification',
       cost: 'normal', evidence_policy: 'current_exact', necessity: 'Check the feature.', inputs: { env: [] } }] } };
   const admission = createReviewAdmission(input);
@@ -262,4 +262,32 @@ test('changing execution mode requires new approval and supersedes the old grant
   const after = readReviewAdmission(f.args(next.grant_sha256));
   expect(after.context.context_sha256).not.toBe(before.context.context_sha256);
   expect(after.context.campaign_sha256).toBe(before.context.campaign_sha256);
+});
+
+test.each(['required', 'not_required'] as const)('old benchmark-bearing protected admission (%s) requires new owner admission, preserves bytes', (benchmark) => {
+  const f = fixture(), seed = f.seed();
+  const record = JSON.parse(readFileSync(join(f.directory, seed.slice(7) + '.json'), 'utf8'));
+  const { admission_sha256: _oldDigest, ...basis } = record.admission;
+  const oldBasis = { ...basis, benchmark };
+  record.admission = { ...oldBasis, admission_sha256: hash(canonicalize(oldBasis as JsonValue)) };
+  record.control_approval = { ...record.control_approval, admission_sha256: record.admission.admission_sha256,
+    parent_scope: { ...record.control_approval.parent_scope, benchmark } };
+  const oldBytes = canonicalize(record as JsonValue) + '\n';
+  const oldGrant = hash(oldBytes);
+  const oldPath = join(f.directory, oldGrant.slice(7) + '.json');
+  const activePath = join(f.directory, 'active.json');
+  writeFileSync(oldPath, oldBytes, { mode: 0o600 });
+  writeFileSync(activePath, JSON.stringify({ protocol: 1, revision: 1, grant_sha256: oldGrant }), { mode: 0o600 });
+  const activeBefore = readFileSync(activePath);
+  expect(() => readActiveReviewAdmission(f.args(oldGrant))).toThrow('retired benchmark admission requires new owner admission');
+  expect(() => readReviewAdmission(f.args(oldGrant))).toThrow('retired benchmark admission requires new owner admission');
+  expect(readFileSync(oldPath, 'utf8')).toBe(oldBytes);
+  expect(readFileSync(activePath)).toEqual(activeBefore);
+  const renewed = approveReviewAdmission({ repoRoot: f.root, authorityHome: f.home, admission: f.input,
+    expectedAdmissionSha256: f.admission.admission_sha256, expectedRevision: 1,
+    controlApproval: controlApprovalFixture(f.root, f.admission, 1) });
+  expect(renewed.revision).toBe(2);
+  expect(renewed.grant_sha256).not.toBe(oldGrant);
+  expect(readReviewAdmission(f.args(renewed.grant_sha256)).admission).toEqual(f.admission);
+  expect(readFileSync(oldPath, 'utf8')).toBe(oldBytes);
 });

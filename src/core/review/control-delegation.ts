@@ -21,7 +21,6 @@ export interface ControlApproval {
     issue_ids: string[];
     allowed_paths: string[];
     policy: { reviewer: 'Claude' | 'Codex'; user_waiver: 'allowed' | 'forbidden'; policy_sha256: string };
-    benchmark: 'required' | 'not_required';
     /** Epoch milliseconds. Expiry is exclusive. */
     not_before: number;
     expires_at: number;
@@ -100,7 +99,7 @@ export function validateControlApproval(
   if (approval.bot_id === current.actor_id) fail('self_approval');
   if (approval.repository_id !== current.repository_id || approval.issue_id !== current.issue_id
     || approval.campaign_id !== current.campaign_id || approval.execution_actor !== current.actor_id) fail('identity');
-  const scope = record(approval.parent_scope, ['issue_ids', 'allowed_paths', 'policy', 'benchmark', 'not_before', 'expires_at']);
+  const scope = record(approval.parent_scope, ['issue_ids', 'allowed_paths', 'policy', 'not_before', 'expires_at']);
   strings(scope.issue_ids); strings(scope.allowed_paths);
   if (!scope.issue_ids.includes(current.issue_id)) fail('issue_scope');
   const policy = record(scope.policy, ['reviewer', 'user_waiver', 'policy_sha256']);
@@ -109,7 +108,7 @@ export function validateControlApproval(
     || (policy.user_waiver !== 'allowed' && policy.user_waiver !== 'forbidden')) fail('policy');
   if (approval.action === 'admit' && current.policy.user_waiver !== 'forbidden') fail('waiver');
   if (approval.action === 'admit-with-waiver-eligibility' && current.policy.user_waiver !== 'allowed') fail('waiver');
-  if (canonicalize(policy) !== canonicalize(current.policy as unknown as JsonValue) || scope.benchmark !== current.benchmark) fail('policy');
+  if (canonicalize(policy) !== canonicalize(current.policy as unknown as JsonValue)) fail('policy');
   integer(scope.not_before); integer(scope.expires_at); integer(approval.expires_at); integer(approval.expected_revision);
   if (scope.not_before > now || scope.expires_at <= now || scope.expires_at <= scope.not_before) fail('scope_expired');
   if (approval.expires_at <= now || approval.expires_at > scope.expires_at) fail('approval_expired');

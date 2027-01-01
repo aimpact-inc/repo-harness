@@ -75,15 +75,7 @@ observed by a parent also need their actual process boundary.
 
 Existing opt-in cases use explicit environment gates for external dependencies.
 
-`REPO_HARNESS_TEST_EXPENSIVE` is the gate for real `npm pack`
-and real install cases. `scripts/check-ci.sh` is its single
-naming authority -- the `all`, `functional` (daily CI) and `release` lanes export it,
-`affected` and `governance` deliberately do not, and `tests/expensive-test-gate.test.ts` reads the exported
-name back out of that script so a rename cannot strand a gated file. Declared
-in `tests/harness-benchmark-matrix.test.ts`; acceptance and lifecycle fixtures in
-`tests/acceptance-receipt.test.ts`, `tests/effects/task-worktree-closeout-notify.test.ts`
-and `tests/herdr-task-lifecycle.test.ts` are zero-model. Release contract in
-`docs/reference-configs/release-deploy.md#REPO_HARNESS_TEST_EXPENSIVE`.
+Acceptance and task lifecycle fixtures are zero-model. Release package/install smoke remains separate from the ordinary affected test run.
 
 `REPO_HARNESS_WINDOWS_PROTECTED_HELPER_SMOKE` gates the Windows helper smoke.
 The suites report skipped coverage when a required variable is absent.

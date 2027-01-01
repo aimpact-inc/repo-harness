@@ -1,7 +1,7 @@
 import { canonicalize } from '../src/core/evidence/canonical-json';
 import { observeActiveReviewAdmission } from '../src/effects/admission/issue-goal';
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
-import { parseAcceptancePolicy, acceptanceBenchmarkRequirement, modelRelation } from '../src/core/review/acceptance-receipt';
+import { parseAcceptancePolicy, modelRelation } from '../src/core/review/acceptance-receipt';
 import { modelFamily } from '../src/core/review/model-family';
 import { fixtureTemplate, recordFixtureAcceptance, fixtureReviewResult, run } from './helpers/repo-fixture';
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
@@ -18,7 +18,7 @@ import { receiptSkeleton, validateReviewPublishReceipt } from '../src/core/revie
 import { prepareChangeAssessment } from '../src/effects/review/change-assessment';
 import { applyReviewerDisagreement, assessChange, buildReviewSelectionPacket } from '../src/core/review/change-assessment';
 import { executeAdmittedVerification, evaluateAdmittedVerification, materializeVerificationExecutionReport } from '../src/effects/evidence/verification-execution';
-import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
+import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceReceiptRecordPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
 import { reviewResultPath } from '../src/effects/review/acceptance-receipt-store';
 import { assertionThenPassedEvidence, productFailureEvidence } from './helpers/required-check-evidence-fixture';
 import { installFakeGh, passingScenario, POLICY_COVERAGE, PR, REPOSITORY, REPOSITORY_ID } from './helpers/publication-merge-fake-gh';
@@ -246,7 +246,6 @@ function contract(waiver: 'allowed' | 'forbidden' = 'allowed'): string {
     '> **Owner**: kito',
     '',
     '## Allowed Paths', '', '```yaml', 'allowed_paths:', '  - feature.txt', '  - plans/', '  - tasks/', '  - .ai/harness/policy.json', '```', '',
-    '## Evidence Requirements', '', '```yaml', 'evidence_requirements:', '  benchmark: not_applicable', '```', '',
     '## Acceptance Policy',
     '',
     '```json',
@@ -829,14 +828,12 @@ test('tampered empty and missing approved plans refuse external and waiver accep
   }
 }, 30000);
 
-test('semantic admission retains scope and required benchmark refusal', async () => {
-  for (const change of ['scope', 'benchmark']) {
-    const { root, home } = makeFixture();
-    approveFixture(root, home, change === 'scope' ? { allowedPaths: ['outside.txt', 'plans/', 'tasks/'] } : { benchmark: 'required' });
-    writePassingChecks(root);
-    await expect(externalPass(root, home)).rejects.toThrow(change === 'scope' ? 'Allowed Paths refuse reviewed path: feature.txt' : 'required benchmark report is missing');
-    expect(existsSync(acceptanceReceiptPath(root, home))).toBe(false);
-  }
+test('semantic admission retains scope refusal', async () => {
+  const { root, home } = makeFixture();
+  approveFixture(root, home, { allowedPaths: ['outside.txt', 'plans/', 'tasks/'] });
+  writePassingChecks(root);
+  await expect(externalPass(root, home)).rejects.toThrow('Allowed Paths refuse reviewed path: feature.txt');
+  expect(existsSync(acceptanceReceiptPath(root, home))).toBe(false);
 }, 30000);
 
 test('synchronous binding inspection rejects missing observations and revoked waivers', async () => {
@@ -871,14 +868,7 @@ test('native report selection refuses retired, absolute, traversing and symlink 
   expect(existsSync(acceptanceReceiptPath(root, home))).toBe(false);
 });
 
-test('benchmark applicability refuses inline overwrite and anchored scalar forms', () => {
-  const fence = String.fromCharCode(96).repeat(3);
-  for (const declaration of [
-    'evidence_requirements: {benchmark: required, benchmark: not_applicable}',
-    'evidence_requirements: {benchmark: not_applicable}',
-    'evidence_requirements:\n  benchmark: &value required',
-  ]) expect(() => acceptanceBenchmarkRequirement(fence + 'yaml\n' + declaration + '\n' + fence + '\n')).toThrow();
-});
+
 
 
 test('external acceptance and current inspection survive HEAD-only provenance changes', async () => {
@@ -1076,7 +1066,7 @@ test('protocol 4 acceptance record durably stores check failures and projects th
     ...input, summary: plainSummary, failures: [], reviewResult: { ...reviewResult, summary: plainSummary },
   });
   for (const field of ['protocol', 'kind', 'repository_root', 'campaign_sha256', 'admission_sha256', 'grant_sha256',
-    'goal_sha256', 'verification_file', 'verification_evidence_sha256', 'benchmark_evidence_sha256',
+    'goal_sha256', 'verification_file', 'verification_evidence_sha256',
     'subject_sha256', 'subject_scope', 'target_ref', 'target_revision', 'reviewed_paths'] as const) {
     expect([field, plain[field]]).toEqual([field, receipt[field]]);
   }
@@ -1205,3 +1195,32 @@ test('a policy without a coverage block records null coverage', async () => {
   expect(receipt.required_check_coverage).toBeNull();
 });
 
+
+test('a protected retired benchmark receipt is not normalized or counted as current acceptance', async () => {
+  const { root, home, receipt } = await waivedFixture();
+  for (const benchmark_evidence_sha256 of ['not-applicable', 'sha256:' + 'a'.repeat(64)]) {
+    const oldBytes = JSON.stringify({ ...receipt, benchmark_evidence_sha256 }, null, 2) + '\n';
+    const digest = 'sha256:' + createHash('sha256').update(oldBytes).digest('hex');
+    const recordPath = acceptanceReceiptRecordPath(root, home, digest, true);
+    writeFileSync(recordPath, oldBytes, { mode: 0o600 });
+    expect(() => readAcceptanceReceiptRecord(root, home, digest)).toThrow('Retired benchmark receipt requires new owner admission and acceptance');
+    expect(readFileSync(recordPath, 'utf8')).toBe(oldBytes);
+  }
+}, 30000);
+
+test('retired benchmark output paths are no longer excluded from current review content', () => {
+  const { root } = makeFixture();
+  const retiredPaths = ['evals/harness/reports/profile-comparison.json', 'evals/harness/reports/profile-comparison.md',
+    'evals/harness/reports/profile-comparison.sha256.json'];
+  for (const path of retiredPaths) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), 'current changed content');
+  }
+  const operational = '.ai/harness/runs/retirement-review-test.json';
+  writeFileSync(join(root, operational), 'current operational evidence');
+  expect(run('git', ['add', '-f', '--', operational], root).status).toBe(0);
+  const subject = buildReviewSubject(root, { targetRef: 'main' });
+  expect(subject.status).toBe('ok');
+  for (const path of retiredPaths) expect(subject.paths).toContain(path);
+  expect(subject.excluded_paths).toContain(operational);
+});

@@ -57,14 +57,7 @@ Then it runs `rh arch debt --json --base <ref>` and prints one
 It prints coverage gaps in the log. Then it runs the check and warns when the
 documents are stale. Only the constraint result can fail the lane.
 
-Only the `all`, `functional` (daily CI) and `release` lanes export
-`REPO_HARNESS_TEST_EXPENSIVE=1`, which is what unskips the real `npm pack`/install
-cases in `tests/harness-benchmark-matrix.test.ts`. Acceptance and task-session
-fixtures are zero-model, with existing task-agent lifecycle coverage. A PR run (`affected`)
-does not exercise the expensive cases. The daily CI run does. Before a release, run
-`bun run check:release`. It runs the `release` lane: these expensive cases and the
-package/install smoke, not a second full suite. Read the `[gate] ... unset` lines
-in any other run as "not covered here" rather than "passed".
+Before release, run the package/install smoke through bun run check:release. Ordinary affected tests do not prove packaged installation.
 
 ## Which CI lane a push or PR gets
 

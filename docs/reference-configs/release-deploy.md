@@ -19,15 +19,14 @@ prep runs `bun scripts/changelog-fragments.ts assemble --version <x.y.z> --date 
 to move those entries into `## [x.y.z]` and delete the fragment files.
 
 A release depends on green CI for the release SHA. The daily functional CI
-lane runs the expensive benchmark tests and tarball install smoke. Pull requests
+lane runs the tarball install smoke. Pull requests
 run no macOS, Windows or Desktop package job, so the daily runs of `ci.yml` and
 `desktop.yml` are the only evidence for them. `ci.yml` must be green on the
 release SHA. `desktop.yml` must be green on a commit with the same Git tree (see
 below). When the last daily run is older than the release SHA, start one with
 `gh workflow run ci.yml --ref main` and `gh workflow run desktop.yml --ref main`. Use
 `bun run check:release` to repeat those checks locally on an unpublished
-candidate when needed. Both lanes set `REPO_HARNESS_TEST_EXPENSIVE=1` to enable
-the real install cases.
+candidate when needed.
 
 `npm publish --auth-type=web` publishes `repo-harness`. Its `prepublishOnly`
 hook checks helper drift and the Desktop versions, and verifies that the version

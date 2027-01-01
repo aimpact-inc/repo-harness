@@ -4,11 +4,13 @@ import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createHookEventTelemetry, HOOK_EVENT_TELEMETRY_PATH } from '../../src/cli/hook/event-telemetry';
-import { readHookMetrics } from '../../scripts/run-harness-profile-benchmark';
 import { appendSegmentedLog, SEGMENTED_LOG_ARCHIVE_BYTES, readSegmentedLog } from '../../src/effects/segmented-log';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+function readTelemetry(root: string): ReturnType<ReturnType<typeof createHookEventTelemetry>['finalize']>[] {
+  return [...(readSegmentedLog(join(root, HOOK_EVENT_TELEMETRY_PATH), root) ?? [])].map(line => JSON.parse(line));
+}
 function fixture() { const root = mkdtempSync(join(tmpdir(), 'hook-log-')); roots.push(root); return root; }
 const IDENTITY = { host: 'claude', sessionId: null, runId: null, turnId: null } as const;
 function emit(root: string) {
@@ -54,7 +56,7 @@ describe('bounded hook event history', () => {
     emit(root);
     expect(existsSync(old)).toBe(false);
     expect(readdirSync(directory)).toHaveLength(1);
-    expect(readHookMetrics(root)).toHaveLength(2);
+    expect(readTelemetry(root)).toHaveLength(2);
   });
 
   test('an opened historical snapshot survives later pruning', () => {
@@ -72,7 +74,7 @@ describe('bounded hook event history', () => {
     symlinkSync(outside, `${path}.archive`);
     expect(() => emit(root)).not.toThrow();
     expect(readdirSync(outside)).toHaveLength(0);
-    expect(() => readHookMetrics(root)).toThrow('unsafe segmented log archive');
+    expect(() => readTelemetry(root)).toThrow('unsafe segmented log archive');
     rmSync(`${path}.archive`); rmSync(path);
     writeFileSync(join(outside, 'private'), 'keep'); symlinkSync(join(outside, 'private'), path);
     emit(root);
@@ -123,23 +125,18 @@ describe('bounded hook event history', () => {
     const module = join(import.meta.dir, '../../src/cli/hook/event-telemetry.ts');
     const children = Array.from({ length: 6 }, () => Bun.spawn([process.execPath, '-e', `import { createHookEventTelemetry } from ${JSON.stringify(module)}; for (let i=0;i<30;i++) createHookEventTelemetry({repoRoot:${JSON.stringify(root)},event:'PostToolUse',routeId:'bash'}).finalize({identity:{host:'claude',sessionId:null,runId:null,turnId:null},exitCode:0,blocked:false,reason:'ok'});`], { stdout: 'pipe', stderr: 'pipe' }));
     expect(await Promise.all(children.map(child => child.exited))).toEqual(Array(6).fill(0));
-    const records = readHookMetrics(root);
+    const records = readTelemetry(root);
     expect(records).toHaveLength(181);
     expect(new Set(records.map(r => r.event_id)).size).toBe(181);
     expect(records[0]!.event_id).toBe(first.event_id);
   });
-  test('rotation preserves old records for the benchmark reader', () => {
+  test('rotation preserves old telemetry records', () => {
     const root = fixture();
     const first = seedFull(root);
     const second = emit(root);
     expect(statSync(join(root, HOOK_EVENT_TELEMETRY_PATH)).size).toBeLessThan(8 * 1024 * 1024);
-    expect(readHookMetrics(root).map(r => r.event_id)).toEqual([first.event_id, second.event_id]);
+    expect(readTelemetry(root).map(r => r.event_id)).toEqual([first.event_id, second.event_id]);
   });
 
-  test('the benchmark reader rejects a record from another protocol', () => {
-    const root = fixture();
-    const record = emit(root);
-    writeFileSync(join(root, HOOK_EVENT_TELEMETRY_PATH), `${JSON.stringify(record)}\n${JSON.stringify({ ...record, protocol: 'old/v1' })}\n`);
-    expect(() => readHookMetrics(root)).toThrow('invalid or mixed hook event telemetry protocol');
-  });
+
 });

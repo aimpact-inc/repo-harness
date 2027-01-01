@@ -123,26 +123,43 @@ describe('review subject', () => {
     }
   }, 30_000);
 
-  test('excludes regenerated authoritative harness reports from review freshness', () => {
+  test('retired harness report paths participate in review freshness', () => {
     const repo = tmpRepo('repo-harness-review-freshness-report');
     try {
-      mkdirSync(join(repo, 'evals', 'harness', 'reports'), { recursive: true });
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.json'), '{"run":1}\n');
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.md'), '# Run 1\n');
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.sha256.json'), '{"binding":1}\n');
-      const before = buildReviewSubject(repo, { targetRef: 'HEAD' });
-
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.json'), '{"run":2}\n');
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.md'), '# Run 2\n');
-      writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.sha256.json'), '{"binding":2}\n');
-      const after = buildReviewSubject(repo, { targetRef: 'HEAD' });
-
-      expect(after.review_subject_sha256).toBe(before.review_subject_sha256);
-      expect(after.excluded_paths).toEqual([
+      const paths = [
         'evals/harness/reports/profile-comparison.json',
         'evals/harness/reports/profile-comparison.md',
         'evals/harness/reports/profile-comparison.sha256.json',
-      ]);
+      ];
+      mkdirSync(join(repo, 'evals', 'harness', 'reports'), { recursive: true });
+      writeFileSync(join(repo, paths[0]!), '{"run":1}\n');
+      writeFileSync(join(repo, paths[1]!), '# Run 1\n');
+      writeFileSync(join(repo, paths[2]!), '{"binding":1}\n');
+      let before = buildReviewSubject(repo, { targetRef: 'HEAD' });
+      expect(before.status).toBe('ok');
+      expect(before.paths).toEqual(paths);
+      expect(before.excluded_paths).toEqual([]);
+
+      const updates = ['{"run":2}\n', '# Run 2\n', '{"binding":2}\n'];
+      for (const [index, path] of paths.entries()) {
+        writeFileSync(join(repo, path), updates[index]!);
+        const after = buildReviewSubject(repo, { targetRef: 'HEAD' });
+        expect(after.status).toBe('ok');
+        expect(after.paths).toEqual(paths);
+        expect(after.excluded_paths).toEqual([]);
+        expect(after.review_subject_sha256).not.toBe(before.review_subject_sha256);
+        before = after;
+      }
+
+      // Real operational evidence still has no effect on the reviewed content.
+      mkdirSync(join(repo, '.ai/harness/runs'), { recursive: true });
+      const operational = '.ai/harness/runs/review.json';
+      writeFileSync(join(repo, operational), '{"run":"current"}\n');
+      const afterEvidence = buildReviewSubject(repo, { targetRef: 'HEAD' });
+      expect(afterEvidence.status).toBe('ok');
+      expect(afterEvidence.paths).toEqual(paths);
+      expect(afterEvidence.excluded_paths).toEqual([operational]);
+      expect(afterEvidence.review_subject_sha256).toBe(before.review_subject_sha256);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

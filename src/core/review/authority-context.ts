@@ -26,7 +26,6 @@ export interface ReviewAuthorityInput {
   authorization: { actor_id: string; grant_sha256: string };
   policy: { reviewer: 'Claude' | 'Codex'; user_waiver: 'allowed' | 'forbidden'; policy_sha256: string };
   allowed_paths: string[];
-  benchmark: 'required' | 'not_required';
   verification: { plan_sha256: string; source_sha256: string; evidence_sha256: string; tree_sha256: string };
   subject: {
     status: 'ok'; scope: 'normalized-final-content'; target_ref: string;
@@ -70,7 +69,7 @@ export function reviewCampaignKey(input: Pick<ReviewAuthorityInput, 'repository_
   return digest({ purpose: 'review-campaign', repository_id: input.repository_id, issue_id: input.issue_id, campaign_id: input.campaign_id });
 }
 
-type ReviewScope = Pick<ReviewAuthorityInput, 'repository_id' | 'issue_id' | 'campaign_id' | 'goal' | 'policy' | 'allowed_paths' | 'benchmark'>;
+type ReviewScope = Pick<ReviewAuthorityInput, 'repository_id' | 'issue_id' | 'campaign_id' | 'goal' | 'policy' | 'allowed_paths'>;
 
 function validateScope(input: ReviewScope): void {
   reviewCampaignKey(input);
@@ -87,11 +86,10 @@ function validateScope(input: ReviewScope): void {
       || (path.endsWith('/') ? path.slice(0, -1) : path).split('/').some(part => part === '..' || part === '.' || part === '')) fail('unsafe allowed path');
   }
   if (new Set(input.allowed_paths).size !== input.allowed_paths.length) fail('duplicate allowed path');
-  if (input.benchmark !== 'required' && input.benchmark !== 'not_required') fail('benchmark requirement');
 }
 
 export function createReviewAuthorityContext(input: ReviewAuthorityInput): ReviewAuthorityContext {
-  const root = record(input, ['repository_id', 'issue_id', 'campaign_id', 'goal', 'authorization', 'policy', 'allowed_paths', 'benchmark', 'verification', 'subject'], 'input fields');
+  const root = record(input, ['repository_id', 'issue_id', 'campaign_id', 'goal', 'authorization', 'policy', 'allowed_paths', 'verification', 'subject'], 'input fields');
   const campaign = reviewCampaignKey(input);
   validateScope(input);
   const authorization = record(root.authorization, ['actor_id', 'grant_sha256'], 'authorization');
@@ -110,7 +108,7 @@ export function createReviewAuthorityContext(input: ReviewAuthorityInput): Revie
     goal: { revision: input.goal.revision, content: input.goal.content },
     authorization: { actor_id: input.authorization.actor_id, grant_sha256: input.authorization.grant_sha256 },
     policy: { reviewer: input.policy.reviewer, user_waiver: input.policy.user_waiver, policy_sha256: input.policy.policy_sha256 },
-    allowed_paths: [...input.allowed_paths].sort(), benchmark: input.benchmark,
+    allowed_paths: [...input.allowed_paths].sort(),
     verification: {
       plan_sha256: input.verification.plan_sha256, source_sha256: input.verification.source_sha256,
       evidence_sha256: input.verification.evidence_sha256, tree_sha256: input.verification.tree_sha256,
@@ -157,7 +155,8 @@ export type ReviewAdmission = Frozen<ReviewAdmissionInput & {
 }>;
 
 export function createReviewAdmission(input: ReviewAdmissionInput): ReviewAdmission {
-  record(input, ['repository_id', 'issue_id', 'issue_number', 'campaign_id', 'goal', 'policy', 'allowed_paths', 'benchmark', 'actor_id', 'execution_mode', 'verification_plan', 'oracles'], 'admission fields');
+  if (input && typeof input === 'object' && Object.hasOwn(input, 'benchmark')) fail('retired benchmark admission requires new owner admission');
+  record(input, ['repository_id', 'issue_id', 'issue_number', 'campaign_id', 'goal', 'policy', 'allowed_paths', 'actor_id', 'execution_mode', 'verification_plan', 'oracles'], 'admission fields');
   validateScope(input); text(input.actor_id, 'actor');
   if (!Number.isSafeInteger(input.issue_number) || input.issue_number < 1) fail('issue number');
   if (input.execution_mode !== 'inline' && input.execution_mode !== 'contract') fail('execution mode');
@@ -175,7 +174,7 @@ export function createReviewAdmission(input: ReviewAdmissionInput): ReviewAdmiss
     repository_id: input.repository_id, issue_id: input.issue_id, campaign_id: input.campaign_id,
     goal: { revision: input.goal.revision, content: input.goal.content },
     policy: { reviewer: input.policy.reviewer, user_waiver: input.policy.user_waiver, policy_sha256: input.policy.policy_sha256 },
-    allowed_paths: [...input.allowed_paths].sort(), benchmark: input.benchmark,
+    allowed_paths: [...input.allowed_paths].sort(),
     issue_number: input.issue_number, actor_id: input.actor_id, execution_mode: input.execution_mode, verification_plan: detachedPlan, oracles, campaign_sha256: reviewCampaignKey(input),
   };
   return freeze({ ...basis, admission_sha256: digest(basis) });
@@ -201,7 +200,7 @@ export function bindReviewAdmission(admission: ReviewAdmission, round: Pick<Revi
   if (round.verification.plan_sha256 !== hashVerificationPlan(rebuilt.verification_plan)) fail('verification plan changed');
   return createReviewAuthorityContext({
     repository_id: rebuilt.repository_id, issue_id: rebuilt.issue_id, campaign_id: rebuilt.campaign_id,
-    goal: { ...rebuilt.goal }, policy: { ...rebuilt.policy }, allowed_paths: [...rebuilt.allowed_paths], benchmark: rebuilt.benchmark,
+    goal: { ...rebuilt.goal }, policy: { ...rebuilt.policy }, allowed_paths: [...rebuilt.allowed_paths],
     authorization: { actor_id: rebuilt.actor_id, grant_sha256: verifiedGrantSha256 },
     subject: round.subject, verification: round.verification,
   });

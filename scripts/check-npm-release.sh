@@ -3,8 +3,7 @@ set -euo pipefail
 
 # Mode: default = full release gate (adds the check-ci.sh release lane).
 # `--prepublish` = fast checks only, backing package.json's prepublishOnly hook.
-# The release lane repeats the package/install smoke and expensive benchmark
-# cases from daily functional CI on an unpublished candidate.
+# The release lane repeats package/install smoke on an unpublished candidate.
 MODE="full"
 if [[ "${1:-}" == "--prepublish" ]]; then
   MODE="prepublish"
