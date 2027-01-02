@@ -109,7 +109,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     hosts: ['claude', 'codex', 'pi', 'antigravity'] as const,
     docMatcher: 'all prompts (Antigravity: `PreInvocation`)',
     responsibility:
-      'Record legacy session input sequence without the prompt text for PM cutover, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again.',
+      'Prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again.',
   }),
   Object.freeze({
     event: 'SubagentStart' as const,

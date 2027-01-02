@@ -103,7 +103,7 @@ test('the actual operator native read route requires token and never audits/star
       session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:'2027-01-01T00:00:00Z'},randomUUID());
     const response = await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ thread_id: 'main', registered_workers:null, mailbox_route:{state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
+    expect(await response.json()).toMatchObject({ thread_id: 'main', registered_workers:null, mailbox_route:{state:'logical_not_activated'}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
     expect(requests).toEqual(['pm_thread_view']);
     const joined=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',[OPERATOR_WRITE_TOKEN_HEADER]:server.write_token},body:JSON.stringify({include_approvals:true})});
     expect(joined.status).toBe(200);

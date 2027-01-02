@@ -376,7 +376,7 @@ describe("orchestrator card", () => {
     }
   }
 
-  const RETIRED_BRIEF_NOTICE = "[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).";
+  const RETIRED_BRIEF_NOTICE = "[SeatBrief] The orchestrator seat is retired. Use the project PM Bot.";
 
   test("orchestrator brief generation fails closed across all runtimes", () => {
     for (const runtime of ["claude", "codex", "pi", "agy"] as const) {

@@ -64,14 +64,13 @@ export type PmChatToolName = keyof typeof PM_CHAT_TOOL_REGISTRY;
 export type PmDispatchToolName = { [Name in PmChatToolName]: typeof PM_CHAT_TOOL_REGISTRY[Name]['kind'] extends 'dispatch' ? Name : never }[PmChatToolName];
 export const PM_CHAT_TOOLS: readonly PmChatToolName[] = Object.freeze(Object.keys(PM_CHAT_TOOL_REGISTRY) as PmChatToolName[]);
 
-export type PmChatToolScope = 'ordinary' | 'goal' | 'recovery' | 'background' | 'continuation' | 'local';
+export type PmChatToolScope = 'ordinary' | 'goal' | 'background' | 'continuation' | 'local';
 export function pmChatToolAvailable(name: PmChatToolName, turn: PmChatToolScope): boolean {
   const { scope } = PM_CHAT_TOOL_REGISTRY[name];
   switch (turn) {
     case 'ordinary': return true;
     case 'local': return 'local' in PM_CHAT_TOOL_REGISTRY[name];
     case 'goal': return scope === 'shared';
-    case 'recovery':
     case 'background': return scope === 'shared' || scope === 'board';
     case 'continuation': return scope === 'shared' || scope === 'board' || scope === 'continuation';
   }
@@ -79,7 +78,6 @@ export function pmChatToolAvailable(name: PmChatToolName, turn: PmChatToolScope)
 
 /** Progressive disclosure of existing packaged guidance, not a parallel guide or memory system. */
 export const PM_GUIDE_INDEX = {
-  'legacy-pm-recovery': 'One-time owner-invoked cleanup of legacy PM evidence; load only on explicit request',
   whiteboard: 'Intent, proposal/decision state, notes and whiteboard changes',
   'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
   'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',

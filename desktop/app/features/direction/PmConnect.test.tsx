@@ -118,7 +118,7 @@ test("local conversation reads and sends only through the selected project, labe
         attempt_id:"00000000-0000-4000-8000-000000000001",config_revision:`sha256:${"0".repeat(64)}`,
         blocked_reason:null,settlement:{state:"completed",reply:"Local project read.",cleanup:"confirmed",effects:{kind:"none"},distillation:{kind:"no_change"}},
         settled_at:moment,stop_requested_at:null};
-      return ok({thread:{repository_id,pm_id,thread_id:"main",mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0},
+      return ok({thread:{repository_id,pm_id,thread_id:"main",mailbox_route:{state:"logical_active"},
         registered_workers:null,entries:receipt?[{receipt,created_at:moment,source:"typed",prompt,worker_thread_id:null,quotes:[]}]:[],
         first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null},approvals:[],...(request.pending?{pending_receipt:receipt}:{})});
     },

@@ -125,7 +125,6 @@ function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settl
     if(result.cleanup==="unknown")return "pm.thread.parked.cleanup";
     if(result.reason==="project_effect_unknown")return "pm.thread.parked.effects";
     if(result.reason==="project_scope_changed_after_submission")return "pm.thread.parked.scope";
-    if(result.reason==="legacy_recovery_source_unverified")return "pm.thread.parked.legacy";
     if(result.pending || result.reason==="distillation_pending" || result.reason==="distillation_unverified")return "pm.thread.parked.evidence";
     return "pm.thread.parked.unverified";
   };
@@ -467,14 +466,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
         {(route) => (
           <View testID="pm-mailbox-route" class="gap-1">
-            <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
-            <If when={route().legacy_recovery_pending===true}>
-              <Text testID="pm-legacy-recovery-pending" class="text-xs text-warning-text">{t("pm.mailbox.legacyRecoveryPending")}</Text>
-            </If>
-            <If when={route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch"}>
-              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged, slots: route().legacy_slots, wakes: route().legacy_wakes, relaunches: route().legacy_relaunches })}</Text>
-              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.manualReconciliation")}</Text>
-            </If>
+            <Text class={`text-xs ${route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
           </View>
         )}
       </If>
