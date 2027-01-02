@@ -1,42 +1,21 @@
 import { closeSync, fsyncSync, lstatSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
-import { decodeSeatsConfig, retiredSeatsReset, isCurrentRoleSeatId } from '../../core/board/seats-settings';
-import { decodeSeatOverrides } from '../../core/board/seats-dispatch/seat-overrides';
-import { isHistoricalControlSeat, isRetiredGeminiPiProvider } from '../../core/board/seats-dispatch/seats-settings-migration';
-import { isRetiredSeatModel } from '../../core/board/seat-model-ids';
+import { decodeEffectiveSeats, retiredEffectiveSeatsReset } from '../../core/board/seats-dispatch/seat-overrides';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { globalConfigurationPath, mutateGlobalConfiguration, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import type { RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { syncDirectoryDurably } from '../../effects/atomic-append';
 import { writeAllSync } from '../../effects/write-all-sync';
 
-const strip = (value: Record<string, unknown>, remove: (key: string) => boolean) => Object.fromEntries(Object.entries(value).filter(([key]) => !remove(key)));
-const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
-  && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model))));
-
-/** Identify only known obsolete RH-owned fields. No worker rename, model substitution, or conversion of arbitrary malformed data. */
+/** A valid ignored historical key must not trigger a repair banner. Only offer a clean
+ * reset when the actual runtime refuses recognized obsolete settings and the complete
+ * proposed reset passes the same runtime resolver. */
 function retiredConfiguration(config: Record<string, unknown>): Record<string, unknown> | null {
-  const next = { ...config };
-  const old = config.seats;
-  if (isRecord(old)) {
-    const reset = retiredSeatsReset(old);
-    if (reset?.kind === 'flat') delete next.seats;
-    else if (reset?.kind === 'current') {
-      try { decodeSeatsConfig(reset.section, true); next.seats = reset.section; }
-      catch { /* A current invalid or unknown configuration is not proof of a disposable old shape. */ }
-    }
-  }
-  if (isRecord(config.seat_overrides)) {
-    const overrides = config.seat_overrides;
-    const cleaned = strip(overrides, key => isHistoricalControlSeat(key) || key === 'advisor' || key === 'worker' || /^worker-[a-z0-9-]+$/u.test(key) || (isCurrentRoleSeatId(key) && retiredRoute(overrides[key])));
-    for (const [key, value] of Object.entries(cleaned)) if (isCurrentRoleSeatId(key) && isRecord(value)) cleaned[key] = strip(value, field => field === 'instruction');
-    if (JSON.stringify(cleaned) !== JSON.stringify(overrides)) {
-      try { decodeSeatOverrides(cleaned); next.seat_overrides = cleaned; }
-      catch { /* Unknown or invalid current override remains untouched. */ }
-    }
-  }
-  return JSON.stringify(next) === JSON.stringify(config) ? null : next;
+  try { decodeEffectiveSeats(config, false); return null; }
+  catch(error) { if (!(error instanceof SeatsConfigMigrationRequiredError)) return null; }
+  try { return retiredEffectiveSeatsReset(config); }
+  catch { return null; }
 }
 
 export function planRetiredSeats(env: NodeJS.ProcessEnv): string | null {

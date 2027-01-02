@@ -824,7 +824,7 @@ describe("rh seats argv", () => {
       const workerNeon = { ...PI_ULTRA_WORKER_NEON, model };
       withHome({ ...PI_ULTRA_SEATS, ...workerMap(workerNeon) }, home => {
         const result = argv(home, workerSeatId(workerNeon), "--json");
-        expect([result.status, childJson(result, "stderr").error], model).toEqual([1, "config_invalid"]);
+        expect([result.status, childJson(result, "stderr").error], model).toEqual([1, model === "gemini-app/gemini-neon" || model.startsWith("magpie/google/") ? "seats_config_migration_required" : "config_invalid"]);
       });
     }
   });

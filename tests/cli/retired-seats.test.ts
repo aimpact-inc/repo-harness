@@ -3,6 +3,9 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanReinstall, planCleanReinstall } from '../../src/cli/installer/clean-reinstall';
+import { checkSeats } from '../../src/cli/commands/doctor';
+import { decodeEffectiveSeats } from '../../src/core/board/seats-dispatch/seat-overrides';
+import { readSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { verifySeatsConfiguration } from '../../src/cli/commands/global-runtime/configuration';
 import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, currentSeatsConfig } from '../../src/core/board/seats-settings';
 
@@ -72,5 +75,79 @@ test.each(['old-field','retired-model'] as const)('invalid current path remains 
   expect(check.detail).not.toContain('seats_config_migration_required');
   expect(planCleanReinstall(env)).toEqual([]);
   expect(cleanReinstall(env)).toEqual({archived:null,paths:[]});
+  expect(readFileSync(path,'utf8')).toBe(original);
+}));
+
+test('valid current settings with ignored historical controls do not offer clean repair',()=>fixture((env,path)=>{
+  const config={seats:DEFAULT_SEATS_CONFIG,seat_overrides:{orchestrator:{old:true},council:{old:true}},other:'keep'};
+  const original=JSON.stringify(config); writeFileSync(path,original);
+  expect(checkSeats(env).status).toBe('ok');
+  expect(verifySeatsConfiguration(env).status).toBe('ok');
+  expect(planCleanReinstall(env)).toEqual([]);
+  expect(cleanReinstall(env)).toEqual({archived:null,paths:[]});
+  expect(readFileSync(path,'utf8')).toBe(original);
+}));
+
+test.each(['mode-hyper','old-tiers','missing-later-fields'] as const)('recognized old-only routing/required fields can be explicitly reset (%s)',kind=>fixture((env,path)=>{
+  const {gatekeeper,reviewer}=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const {claude_saving_below_remaining:_remaining,codex_credit_mode:_credit,exhausted_at_or_above_used:_exhausted,...routing}=DEFAULT_SEATS_CONFIG.routing;
+  const seats=kind==='old-tiers'?{gatekeeper,reviewer,routing:{important_deep:['worker'],simple_deep:[],important_fast:[],simple_fast:[],frontend:['worker']}}
+    :{gatekeeper,reviewer,workers:{},routing:{...routing,...(kind==='mode-hyper'?{mode:'hyper',hyper:{}}:{})}};
+  const original=JSON.stringify({seats,other:'keep'}); writeFileSync(path,original);
+  expect(checkSeats(env).detail).toContain('seats_config_migration_required');
+  expect(verifySeatsConfiguration(env).status).toBe('skipped');
+  expect(planCleanReinstall(env)).toEqual([`${path}#retired-seats`]);
+  const result=cleanReinstall(env);
+  expect(readFileSync(join(result.archived!,'config-before-seat-retirement.json'),'utf8')).toBe(original);
+  expect(JSON.parse(readFileSync(path,'utf8'))).toEqual({other:'keep'});
+  expect(()=>decodeEffectiveSeats(JSON.parse(readFileSync(path,'utf8')),false)).not.toThrow();
+  expect(planCleanReinstall(env)).toEqual([]);
+}));
+
+test.each(['gemini-app/gemini-neon','magpie/google/gemini-4-neon'])('retired base Pi alias is reset and the complete runtime config succeeds (%s)',model=>fixture((env,path)=>{
+  const active=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const config={seats:{...active,reviewer:{...active.reviewer,runtime:'pi',model}},other:'keep'};
+  const original=JSON.stringify(config);writeFileSync(path,original);
+  expect(checkSeats(env).detail).toContain('seats_config_migration_required');
+  expect(planCleanReinstall(env)).toEqual([`${path}#retired-seats`]);
+  const result=cleanReinstall(env);
+  expect(readFileSync(join(result.archived!,'config-before-seat-retirement.json'),'utf8')).toBe(original);
+  expect(checkSeats(env).status).toBe('ok');
+  expect(readSeatsConfiguration(env).seats.reviewer).toEqual(active.reviewer);
+  expect(planCleanReinstall(env)).toEqual([]);
+}));
+
+test('retired overrides reset consistently; current explicit override survives without retired note',()=>fixture((env,path)=>{
+  const active=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const route={runtime:'claude',model:'opus',effort:'high',authorized_at:'2026-01-01T00:00:00.000Z'};
+  const original=JSON.stringify({seats:active,seat_overrides:{advisor:route,'gatekeeper-deep':route,reviewer:{...route,instruction:'retired'}},other:'keep'});
+  writeFileSync(path,original);
+  expect(checkSeats(env).detail).toContain('seats_config_migration_required');
+  expect(planCleanReinstall(env)).toEqual([`${path}#retired-seats`]);
+  const result=cleanReinstall(env);
+  expect(readFileSync(join(result.archived!,'config-before-seat-retirement.json'),'utf8')).toBe(original);
+  expect(JSON.parse(readFileSync(path,'utf8')).seat_overrides).toEqual({reviewer:route});
+  expect(checkSeats(env).status).toBe('ok');
+  expect(planCleanReinstall(env)).toEqual([]);
+}));
+
+test('old layout marker with explicit invalid current field is not disposable',()=>fixture((env,path)=>{
+  const active=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const {claude_saving_below_remaining:_remaining,...routing}=active.routing;
+  const config={seats:{...active,reviewer:{...active.reviewer,runtime:'unknown'},routing:{...routing,mode:'hyper'}}};
+  const original=JSON.stringify(config);writeFileSync(path,original);
+  expect(checkSeats(env).detail).toContain('seats.reviewer.runtime');
+  expect(verifySeatsConfiguration(env).status).toBe('failed');
+  expect(planCleanReinstall(env)).toEqual([]);
+  expect(readFileSync(path,'utf8')).toBe(original);
+}));
+
+test('invalid current override is not hidden by an unrelated old seat field',()=>fixture((env,path)=>{
+  const active=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const config={seats:{...active,reviewer:{...active.reviewer,fleet:[]}},seat_overrides:{reviewer:{runtime:'unknown',model:'opus',effort:'high',authorized_at:'2026-01-01T00:00:00.000Z'}}};
+  const original=JSON.stringify(config);writeFileSync(path,original);
+  expect(checkSeats(env).detail).toContain('seat_overrides.reviewer.runtime');
+  expect(verifySeatsConfiguration(env).status).toBe('failed');
+  expect(planCleanReinstall(env)).toEqual([]);
   expect(readFileSync(path,'utf8')).toBe(original);
 }));

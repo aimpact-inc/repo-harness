@@ -480,6 +480,11 @@ export function seatModelShapeValid(runtime: SeatRuntime, model: unknown, forEdi
     : TOKEN.test(model));
 }
 
+/** Historical base-only Pi routes. Explicit Owner overrides retain their own route contract. */
+function isRetiredBasePiRoute(model: string): boolean {
+  return model === 'gemini-app/gemini-neon' || model.startsWith('magpie/google/');
+}
+
 function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false): SeatConfigV1 {
   const at = (name: string | null): never => invalid(code, seatConfigField(id, name ?? undefined));
   // A helper refusal carries no field, so each call names the field it decodes.
@@ -489,6 +494,8 @@ function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false
     : isWorkerSeat(id) && isWorkerHarness(record.harness) ? record.harness : at('harness');
   if (!SEAT_RUNTIMES.includes(record.runtime as SeatRuntime)) at('runtime');
   const runtime = record.runtime as SeatRuntime;
+  if (code === 'seats_config_invalid' && runtime === 'pi' && typeof record.model === 'string' && isRetiredBasePiRoute(record.model))
+    throw new SeatsConfigMigrationRequiredError(seatConfigField(id, 'model'), 'the base Pi route is retired');
   if (typeof record.model === 'string' && (runtime === 'pi' || (runtime === 'codex' && isRetiredSeatModel(record.model))))
     requireCurrentRoute(record.model, seatConfigField(id, 'model'));
   const advisor = record.advisor_model === undefined ? null : field('advisor_model', () => nullableToken(record.advisor_model, code));
@@ -601,11 +608,12 @@ export function retiredSeatsReset(stored: Record<string, unknown>): { kind: 'fla
   const strip = (value: Record<string, unknown>, remove: (key: string) => boolean) => Object.fromEntries(Object.entries(value).filter(([key]) => !remove(key)));
   const retiredSection = (key: string) => isHistoricalControlSeat(key) || RETIRED_SECTION_KEYS.includes(key) || key === 'pi_sub_agent_models';
   const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
-    && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model))));
+    && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model) || isRetiredBasePiRoute(seat.model))));
   const stripFleet = (value: unknown) => isRecord(value) ? strip(value, key => key === 'fleet') : value;
   const keys = Object.keys(stored);
-  if (!Object.hasOwn(stored, 'workers') && keys.some(key => RETIRED_SECTION_KEYS.includes(key))
-      && keys.every(key => retiredSection(key) || isCurrentRoleSeatId(key) || key === 'routing')) return { kind: 'flat' };
+  const oldRouting = isRecord(stored.routing) && Object.keys(stored.routing).some(key => RETIRED_ROUTING_KEYS.includes(key));
+  const flat = !Object.hasOwn(stored, 'workers') && (keys.some(key => RETIRED_SECTION_KEYS.includes(key)) || oldRouting)
+    && keys.every(key => retiredSection(key) || isCurrentRoleSeatId(key) || key === 'routing');
   const cleaned = strip(stored, retiredSection);
   for (const key of CURRENT_ROLE_SEAT_IDS) if (Object.hasOwn(cleaned, key))
     cleaned[key] = retiredRoute(cleaned[key]) ? DEFAULT_SEATS_CONFIG[key] : stripFleet(cleaned[key]);
@@ -619,6 +627,35 @@ export function retiredSeatsReset(stored: Record<string, unknown>): { kind: 'fla
     for (const key of ROUTING_CLASSES) if (Array.isArray(routing[key])) routing[key] = routing[key].filter(entry => !isRecord(entry) || typeof entry.seat !== 'string' || !removed.has(entry.seat));
     if (Array.isArray(routing.unavailable_pi_providers)) routing.unavailable_pi_providers = routing.unavailable_pi_providers.filter(value => !isRetiredGeminiPiProvider(value));
     cleaned.routing = routing;
+  }
+  // Diagnostic-only probe: documented older layouts lack later fields. Never replace an
+  // explicit current value, or write the probe. Clean reinstall archives the old-only section.
+  const laterRoles = ['gatekeeper-light', 'gatekeeper-fallback'] as const;
+  const laterRouting = ['claude_saving_below_remaining', 'claude_hyper_at_or_above_remaining', 'codex_credit_mode', 'codex_credit_floor', 'exhausted_at_or_above_used', 'unavailable_pi_providers'] as const;
+  const oldCompleteCore = ['gatekeeper','reviewer','workers','routing'].every(key => Object.hasOwn(cleaned,key));
+  const missingLater = oldCompleteCore && (laterRoles.some(key => !Object.hasOwn(cleaned,key)) ||
+    (isRecord(cleaned.routing) && laterRouting.some(key => !Object.hasOwn(cleaned.routing as object,key))));
+  if (flat || oldRouting || missingLater) {
+    const probe = { ...cleaned };
+    let missing = flat;
+    for (const key of flat ? CURRENT_ROLE_SEAT_IDS : laterRoles) if (!Object.hasOwn(probe,key)) { probe[key]=DEFAULT_SEATS_CONFIG[key]; missing=true; }
+    if (flat && !Object.hasOwn(probe,'workers')) probe.workers={};
+    if (flat && !Object.hasOwn(probe,'routing')) probe.routing={...DEFAULT_SEATS_CONFIG.routing};
+    else if (isRecord(probe.routing)) {
+      const routing={...probe.routing};
+      for (const key of flat || oldRouting ? ROUTING_KEYS : laterRouting) if (!Object.hasOwn(routing,key)) {
+        routing[key]=DEFAULT_SEATS_CONFIG.routing[key]; missing=true;
+      }
+      if (isRecord(stored.routing) && ['important_deep','simple_deep','important_fast','simple_fast'].some(key=>Object.hasOwn(stored.routing as object,key))
+          && Array.isArray(routing.frontend) && routing.frontend.length>0 && routing.frontend.every(entry=>typeof entry==='string' && /^worker(?:-[a-z0-9-]+)?$/u.test(entry))) {
+        routing.frontend=[]; missing=true;
+      }
+      probe.routing=routing;
+    }
+    if (missing) {
+      decodeSeatsRecord(probe, 'seats_config_invalid', false);
+      return {kind:'flat'};
+    }
   }
   return JSON.stringify(cleaned) === JSON.stringify(stored) ? null : { kind: 'current', section: cleaned };
 }
@@ -638,11 +675,15 @@ export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConf
         || (isRecord(workers) && Object.values(workers).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet')))) throw new SeatsConfigMigrationRequiredError();
     return decodeSeatsRecord(stored, code, forEditing);
   } catch (error) {
-    if (!(error instanceof SeatsConfigMigrationRequiredError)) throw error;
+    if (!(error instanceof SeatsConfigMigrationRequiredError) && !(error instanceof SeatsDecodeError)) throw error;
     const reset = retiredSeatsReset(stored);
+    if (!(error instanceof SeatsConfigMigrationRequiredError)) {
+      if (reset?.kind === 'flat') throw new SeatsConfigMigrationRequiredError();
+      throw error;
+    }
     // A mixed current/obsolete section may still fail current validation after removing known
     // obsolete members. Report that error, not an unfulfillable clean-reinstall suggestion.
-    if (reset?.kind === 'current') decodeSeatsRecord(reset.section, code, forEditing);
+    if (reset?.kind === 'current') decodeSeatsRecord(reset.section, code, false);
     throw error;
   }
 }
