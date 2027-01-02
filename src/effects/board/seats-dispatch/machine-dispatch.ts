@@ -59,10 +59,10 @@ export function registeredCheckout(repository: string, env: NodeJS.ProcessEnv = 
   catch { throw new DispatchError('The repository registry on this machine is unavailable; nothing was started.'); }
   const found=entries.filter(repo=>registeredRootReadable(repo)&&originRepository(repo.path,env)===repository.toLowerCase());
   if(found.length!==1)throw new DispatchError(found.length===0
-    ? 'The project has no readable registered checkout on this machine. Register its primary checkout first.'
+    ? 'The project has no readable registered checkout on this machine. Clone it, then run there: rh fleet register --write <path>'
     : 'The project has more than one registered checkout on this machine. Keep exactly one.');
   const entry=found[0]!;
-  if(entry.accessMode!=='read_write')throw new DispatchError('The registered checkout on this machine is read only. The owner must allow writes before remote dispatch.');
+  if(entry.accessMode!=='read_write')throw new DispatchError('The registered checkout on this machine is read only. To allow the work, run there: rh fleet register --write <path>');
   if(!isRepoHarnessAdoptedPath(entry.path)||repoHarnessCheckoutRejection(entry.path,env)!==null)
     throw new DispatchError('The registered checkout is not an adopted primary checkout; repair its registration before remote dispatch.');
   return entry.path;

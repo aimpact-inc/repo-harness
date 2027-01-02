@@ -624,6 +624,14 @@ describe('registry writes accept only primary checkouts', () => {
       const clean = spawnSync(process.execPath, [cli, 'fleet', 'register', f.primary], { env: f.env, encoding: 'utf8' });
       expect(clean.status, clean.stderr).toBe(0);
       expect(JSON.parse(clean.stdout)).toEqual(expect.objectContaining({ ok: true, rejected: [] }));
+
+      const access = () => readRegisteredRepoHarnessRepos({ env: f.env }).map((repo) => repo.accessMode);
+      expect(access()).toEqual(['read_only']);
+      // `--write` also reaches a known row, and a later plain register keeps it.
+      for (const flags of [['--write'], []]) {
+        expect(spawnSync(process.execPath, [cli, 'fleet', 'register', ...flags, f.primary], { env: f.env }).status).toBe(0);
+        expect(access()).toEqual(['read_write']);
+      }
     } finally {
       rmSync(f.root, { recursive: true, force: true });
     }
