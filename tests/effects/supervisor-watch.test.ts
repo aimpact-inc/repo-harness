@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { labelOwnTerminal, selfLabelingArgv } from '../../src/cli/commands/seats-labels';
 import { SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
@@ -8,10 +8,8 @@ const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY';
 import { AttentionWatchError } from '../../src/effects/board/supervisor-loop';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
-import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { ensureSupervisor, readSupervisorKey } from '../../src/effects/board/supervisor-start';
-import { assertAttentionCaller, attachAttentionWatch } from '../../src/effects/board/supervisor-watch';
-import { processExists } from '../../src/effects/process-group-termination';
+import { selectSupervisorWatch } from '../../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
@@ -28,32 +26,20 @@ function fixture() {
   mkdirSync(repo);
   const env = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh'), PATH: `${home}:/bin:/usr/bin`, HC_TERMINAL_ID: 't1',
     GH_TOKEN: 'fixture-token', ANTHROPIC_AUTH_TOKEN: 'fixture-token', SSH_AUTH_SOCK: 'fixture-agent' };
-  const target = { repo_root: repo, repository_id: '123', parent: 9, terminal: 't1', review: false, deliver: false };
+  const target = { repo_root: repo, parent: 9 };
   const cli = join(home, 'unexpected-start.ts');
   writeFileSync(join(home, 'hc'), `#!/bin/sh
 echo "$1" >> "$HOME/calls"
 if [ "$1" = label ]; then
   [ -z "$GH_TOKEN$ANTHROPIC_AUTH_TOKEN$SSH_AUTH_SOCK$${SEAT_MAILBOX_KEY_ENV}" ] || exit 2
   echo '{"address":"t1","state":"live","turn":1,"labels":{"repo-harness.seat":"worker"}}'
-elif [ -n "$CHECK_DAEMON" ]; then
-  if [ -f "$HOME/wait" ]; then
-    echo $$ > "$HOME/check.pid"
-    exec sleep 20
-  fi
-  sed 's/"live"/"finished"/' "$HOME/terminal"
 else
-  cat "$HOME/terminal"
+  exit 2
 fi\n`, { mode: 0o755 });
   writeFileSync(join(home, 'gh'), `#!/bin/sh
 [ "$GH_TOKEN" = fixture-token ] && [ "$SSH_AUTH_SOCK" = fixture-agent ] || exit 2
 echo '{"id":123}'\n`, { mode: 0o755 });
-  const terminal = (state = 'live', extra = {}) => writeFileSync(join(home, 'terminal'), JSON.stringify({
-    address: 't1', state, turn: 1, labels: {
-      'repo-harness.service': 'attention', 'repo-harness.repository': '123', 'repo-harness.parent': '9', ...extra,
-    },
-  }));
-  terminal();
-  return { home, repo, env, target, cli, terminal };
+  return { home, repo, env, target, cli };
 }
 
 function checkout(repo: string) {
@@ -61,18 +47,16 @@ function checkout(repo: string) {
   expect(run('git', ['remote', 'add', 'origin', 'https://github.com/example/fixture.git'], repo).status).toBe(0);
 }
 
-test('Supervisor guards the file, daemon and watcher before host access even when only the process holds the seat binding', async () => {
-  const { home, env, target, cli } = fixture();
+test('Supervisor guards the file and daemon before host access even when only the process holds the seat binding', async () => {
+  const { home, env, cli } = fixture();
   const refused = async (seat: NodeJS.ProcessEnv) => {
     expect(() => readSupervisorKey(seat)).toThrow('A seat cannot');
     await expect(startSupervisor(seat, {})).rejects.toMatchObject({ code: 'supervisor_seat_forbidden' });
-    await expect(attachAttentionWatch(target, cli, seat, new AbortController().signal)).rejects.toMatchObject({ code: 'supervisor_seat_forbidden' });
     await expect(ensureSupervisor(seat, { cliArgv: [process.execPath, cli] })).rejects.toMatchObject({ code: 'supervisor_not_running' });
   };
   for (const name of [SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV]) {
     const seat = { ...env, [name]: 'fixture' };
     await refused(seat);
-    await expect(assertAttentionCaller(seat, 123)).rejects.toThrow('mail_caller_unbound');
   }
   takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: 'fixture' });
   try { await refused(env); } finally { takeSeatMailboxKey({}); }
@@ -80,28 +64,20 @@ test('Supervisor guards the file, daemon and watcher before host access even whe
   expect(existsSync(env.REPO_HARNESS_HOME)).toBe(false);
 });
 
-test('Supervisor attachment rejects stale labels and unregistered or mismatched checkouts before reading the key', async () => {
-  const { env, repo, terminal, target, cli } = fixture();
+test('current Supervisor parent observation admits only a registered checkout and fresh repository identity, with no terminal', async () => {
+  const { home, env, repo, target } = fixture();
   checkout(repo);
-  await assertAttentionCaller(env, 123);
-  const paths = mailboxServicePaths(env);
-  mkdirSync(paths.directory, { recursive: true });
-  writeFileSync(cli, 'process.exit(2);');
-  symlinkSync(cli, paths.supervisorKeyPath);
-  const attach = (selection = target) => attachAttentionWatch(selection, cli, env, new AbortController().signal);
-  await expect(attach({ ...target, terminal: 't2' })).rejects.toThrow(AttentionWatchError);
-  terminal('finished');
-  await expect(attach()).rejects.toThrow(AttentionWatchError);
-  terminal('live', { 'repo-harness.seat': 'worker-astra-medium' });
-  await expect(attach()).rejects.toThrow(AttentionWatchError);
-  terminal();
-  await expect(attach({ ...target, parent: 8 })).rejects.toThrow(AttentionWatchError);
-  await expect(attach()).rejects.toThrow('registered local checkout');
-  registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
-  terminal('live', { 'repo-harness.repository': '124' });
-  await expect(attach({ ...target, repository_id: '124' })).rejects.toThrow('does not match the repository label');
-  terminal();
-  await expect(attach()).rejects.toMatchObject({ code: 'supervisor_key_unreadable' });
+  const signal = new AbortController().signal;
+  const select = (selection = target) => selectSupervisorWatch(selection, env, signal);
+  await expect(select({ ...target, parent: 0 })).rejects.toThrow(AttentionWatchError);
+  await expect(select()).rejects.toThrow('registered local checkout');
+  const registration = registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
+  expect(registration.registered).toBe(true);
+  const scope = await select();
+  expect(scope).toMatchObject({ repoRoot: repo, repositoryId: 123, parent: 9 });
+  expect(typeof scope.registrationId).toBe('string');
+  expect(Object.keys(scope).sort()).toEqual(['parent', 'registrationId', 'repoRoot', 'repositoryId']);
+  expect(existsSync(join(home, 'calls'))).toBe(false);
 });
 
 test('an auto-started Supervisor keeps the time zone of its launcher without the tokens', async () => {
@@ -113,37 +89,6 @@ test('an auto-started Supervisor keeps the time zone of its launcher without the
   const forwarded = readFileSync(join(home, 'daemon'), 'utf8').split('\n');
   expect(forwarded).toEqual(expect.arrayContaining(['TZ=Asia/Tokyo']));
   expect(forwarded.join('\n')).not.toContain('fixture-token');
-});
-
-test('Supervisor rejects a terminal that finished after preflight and cancels pending admission on disconnect', async () => {
-  const { home, env, repo, target, cli } = fixture();
-  checkout(repo);
-  registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
-  let scheduled = 0;
-  const previousMask = process.umask();
-  const supervisor = await startSupervisor({ ...env, CHECK_DAEMON: '1' }, {}, {
-    compose() { scheduled++; throw new Error('unexpected window'); },
-  });
-  const controller = new AbortController();
-  const attach = () => attachAttentionWatch(target, cli, env, controller.signal);
-  try {
-    await expect(attach()).rejects.toThrow('mail_service_error');
-    writeFileSync(join(home, 'wait'), '');
-    const pending = attach();
-    const marker = join(home, 'check.pid');
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
-    const pid = Number(readFileSync(marker, 'utf8'));
-    controller.abort();
-    await pending;
-    while (processExists(pid) && Date.now() < deadline) await Bun.sleep(10);
-    expect(processExists(pid)).toBe(false);
-    expect(scheduled).toBe(0);
-  } finally {
-    controller.abort();
-    await supervisor.close();
-    process.umask(previousMask);
-  }
 });
 
 test('the Supervisor can answer its own launch and the isolated label helper preserves final agent authentication', async () => {

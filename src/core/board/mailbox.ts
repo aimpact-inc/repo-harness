@@ -84,7 +84,6 @@ export type MailboxOperation =
   | { readonly kind: 'send_pm'; readonly repository_id: string; readonly purpose: 'report' | 'review_result' }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
-  | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
   /** `sender` is null for mail from outside a seat. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
@@ -149,12 +148,6 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'read_execution_slots':
       return binding.kind === 'supervisor'
         || (binding.kind === 'seat' && binding.seat.role === 'orchestrator' && binding.seat.repository_id === operation.repository_id)
-        ? null : 'mail_scope_denied';
-    case 'send_notice':
-      return binding.kind === 'supervisor'
-        && operation.recipient.repository_id === operation.repository_id
-        && (operation.recipient.role === 'orchestrator' || operation.recipient.role === 'worker')
-        && sameAssignment(operation.recipient, currentRecipientAssignment)
         ? null : 'mail_scope_denied';
     case 'send_pm':
       return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id

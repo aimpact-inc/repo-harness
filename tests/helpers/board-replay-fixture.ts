@@ -14,7 +14,6 @@ import { createBoardSupervisor, supervisorObservationCollector } from '../../src
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/ask-question';
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
-import { admitAttentionWatch } from '../../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
 import { childPidsDigest } from '../../src/effects/board/board-snapshot/collect-seat-observations';
 import { recordSeatSession } from '../../src/effects/board/seats-dispatch/seat-reset-store';

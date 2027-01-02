@@ -28,7 +28,7 @@ test('Supervisor delivers fresh PM source evidence without a BBS cache and never
     observations.push({registration,id,root,parent:observed.parent.number});
   }});
   try {
-    await scheduler.watch({repositoryId,registrationId:'fixture-registration',repoRoot,parent:1474,deliver:false,review:false},client.signal,()=>({status:'observed',slots:[]}));
+    await scheduler.watch({repositoryId,registrationId:'fixture-registration',repoRoot,parent:1474},client.signal,()=>({status:'observed',slots:[]}));
     expect(reads).toBe(2);
     expect(observations).toEqual([{registration:'fixture-registration',id:String(repositoryId),root:repoRoot,parent:1474}]);
   } finally { await scheduler.close(); rmSync(repoRoot,{recursive:true,force:true}); }
