@@ -205,14 +205,14 @@ describe('typed hook runtime', () => {
       const result = runHook({ event: 'Stop', routeId: 'default', cwd: root, env: env(root) });
       expect(result.reason).toBe('non-opt-in');
       expect(result.handler).toBeUndefined();
-      // A repository that kept only the former marker is refused, so its guards never turn off without notice.
+      // Historical files are not a current project opt-in.
       mkdirSync(join(root, '.ai/harness'), { recursive: true });
       writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
       const refused = runHook({ event: 'PreToolUse', routeId: 'subagent', cwd: root, input: JSON.stringify({ tool_name: 'Agent', tool_input: {prompt:'review'} }), env: env(root) });
-      expect(refused).toMatchObject({ exitCode: 1, reason: 'former-marker' });
-      // Exit 2 on a session or turn event would trap the user, so these events only report.
+      expect(refused).toMatchObject({ exitCode: 0, reason: 'non-opt-in' });
+      // No session/turn diagnostic or hook runner for an old marker-only repo.
       for (const [event, routeId] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default']] as const) {
-        expect(runHook({ event, routeId, cwd: root, input: '{}', env: env(root) })).toMatchObject({ exitCode: 1, reason: 'former-marker' });
+        expect(runHook({ event, routeId, cwd: root, input: '{}', env: env(root) })).toMatchObject({ exitCode: 0, reason: 'non-opt-in' });
       }
     } finally { clean(root); }
   }, 30_000);
@@ -421,8 +421,7 @@ describe('typed hook runtime', () => {
       mkdirSync(join(inactive, '.ai/harness'), { recursive: true });
       writeFileSync(join(inactive, '.ai/harness/workflow-contract.json'), '{}\n');
       const refused = spawnSync(shell, ['-c', command], { cwd: inactive, env: hostEnv, encoding: 'utf8' });
-      expect(refused.status).toBe(1);
-      expect(refused.stderr).toContain('rh init --repo');
+      expect([refused.status, refused.stdout, refused.stderr]).toEqual([0, '', '']);
     } finally { clean(active); clean(inactive); clean(bin); }
   });
 

@@ -35,8 +35,6 @@ const isUnknown = (status: ArchitectureDocsStatusV2) =>
 const docsRefusal = (code: string) =>
   refusalText(code, {
     default_branch_unreachable: "architecture.docsAction.refused.defaultBranch",
-    agents_config_unavailable: "architecture.docsAction.refused.runtime",
-    runtime_not_enabled: "architecture.docsAction.refused.runtime",
     runtime_unavailable: "architecture.docsAction.refused.runtime",
   });
 

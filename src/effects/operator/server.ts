@@ -57,7 +57,6 @@ import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { sharedSettingsRefusal } from './global-cli';
-import { readAgentsConfiguration } from '../configuration/agents-configuration';
 import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
 import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute } from './seats-settings-route';
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
@@ -396,7 +395,6 @@ export async function startOperatorServer(
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       read_setup: readSetupCache,
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
@@ -413,7 +411,6 @@ export async function startOperatorServer(
     seatOverridesRevokeWriteRoute(options.env),
     architectureDocsRunsWriteRoute({
       host: architectureDocsHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
     questions.write_route,
