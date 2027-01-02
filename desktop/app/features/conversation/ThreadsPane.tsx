@@ -13,6 +13,8 @@ import {
   AlertTitle,
   Badge,
   Button,
+  DropdownMenu,
+  DropdownMenuItem,
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -24,7 +26,7 @@ import {
 } from "../../ui";
 import type { ActionState, DepartedWorkerFocus } from "./conversation-state";
 import { ConversationThread, threadName } from "./ConversationThread";
-import { FocusNote, focusNoteText, OpenPaneButton } from "./PaneFocus";
+import { FocusNote, focusNoteText } from "./PaneFocus";
 import { newestVersion, type ThreadFacts } from "./thread-facts";
 import { threadRows, type ThreadRow } from "./thread-list";
 
@@ -222,48 +224,52 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
   });
   return (
     <View class="min-h-0 flex-1 gap-3">
-      <View class="min-h-8 flex-row flex-wrap items-center justify-between gap-2">
-        <View class="min-w-44 flex-1 flex-row items-center gap-2">
-          <Button
-            testID="conversation-back"
-            size="icon-sm"
-            variant="ghost"
-            accessibilityLabel={t("conversation.back")}
-            onPress={() => props.onPickWorker(null)}
-          >
-            <Icon name="arrow-left" />
-          </Button>
-          <WorkerTile family={props.row.thread.host} label={props.row.host} />
-          <View class="min-w-0 flex-1">
-            <Text role="header" class="text-sm font-semibold text-foreground line-clamp-1">{props.row.name}</Text>
-            <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
-          </View>
+      <View class="min-h-8 flex-row items-center gap-2">
+        <Button
+          testID="conversation-back"
+          size="icon-sm"
+          variant="ghost"
+          accessibilityLabel={t("conversation.back")}
+          onPress={() => props.onPickWorker(null)}
+        >
+          <Icon name="arrow-left" />
+        </Button>
+        <WorkerTile family={props.row.thread.host} label={props.row.host} />
+        <View class="min-w-0 flex-1">
+          <Text role="header" class="text-sm font-semibold text-foreground line-clamp-1">{props.row.name}</Text>
+          <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
         </View>
-        <PullBadge row={props.row} />
       </View>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button
-          testID="conversation-worker-observe"
-          size="sm"
-          variant="outline"
-          disabled={!observing() && !props.canObserveWorker}
-          onPress={() => observer.set(observing() ? null : props.row.thread.binding)}
-        >
-          {t(observing() ? "conversation.worker.messages" : "conversation.worker.observe")}
-        </Button>
-        <Button testID="worker-to-code" size="sm" variant="outline" disabled={!props.canObserveWorker}
-          onPress={() => {
-            if (props.conversation && props.canObserveWorker) {
-              props.onCode({ repositoryId: props.conversation.repository_id, binding: props.row.thread.binding });
+        <PullBadge row={props.row} />
+        <View class="ml-auto flex-row items-center gap-1">
+          <If when={observing()} else={
+            <Button testID="worker-to-code" size="sm" variant="outline" disabled={!props.canObserveWorker}
+              onPress={() => {
+                if (props.conversation && props.canObserveWorker) {
+                  props.onCode({ repositoryId: props.conversation.repository_id, binding: props.row.thread.binding });
+                }
+              }}>{t("code.open")}</Button>
+          }>
+            <Button testID="conversation-worker-messages" size="sm" variant="outline" onPress={() => observer.set(null)}>
+              {t("conversation.worker.messages")}
+            </Button>
+          </If>
+          <DropdownMenu
+            align="end"
+            trigger={
+              <Button testID="conversation-worker-more" size="icon-sm" variant="ghost" loading={props.workerFocus.state === "running"}
+                accessibilityLabel={t("conversation.worker.more")}>
+                <If when={props.workerFocus.state !== "running"}><Icon name="ellipsis" class="text-muted-foreground" /></If>
+              </Button>
             }
-          }}>{t("code.open")}</Button>
-        <OpenPaneButton
-          testID="conversation-worker-open-pane"
-          label="conversation.worker.pane"
-          focus={props.workerFocus}
-          canFocus={props.canFocusWorker}
-          onPress={props.onOpenWorkerPane}
-        />
+          >
+            <DropdownMenuItem testID="conversation-worker-observe" icon="eye" disabled={observing() || !props.canObserveWorker}
+              onSelect={() => observer.set(props.row.thread.binding)}>{t("conversation.worker.observe")}</DropdownMenuItem>
+            <DropdownMenuItem testID="conversation-worker-open-pane" icon="square-terminal" disabled={!props.canFocusWorker}
+              onSelect={props.onOpenWorkerPane}>{t("conversation.worker.pane")}</DropdownMenuItem>
+          </DropdownMenu>
+        </View>
       </View>
       <FocusNote
         testID="conversation-worker-focus-note"

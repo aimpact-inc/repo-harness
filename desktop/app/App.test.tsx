@@ -245,8 +245,15 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation("#pages/demo/extra")).toEqual(DEFAULT_LOCATION);
   });
 
+  test("an address of a project page without a sidebar entry still opens it", () => {
+    for (const workspace of ["pm", "chat"] as const) {
+      expect(parseWorkspaceLocation(`#${workspace}`)).toEqual({ workspace, module: null, item: null });
+      expect(parseWorkspaceLocation(`#${workspace}/extra`)).toEqual(DEFAULT_LOCATION);
+    }
+  });
+
   test("lists exactly the sidebar pages in sidebar order", () => {
-    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"]);
+    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "whiteboard", "board", "architecture", "docs", "environment", "tools"]);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
@@ -346,11 +353,11 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:nav-item-repositories")).toBe(false);
     expect(app.shows("id:header-repository")).toBe(true);
     expect(app.shows("id:rail-chats")).toBe(true);
-    for (const page of ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"]) {
+    for (const page of ["home", "whiteboard", "board", "architecture", "docs", "environment", "tools"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
-    expect(app.shows("id:nav-item-pages")).toBe(false);
-    await app.press("id:nav-item-chat");
+    for (const page of ["chat", "pages"]) expect(app.shows(`id:nav-item-${page}`)).toBe(false);
+    await app.press("id:rail-no-project");
     // The registry is unavailable in this shell smoke test, not known empty.
     // Selected-repository PM and explicit Worker Threads are covered with real
     // registry fixtures in Conversation.test.tsx and NavRail.test.tsx.
