@@ -19,13 +19,7 @@
 
 ---
 
-<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.en.webp" alt="Film de présentation de 46 secondes, en anglais : une idée brute est plantée, les utilisateurs disent ce qui est juste, les agents coupent les racines sans issue et la carotte grandit à chaque tour" width="100%"></a>
-
-<div align="center">
-
-[Regarder avec le son (en anglais, 46 secondes)](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4)
-
-</div>
+<video src="https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62" controls width="100%"></video>
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.fr.svg" alt="D’une idée brute au produit dont vos utilisateurs ont besoin : sous terre, un gribouillis devient un croquis, puis une grande carotte que les utilisateurs aiment" width="100%">
 

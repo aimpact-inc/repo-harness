@@ -19,13 +19,7 @@
 
 ---
 
-<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.en.webp" alt="46 秒の紹介動画（英語）：粗いアイデアを植え、ユーザーが正しいかを教え、agent が行き止まりの根を切り、ニンジンは一巡ごとに育つ" width="100%"></a>
-
-<div align="center">
-
-[音声付きで見る（英語、46 秒）](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4)
-
-</div>
+<video src="https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62" controls width="100%"></video>
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.ja.svg" alt="粗いアイデアを、本当に必要とされる製品へ。地中の落書きが下書きになり、ユーザーに喜ばれる大きなニンジンに育つ" width="100%">
 

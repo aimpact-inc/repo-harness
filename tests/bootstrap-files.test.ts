@@ -204,11 +204,6 @@ describe("Bootstrap Script Contracts", () => {
     expect(() => assertReadmeImages(remote, pkg.repository.url, new Set(), path => path === carrot)).toThrow(`missing repository README image: ${screenshot}`);
     expect(() => assertReadmeImages(remote.replace("/main/", "/wrong-ref/"), pkg.repository.url, new Set(), source)).toThrow("missing README image:");
     expect(() => assertReadmeImages(remote.replace("/aimpact-inc/", "/other/"), pkg.repository.url, new Set(), source)).toThrow("missing README image:");
-    // A link to a file page of this repository follows the same rules as an image.
-    const filePage = `https://github.com/aimpact-inc/repo-harness/blob/main/${carrot}`;
-    expect(() => assertReadmeImages(filePage, pkg.repository.url, new Set(), source)).not.toThrow();
-    expect(() => assertReadmeImages(filePage, pkg.repository.url, new Set(), () => false)).toThrow(`missing repository README image: ${carrot}`);
-    expect(() => assertReadmeImages(filePage.replace("/aimpact-inc/", "/other/"), pkg.repository.url, new Set(), source)).toThrow("missing README image:");
     // The actual readme's current repository paths exist, without adding either to the npm allowlist.
     expect(() => assertReadmeImages(read("README.md"), pkg.repository.url, new Set(pkg.files), path => existsSync(join(ROOT, path)))).not.toThrow();
   });

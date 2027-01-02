@@ -19,13 +19,7 @@
 
 ---
 
-<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.en.webp" alt="46 saniyelik İngilizce tanıtım filmi: ham bir fikir ekilir, kullanıcılar neyin doğru olduğunu söyler, agent’lar çıkmaz kökleri keser ve havuç her turda büyür" width="100%"></a>
-
-<div align="center">
-
-[Sesli izleyin (İngilizce, 46 saniye)](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4)
-
-</div>
+<video src="https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62" controls width="100%"></video>
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.tr.svg" alt="Ham bir fikirden insanların gerçekten ihtiyaç duyduğu ürüne: toprağın altındaki karalama önce taslağa, sonra kullanıcıların sevdiği büyük bir havuca dönüşür" width="100%">
 
