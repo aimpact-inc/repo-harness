@@ -368,34 +368,28 @@ describe('runtime ignore rules step', () => {
     expect(lstatSync(path).ino).toBe(inode);
   }));
 
-  test('update imports the blocks that an earlier release listed: balanced blocks refresh and only edits need recovery', () => withIgnoreFixture((f, update, repo) => {
-    const listed = repo('listed'), edited = repo('edited'), unlisted = repo('unlisted'), annotated = repo('annotated');
-    writeRegistry(f, [listed, edited, unlisted, annotated]);
-    const template = readFileSync(exclude(listed), 'utf8');
-    const editedBlock = OLD_BLOCK.replace(`${BEGIN}\n`, `${BEGIN}\nmine/\n`);
-    for (const [path, block] of [[listed, OLD_BLOCK], [edited, editedBlock], [unlisted, OLD_BLOCK]] as const) writeFileSync(exclude(path), `${template}\n${block}\n`);
-    // A marker must be a whole line: a note after the END line belongs to the user, so the block is unbalanced and stays.
-    const annotatedBytes = `${template}*.log\n\n${OLD_BLOCK} (local note)\nscratch/\n`;
-    writeFileSync(exclude(annotated), annotatedBytes);
+  test('obsolete list, even malformed, neither blocks current setup nor provides ownership for an unregistered repo', () => withIgnoreFixture((f, update, repo) => {
+    const registered = repo('registered'), unrelated = repo('unregistered');
+    writeRegistry(f, [registered]);
+    const template = readFileSync(exclude(registered), 'utf8');
+    const unrelatedBytes = `${template}\n${OLD_BLOCK}\n`;
+    writeFileSync(exclude(unrelated), unrelatedBytes);
     const list = join(f.env.HOME!, '.repo-harness', 'repository-excludes.json');
-    // An invalid list stops the step and stays.
-    writeFileSync(list, '{"version":1,"entries":[{}]}\n');
-    expect(step(update(), 'write runtime ignore rules')).toMatchObject({ status: 'failed', detail: expect.stringContaining('repository_excludes_ledger_invalid') });
-    expect(existsSync(list)).toBe(true);
-    writeFileSync(list, JSON.stringify({ version: 1, entries: [listed, edited, annotated].map((path) => ({ repo_id: 'id', repo_path: path, exclude_path: exclude(path) })) }));
-    const detail = step(update(), 'write runtime ignore rules')!.detail;
-    expect(detail).toContain(`${exclude(listed)}: imported`);
-    expect(detail).toContain(`replaced-edited:${exclude(edited)}`);
-    expect(detail).toContain('mine/');
-    expect(detail).toContain(`${exclude(unlisted)}: current`);
-    expect(detail).toContain(`${exclude(annotated)}: not imported (unbalanced runtime-state markers)`);
-    expect(detail).toContain(`${exclude(annotated)}: unbalanced repo-harness runtime-state markers; preserving the file`);
-    expect(existsSync(list)).toBe(false);
-    // A recorded block that the user deleted comes back at the next update, as before the ledger.
-    writeFileSync(exclude(listed), template);
-    expect(step(update(), 'write runtime ignore rules')!.detail).toContain(`${exclude(listed)}: written`);
-    runUserUninstall({ target: 'both', env: f.env });
-    expect([listed, edited, unlisted, annotated].map((path) => readFileSync(exclude(path), 'utf8'))).toEqual([template, template, template, annotatedBytes]);
+    const broken = '{"version":1,"entries":[{}]}\n';
+    writeFileSync(list, broken);
+    expect(step(update(), 'write runtime ignore rules')).toMatchObject({ status: 'ok' });
+    expect(readFileSync(list, 'utf8')).toBe(broken);
+    expect(readFileSync(exclude(registered), 'utf8')).toContain(OLD_BLOCK);
+    const legacy = JSON.stringify({ version: 1, entries: [{ repo_id: 'old', repo_path: unrelated, exclude_path: exclude(unrelated) }] });
+    writeFileSync(list, legacy);
+    expect(step(update(), 'write runtime ignore rules')).toMatchObject({ status: 'ok' });
+    expect(readFileSync(list, 'utf8')).toBe(legacy);
+    expect(existsSync(repositoryConfigPaths(f.env, resolveHostConfigRepository(unrelated)).ledger)).toBe(false);
+    const removal = runUserUninstall({ target: 'both', env: f.env });
+    expect(removal.items).toContainEqual({ path: list, action: 'kept', reason: 'obsolete private list; not read or replayed' });
+    expect(readFileSync(exclude(registered), 'utf8')).toBe(template);
+    expect(readFileSync(exclude(unrelated), 'utf8')).toBe(unrelatedBytes);
+    expect(readFileSync(list, 'utf8')).toBe(legacy);
   }));
 
   test('update refuses a link below the common dir, a target in the rh home, a non-UTF-8 file and reversed markers, and keeps the user-level block', () => {
