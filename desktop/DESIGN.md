@@ -204,6 +204,23 @@ a card and every journey come only from a recorded event or the playback cursor.
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |
 
+### First PM conversation (`app/features/direction/PmOnboarding.tsx`)
+
+The page that starts the first conversation with a PM owns the screen. The page under it waits, so a person never sees two starts. A project that has its own PM keeps its page and never shows this one. It asks one question at a time, in one centred column under the carrot PM: which project, who is its PM, then who writes and who checks. Each question has its usual answer chosen and one primary button. All other ways are quiet, and `Later` stands in the corner.
+
+- A project that is open, or the only one, is the answer to the first question, so the page does not ask it. `Choose another project` stays under the button, and a press on a project in the sidebar counts as the same answer.
+- Projects are `ChoiceCard`s in three columns: a tile with the initial, the name, and the state in words when it says something. The open project is first, then the last active ones. Nine show; `All projects` shows the others with a search. Without a project, the two ways to get one are the page.
+- An agent is its pixel picture and its name. The model is one `Select` under the chosen agent, and only when there is a choice.
+- The team is rows: the work in plain words, the agent's picture, a `Select`. One writer for all tiers is one row until the person asks for one for each kind of work. A saved team stays; only an empty tier, or a reviewer on a runtime that is off, gets a suggestion, and the rows show it before the one press that saves it. Priorities and effort stay in `Environment`.
+- A result that is not confirmed keeps its answer and offers only `Try again`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| The next question | Instant swap of the title and the answers | Identical |
+| Card hover, press and selection | `ChoiceCard` `transition-colors duration-100 ease-out`; the chosen one has the `primary` outline | `motion-reduce:transition-none` |
+| Looking for the agents | `Skeleton` cards in the place of the agents | No pulse |
+| Save | `Button` `loading` | The spinner stops turning |
+
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
 
 The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
@@ -321,7 +338,11 @@ One sentence on top says what the day came to and how many things wait. The day 
 What the page may say:
 
 - Every movement is a record at its recorded time. A check or a review has the time at which the app saw it, because its read gives no other. A state that the app found already there has no time, so it gives no mark and no movement.
-- A source that was cut makes each count a lower bound (`at least 3 merged`). A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the shown time, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
+- A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
+- A wait shows in the replay from its recorded start. A wait without one shows only at the present.
+- When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
 - Merged is not released.
 - A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.
 - A failed read takes the place of the waits and names the step that repairs it, with its command. A day that cannot be read has no picture of a quiet factory.

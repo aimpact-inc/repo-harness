@@ -1,5 +1,6 @@
 import { computed, signal, Text, View } from "nsh";
 import { CommandLine } from "../../components/CommandLine";
+import { localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { PageHeader } from "../../components/PageHeader";
 import { campus as colors } from "../../theme/campus";
@@ -224,7 +225,7 @@ interface ListedProject {
   readonly id: string;
   readonly name: string;
   readonly color: string;
-  readonly waits: readonly number[];
+  readonly waits: readonly (number | null)[];
   readonly day: HomeDayProject | null;
   /** Work that stands open, also without a record today. */
   readonly open: boolean;
@@ -250,7 +251,7 @@ export function HomeOverview(props: {
       // The colour of a project stays the same while the others come and go.
       .map(({ id, name }, i) => ({
         id, name, color: colors.repositories[i % colors.repositories.length]!, day: byId.get(id) ?? null, open: open.has(id),
-        waits: props.view.waits.filter(wait => wait.repository === id).map(wait => (wait.since === null ? -Infinity : Date.parse(wait.since))),
+        waits: props.view.waits.filter(wait => wait.repository === id).map(wait => (wait.since === null ? null : Date.parse(wait.since))),
       }));
   });
   const busy = (project: ListedProject) => (project.day?.merged ?? 0) + (project.day?.moved ?? 0);
@@ -271,7 +272,8 @@ export function HomeOverview(props: {
   const wide = () => props.width >= WIDE;
   const side = () => props.view.waits.length > 0 || problem() !== null;
   const empty = () => projects().length === 0;
-  const isToday = () => day() !== null && dayName(day()!.date, props.now).key === "today";
+  const stopped = () => props.day.read.state === "ok" && props.day.read.stopped;
+  const end = () => (stopped() ? "stopped" : day() !== null && dayName(day()!.date, props.now).key === "today" ? "now" : "day");
   /** The header, the time line and, in a narrow window, the oldest wait stay in view with the picture. */
   const height = () => {
     const width = wide() && side() ? props.width - SIDE - 16 : props.width;
@@ -321,13 +323,16 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} isToday={isToday()} height={height()} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
+            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
           )}</If>
           <If when={!empty()}>
-            <Button testID="home-open-replay" size="sm" variant="ghost" class="self-end" onPress={() => props.onOpenReplay()}>
-              {t("home.replay.steps")}
-              <Icon name="chevron-right" />
-            </Button>
+            <View class="flex-row items-center justify-between gap-3">
+              <Text testID="home-factory-stopped" role="status" class="shrink text-sm text-warning-text">{stopped() ? t("home.day.stopped", { time: localTimeWords(Date.parse(day()!.to), props.now) }) : ""}</Text>
+              <Button testID="home-open-replay" size="sm" variant="ghost" onPress={() => props.onOpenReplay()}>
+                {t("home.replay.steps")}
+                <Icon name="chevron-right" />
+              </Button>
+            </View>
           </If>
         </View>
       </View>

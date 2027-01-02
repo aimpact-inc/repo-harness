@@ -63,8 +63,6 @@ export function reconcileWithInstalledCandidate(
     sync_skill: opts.syncSkill !== false,
     host_adapters: opts.profile !== 'cloud' && opts.hostAdapters !== false,
     external_skills: opts.externalSkills === true,
-    // Remaining Protocol 3 wire field; retired at the next protocol bump.
-    obsidian_skills: false,
     report_language: opts.reportLanguage,
     ...(opts.overrides?.length ? { overrides: opts.overrides } : {}),
   };

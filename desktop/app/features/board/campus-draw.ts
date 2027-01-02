@@ -16,7 +16,7 @@ type Frame = {
   waits?: readonly number[];
   at: number;
   /** How long ago a moment was, in the time of the animation. Without it, the time of the day is the time of the animation. */
-  age?: (since: number) => number;
+  age?: (since: number, repo: string, pull: number | null) => number;
   still: boolean;
   zoom: number;
   pan: Point;
@@ -31,13 +31,13 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
   const workers = (frame.workers ?? []).map((worker) => {
     const station: Station = agentOf(worker.agent)?.art ?? "other";
     loads.set(station, (loads.get(station) ?? 0) + 1);
-    return { ...worker, station, age: ageOf(worker.since) };
+    return { ...worker, station, age: ageOf(worker.since, repos[worker.repo]!.id, null) };
   });
   const tasks = repos.flatMap((repo, i) =>
     repo.cards.map((card) => {
       const station = stationOf(card);
       if (station) loads.set(station, (loads.get(station) ?? 0) + 1);
-      return { repo, i, card, station, age: ageOf(Date.parse(card.since)) };
+      return { repo, i, card, station, age: ageOf(Date.parse(card.since), repo.id, card.pull_request) };
     }),
   );
   const layout = campusLayout(repos.length, loads);
