@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan. scaffold: stack = rh run init-project runs the official create command of the stack; structure = it writes the harness structure only and does not install the stack.",
+  "$comment": "Canonical stack-family mapping for repo-harness. A-F and L are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan. scaffold: stack = rh run init-project runs the official create command of the stack; structure = it writes the harness structure only and does not install the stack.",
   "planTiers": {
-    "core": ["A", "B", "C", "D", "E", "F"],
+    "core": ["A", "B", "C", "D", "E", "F", "L"],
     "presets": ["G", "H", "I", "J"],
     "custom": ["K"]
   },
@@ -148,8 +148,8 @@
       }
     },
     "F": {
-      "name": "NSH native app",
-      "stack": "NSH (Rust core + TSX UI) for desktop and mobile",
+      "name": "NSH + TSX native app",
+      "stack": "NSH (Rust core + TSX UI) for flexible native interfaces",
       "tier": "core",
       "scaffold": "stack",
       "cloudflareNative": false,
@@ -171,7 +171,39 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-app.txt",
-        "TECH_STACK_TABLE": "| Native app | NSH 0.12 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+        "TECH_STACK_TABLE": "| Native app | NSH 0.12 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` and compatible shared crates (nsh-design/fin-ui/gen-ui) |\\n| OTA | Signed static TSX bundles only against the matching installed native shell; native changes require rebuilt binary |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+      }
+    },
+    "L": {
+      "name": "NSH pure Rust native app",
+      "stack": "NSH + Rust UI for a performance-focused, narrow runtime",
+      "tier": "core",
+      "scaffold": "stack",
+      "cloudflareNative": false,
+      "webappRenderingDefaults": {
+        "defaultModel": "none",
+        "recommendedModels": [
+          "none"
+        ]
+      },
+      "aiNativeOverlayDefaults": {
+        "defaultProfile": "none",
+        "recommendedProfiles": [
+          "chat-agent",
+          "voice-agent"
+        ]
+      },
+      "defaultHarnessProfiles": {
+        "orchestration": "shared-long-running-harness",
+        "evaluation": "nsh-test",
+        "handoff": "artifact-aware",
+        "recovery": "hybrid",
+        "state": "file-backed"
+      },
+      "defaultLsp": "rust-analyzer-lsp",
+      "defaultTemplateVariables": {
+        "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-rust-app.txt",
+        "TECH_STACK_TABLE": "| Native app | NSH 0.12, Rust root and native controls; no QuickJS when no TSX is linked |\\n| Toolchain | `nsh init --template rust`, `nsh run`, `nsh test`, `nsh package --target <platform>`; pin NSH and Cargo toolchain |\\n| Native UI | Rust components registered with `native_module`; reuse compatible nsh-design/fin-ui/gen-ui crates selectively |\\n| Delivery | Rebuild the binary for native code changes; binary delta only with an explicit compatible updater |\\n| Fit | Stable, narrow native tools; measure latency, memory and package size on actual targets |"
       }
     },
     "G": {
@@ -301,7 +333,7 @@
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Stack | Custom composition of A-J families |\\n| Constraints | Defined during guided Q&A |"
+        "TECH_STACK_TABLE": "| Stack | Custom composition of catalog families |\\n| Constraints | Defined during guided Q&A |"
       }
     }
   }
