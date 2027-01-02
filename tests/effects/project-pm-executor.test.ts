@@ -198,6 +198,48 @@ const call = async (brain: PmBrainInput, name: string, args: Record<string, unkn
   return tool!.handler(args, { signal: signal() });
 };
 
+test.skipIf(process.platform === 'win32')('the actual PM executor exposes exactly the existing ordered tool surface in every admitted turn context', async () => {
+  // Pin observed behavior, not a list derived from the production registry.
+  const ordinary = ['read_board','read_bbs','read_resources','change_board','read_issue','search_issues','list_documents',
+    'read_document','read_guide','read_architecture','read_architecture_drift','read_feature_tree','propose_feature_tree',
+    'create_issue','change_issue','dispatch_issue','stop_work','review_pull_request'];
+  const shared = ['read_board','read_bbs','read_issue','search_issues','list_documents','read_document','read_guide',
+    'read_architecture','read_architecture_drift','read_feature_tree'];
+  const background = ['read_board','read_bbs','change_board',...shared.slice(2)];
+  const continued = ['read_board','read_bbs','read_resources','change_board',...shared.slice(2),'review_pull_request'];
+  const cases = [
+    { label:'typed owner', open:()=>fixture(), expected:ordinary },
+    { label:'goal', open:()=>fixture(false,false,false,true), expected:shared },
+    { label:'note', open:()=>fixture(true), expected:background },
+    { label:'unverified work', open:()=>fixture(false,true), expected:background },
+    { label:'verified continuation', open:()=>fixture(false,true,false,false,undefined,true), expected:continued },
+    { label:'mail', open:()=>fixture(false,false,true), expected:background },
+    { label:'ordinary question', open:()=>fixture(false,false,true,false,'ordinary'), expected:[...background,'answer_question'] },
+    { label:'restricted question', open:()=>fixture(false,false,true,false,'release'), expected:background },
+    { label:'legacy recovery', open:()=>fixture(false,false,false,false,undefined,false,false,true), expected:background },
+  ];
+  for (const { label, open, expected } of cases) {
+    const f=await open();
+    try {
+      if(label==='legacy recovery')expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
+      let called=false;
+      let callbackError:unknown;
+      await f.executor(async brain=>{try{
+        called=true;
+        expect(brain.tools.map(tool=>tool.name),label).toEqual([...expected,'record_distillation']);
+        expect(brain.before_submit?.()).toBe(true);
+        if(label==='legacy recovery')expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
+        expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+        return nativeDone;
+      }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
+      if(callbackError)throw callbackError;
+      expect(called,label).toBe(true);
+      expect(f.world.comments,label).toEqual([]);
+      expect(f.world.resourceReads,label).toBe(0);
+    } finally { f.close(); }
+  }
+});
+
 test.skipIf(process.platform === 'win32')('actual PM attempt reads only current verified BBS pages and rejects stale identity', async () => {
   const f=await fixture();
   try {
