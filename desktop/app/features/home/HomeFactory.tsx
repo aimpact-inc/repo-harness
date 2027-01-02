@@ -21,8 +21,8 @@ export interface FactoryProject {
   readonly id: string;
   readonly name: string;
   readonly color: string;
-  /** The times at which the open waits of this project began. */
-  readonly waits: readonly number[];
+  /** The times at which the open waits of this project began; null when no record proves it. */
+  readonly waits: readonly (number | null)[];
 }
 
 /** A rocket of the merge pad, small enough for the time line. */
@@ -53,7 +53,8 @@ interface Mark { readonly place: number; readonly moments: readonly HomeMoment[]
 export function HomeFactory(props: {
   readonly day: FactoryDayV1;
   readonly projects: readonly FactoryProject[];
-  readonly isToday: boolean;
+  /** What the end of the time line is: the present, the last time that the service answered today, or the end of a day. */
+  readonly end: "now" | "stopped" | "day";
   readonly height: number;
   /** `at` is the moment that the picture shows, or null while it rests. */
   readonly onOpenProject: (id: string, at: number | null) => void;
@@ -62,7 +63,7 @@ export function HomeFactory(props: {
   const name = (id: string) => props.projects.find(row => row.id === id)?.name ?? "";
   const records = computed(() => new Map(props.day.repositories.map(repo => [repo.repository_id, {
     from: props.day.from, events: repo.events, pull_requests: repo.pull_requests, workers: repo.workers,
-    known: repo.complete || repo.events.length > 0 || repo.workers.length > 0,
+    known: repo.merges_complete || repo.events.length > 0 || repo.workers.length > 0,
   }])));
   const from = computed(() => Date.parse(props.day.from));
   const to = computed(() => Date.parse(props.day.to));
@@ -84,10 +85,16 @@ export function HomeFactory(props: {
     });
   });
   const workers = (): CampusWorker[] => props.projects.flatMap((row, repo) => (records().get(row.id)?.workers ?? [])
-    .filter(worker => Date.parse(worker.at) <= time() && (worker.until === null || Date.parse(worker.until) > time()))
-    .map(worker => ({ id: worker.id, repo, agent: worker.agent, since: Date.parse(worker.at) })));
-  const waits = (): number[] => props.projects.flatMap((row, i) => (row.waits.some(since => since <= time()) && (props.isToday || !player.atEnd()) ? [i] : []));
-  const age = (since: number): number => (player.atEnd() || since < from() ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
+    .map(worker => ({ id: worker.id, repo, agent: worker.agent, since: Date.parse(worker.at) }))
+    // A start on an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture.
+    .filter(({ since }) => !player.atEnd() && since <= time() && player.at() - reel().positionOf(since) < MOMENT_MS));
+  const waits = (): number[] => props.projects.flatMap((row, i) =>
+    (row.waits.some(since => (since === null ? props.end === "now" && player.atEnd() : since <= time())) ? [i] : []));
+  /** A state without a time of its own is in its place at once. Only a record with a time moves. */
+  const untimed = computed(() => new Set(props.day.repositories.flatMap(repo =>
+    repo.events.filter(event => !event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
+  const age = (since: number, repo: string, pull: number | null): number =>
+    (player.atEnd() || since < from() || untimed().has(`${repo}:${pull}:${since}`) ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
 
   const captions = computed(() => dayCaptions(visible(), name).map(caption => ({ ...caption, place: reel().positionOf(caption.time) })));
   /** The newest record while the picture rests; the record of the moment while it plays. */
@@ -112,7 +119,7 @@ export function HomeFactory(props: {
   });
   const markWords = (mark: Mark) => mark.moments.map(row =>
     `${localTimeWords(row.time, row.time)} ${t(`home.day.moment.${row.kind}` as OperatorMessageKey, { project: name(row.repository), number: row.pull })}`).join(t("home.day.join"));
-  const clock = () => (player.atEnd() ? (props.isToday ? t("home.day.now") : t("home.day.end")) : localTimeWords(time(), time()));
+  const clock = () => (player.atEnd() && props.end !== "stopped" ? t(props.end === "now" ? "home.day.now" : "home.day.end") : localTimeWords(time(), time()));
 
   let hits: CampusHit[] = [];
   return (
@@ -148,7 +155,7 @@ export function HomeFactory(props: {
         )}</If>
         <If when={!player.atEnd()}>
           <Button testID="home-factory-rest" size="xs" variant="secondary" class="absolute right-3 top-1" onPress={player.rest}>
-            {t(props.isToday ? "home.day.toNow" : "home.day.toEnd")}
+            {t(props.end === "now" ? "home.day.toNow" : "home.day.toEnd")}
           </Button>
         </If>
       </View>

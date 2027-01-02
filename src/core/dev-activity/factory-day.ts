@@ -15,20 +15,21 @@ export interface FactoryDayEventV1 extends DayEventV1 {
   readonly timed: boolean;
 }
 
-/** A confirmed start of a worker that names an issue but no pull request. */
+/** A confirmed start of a worker that names an issue but no pull request. It is a moment: no record proves how long the work went on. */
 export interface FactoryDayWorkerV1 {
   readonly id: string;
   readonly agent: string | null;
   readonly issue: number;
   readonly at: string;
-  /** The recorded end, or null. A missing end is not proof that the worker still runs. */
-  readonly until: string | null;
 }
 
 export interface FactoryDayRepositoryV1 {
   readonly repository_id: string;
-  /** False when the pull requests of this project could not be read completely: its counts are a lower bound. */
-  readonly complete: boolean;
+  /**
+   * True when an answer of GitHub proves that `events` holds each merge of the owner's own pull requests in the shown time.
+   * It says nothing about checks, reviews, starts or the work of other authors.
+   */
+  readonly merges_complete: boolean;
   readonly pull_requests: BoardDayV1['pull_requests'];
   readonly events: readonly FactoryDayEventV1[];
   readonly workers: readonly FactoryDayWorkerV1[];
@@ -82,10 +83,11 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
   const events: FactoryDayEventV1[] = [];
   if (before === undefined && created !== null) events.push(event('opened', created, true, 'pull_request'));
   if (pr.state === 'open') {
-    // The observation itself is the time of a change: GitHub gives this read no time for a check or a review.
-    const timed = before !== undefined && time(observed) - time(before.at) <= FACTORY_CHANGE_WINDOW_MS;
-    const at = before !== undefined || created === null || time(created) > time(observed) ? observed
-      : new Date(Math.min(time(observed), Math.max(time(created), time(pr.updated_at)))).toISOString();
+    // The observation itself is the time of a change: GitHub gives this read no time for a check or a review. Before the
+    // first look, the pull request was opened with none of them.
+    const earlier = before?.at ?? created;
+    const timed = earlier !== null && time(observed) - time(earlier) <= FACTORY_CHANGE_WINDOW_MS;
+    const at = observed;
     const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
     const moved = before !== undefined && pr.head_sha !== null && before.head !== pr.head_sha;
     if (moved) events.push(event('commit_observed', at, timed, ref));
@@ -103,7 +105,10 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
 /** Adds one observation of the pull requests to the record. The same observation again changes nothing. */
 export function recordFactoryObservation(record: FactoryRecord, activity: DevActivitySnapshotV2, keepFrom: string): FactoryRecord {
   if (activity.status === 'unavailable') return record;
-  const repositories: Record<string, FactoryRecord['repositories'][string]> = {};
+  // A project that this snapshot could not read keeps its record until it is too old to show.
+  const repositories: Record<string, FactoryRecord['repositories'][string]> = Object.fromEntries(Object.entries(record.repositories)
+    .filter(([id, own]) => activity.repositories.some(repo => repo.repository_id === id)
+      || [...own.events, ...Object.values(own.pulls)].some(({ at }) => time(at) >= time(keepFrom))));
   for (const { repository_id: id, sources } of activity.repositories) {
     const before = record.repositories[id] ?? { pulls: {}, events: [] };
     // The time of the answer of GitHub. The snapshot itself is newer, because it repeats the last answer.
@@ -129,10 +134,10 @@ export function recordFactoryObservation(record: FactoryRecord, activity: DevAct
   return { repositories };
 }
 
-/** A start or an end that the lifecycle index of this machine holds. */
+/** A start that the lifecycle index of this machine holds. */
 export interface FactoryLaunch {
   readonly id: string;
-  readonly kind: 'work_started' | 'review_started' | 'ended';
+  readonly kind: 'work_started' | 'review_started';
   readonly at: string;
   readonly seat: string;
   readonly agent: string | null;
@@ -142,28 +147,22 @@ export interface FactoryLaunch {
   readonly linked_at?: string;
 }
 
-/** The workers whose start names only an issue. The next record of the same seat ends the earlier work. */
-function issueWorkers(launches: readonly FactoryLaunch[], from: number, to: number): FactoryDayWorkerV1[] {
-  return launches.flatMap((start): FactoryDayWorkerV1[] => {
-    if (start.kind !== 'work_started' || start.pull_request !== null || start.issue === null) return [];
-    if (time(start.at) < from || time(start.at) > to) return [];
-    const end = launches.filter(row => row !== start && row.seat === start.seat && time(row.at) > time(start.at)
-      && (row.kind === 'ended' ? row.issue === null || row.issue === start.issue : row.kind === 'work_started'))
-      .map(row => row.at).sort((a, b) => time(a) - time(b))[0] ?? null;
-    return [{ id: start.id, agent: start.agent, issue: start.issue, at: start.at, until: end !== null && time(end) <= to ? end : null }];
-  }).sort((a, b) => time(a.at) - time(b.at));
-}
+/** The workers whose start names only an issue. */
+const issueWorkers = (launches: readonly FactoryLaunch[], from: number, to: number): FactoryDayWorkerV1[] =>
+  launches.flatMap((start): FactoryDayWorkerV1[] => (start.kind !== 'work_started' || start.pull_request !== null || start.issue === null
+    || time(start.at) < from || time(start.at) > to ? [] : [{ id: start.id, agent: start.agent, issue: start.issue, at: start.at }]))
+    .sort((a, b) => time(a.at) - time(b.at));
 
 export function projectFactoryDay(input: {
   readonly date: string; readonly from: string; readonly to: string; readonly previous: string | null;
   readonly record: FactoryRecord;
   /** The registered projects, in the order of the registry. */
-  readonly repositories: readonly { readonly repository_id: string; readonly complete: boolean; readonly launches: readonly FactoryLaunch[] }[];
+  readonly repositories: readonly { readonly repository_id: string; readonly merges_complete: boolean; readonly launches: readonly FactoryLaunch[] }[];
 }): FactoryDayV1 {
   const from = time(input.from), to = time(input.to);
   return {
     kind: FACTORY_DAY_KIND, protocol: 1, date: input.date, from: input.from, to: input.to, previous: input.previous,
-    repositories: input.repositories.map(({ repository_id, complete, launches: recorded }) => {
+    repositories: input.repositories.map(({ repository_id, merges_complete, launches: recorded }) => {
       const own = input.record.repositories[repository_id] ?? { pulls: {}, events: [] };
       // A link that came after the merge, or to an unknown pull request, proves the work on the issue only.
       const launches = recorded.map((launch) => {
@@ -172,14 +171,14 @@ export function projectFactoryDay(input: {
         return late || own.pulls[launch.pull_request!] === undefined ? { ...launch, pull_request: null } : launch;
       });
       const ended = new Set(own.events.filter(event => (event.kind === 'merged' || event.kind === 'closed') && time(event.at) < from).map(event => event.pull_request));
-      const starts = launches.flatMap((launch): FactoryDayEventV1[] => launch.kind === 'ended' || launch.pull_request === null || own.pulls[launch.pull_request] === undefined ? [] : [{
+      const starts = launches.flatMap((launch): FactoryDayEventV1[] => launch.pull_request === null || own.pulls[launch.pull_request] === undefined ? [] : [{
         id: `${launch.pull_request}:${launch.kind}:${launch.id}`, at: launch.at, kind: launch.kind, pull_request: launch.pull_request,
         source_ref: launch.id, head_sha: null, commit_time: null, detail: launch.agent, timed: true,
       }]);
       const events = [...own.events, ...starts].filter(event => time(event.at) <= to && !ended.has(event.pull_request)).sort(order);
       const numbers = [...new Set(events.map(event => event.pull_request))].sort((a, b) => a - b);
       return {
-        repository_id, complete, events,
+        repository_id, merges_complete, events,
         pull_requests: numbers.map(number => ({ number, title: own.pulls[number]!.title, issues: [] })),
         workers: issueWorkers(launches, from, to),
       };
@@ -207,17 +206,17 @@ export function decodeFactoryDay(value: unknown): FactoryDayV1 {
   return {
     kind: FACTORY_DAY_KIND, protocol: 1, date: day(v.date), from: instant(v.from), to: instant(v.to), previous: d.nullable(v.previous, day),
     repositories: d.array(v.repositories, 'repositories').map((entry) => {
-      const repo = d.obj(entry, ['repository_id', 'complete', 'pull_requests', 'events', 'workers'], 'repository');
+      const repo = d.obj(entry, ['repository_id', 'merges_complete', 'pull_requests', 'events', 'workers'], 'repository');
       return {
-        repository_id: text(repo.repository_id), complete: d.bool(repo.complete, 'complete'),
+        repository_id: text(repo.repository_id), merges_complete: d.bool(repo.merges_complete, 'merges complete'),
         pull_requests: d.array(repo.pull_requests, 'pull requests').map((raw) => {
           const pr = d.obj(raw, ['number', 'title', 'issues'], 'pull request');
           return { number: d.count(pr.number, 'number'), title: text(pr.title), issues: d.array(pr.issues, 'issues').map(issue => d.count(issue, 'issue')) };
         }),
         events: d.array(repo.events, 'events').map(decodeEvent),
         workers: d.array(repo.workers, 'workers').map((raw) => {
-          const worker = d.obj(raw, ['id', 'agent', 'issue', 'at', 'until'], 'worker');
-          return { id: text(worker.id), agent: d.nullable(worker.agent, text), issue: d.count(worker.issue, 'issue'), at: instant(worker.at), until: d.nullable(worker.until, instant) };
+          const worker = d.obj(raw, ['id', 'agent', 'issue', 'at'], 'worker');
+          return { id: text(worker.id), agent: d.nullable(worker.agent, text), issue: d.count(worker.issue, 'issue'), at: instant(worker.at) };
         }),
       };
     }),

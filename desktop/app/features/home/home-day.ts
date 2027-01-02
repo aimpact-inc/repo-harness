@@ -5,7 +5,8 @@ import { agentOf, platformName, AGENTS } from "../board/factory-agents";
 
 export type HomeDayRead =
   | { readonly state: "pending" }
-  | { readonly state: "ok"; readonly day: FactoryDayV1 }
+  /** `stopped` is true when the service does not answer now: the day is its last answer, and not the present. */
+  | { readonly state: "ok"; readonly day: FactoryDayV1; readonly stopped: boolean }
   | { readonly state: "unavailable" };
 
 /** What a project did on the shown day. */
@@ -14,6 +15,7 @@ export interface HomeDayProject {
   readonly merged: number;
   /** Pull requests and workers with a record on this day, the merged ones left out. */
   readonly moved: number;
+  /** Every merge is known. */
   readonly complete: boolean;
 }
 
@@ -40,7 +42,7 @@ export function dayProjects(day: FactoryDayV1): readonly HomeDayProject[] {
     const events = dayEvents(day, repo);
     const merged = new Set(events.filter(event => event.kind === "merged").map(event => event.pull_request));
     const moved = new Set(events.filter(event => event.kind !== "closed" && !merged.has(event.pull_request)).map(event => event.pull_request));
-    return { id: repo.repository_id, merged: merged.size, moved: moved.size + repo.workers.length, complete: repo.complete };
+    return { id: repo.repository_id, merged: merged.size, moved: moved.size + repo.workers.length, complete: repo.merges_complete };
   });
 }
 
@@ -107,7 +109,7 @@ export function dayName(date: string, now: number): { readonly key: "today" | "y
   return { key: "date", words: t("home.day.date", { month: month!, day: day! }) };
 }
 
-/** What the day came to, in one sentence. A count that a source cut is said as a lower bound. */
+/** What the day came to, in one sentence: what this app saw of the owner's own work. Without each merge, the count is a lower bound. */
 export function daySentence(day: FactoryDayV1, now: number): string {
   const projects = dayProjects(day);
   const merged = projects.reduce((sum, project) => sum + project.merged, 0);
@@ -116,5 +118,5 @@ export function daySentence(day: FactoryDayV1, now: number): string {
   const name = dayName(day.date, now).words;
   if (merged > 0) return t(complete ? "home.day.merged" : "home.day.mergedAtLeast", { day: name, count: merged });
   if (moved > 0) return t("home.day.moved", { day: name, count: moved });
-  return t(complete ? "home.day.quiet" : "home.day.quietUnknown", { day: name });
+  return t("home.day.quiet", { day: name });
 }

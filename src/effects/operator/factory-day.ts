@@ -57,11 +57,11 @@ export function factoryLaunches(events: readonly IndexedEvent[]): readonly Facto
     issue: start.issues[0] ?? null, pull_request: start.pull_request,
     ...(start.linked_at !== undefined && { linked_at: new Date(start.linked_at).toISOString() }),
   }));
-  return [...starts, ...events.flatMap((event, i): FactoryLaunch[] => {
+  return [...starts, ...events.flatMap((event): FactoryLaunch[] => {
     if (event.kind !== 'seat.lifecycle') return [];
     const base = { at: new Date(event.at).toISOString(), seat: event.seat, issue: event.issues[0] ?? null, pull_request: event.pr };
     if (event.phase === 'launch' && event.pr !== null && REVIEWERS.has(event.seat)) return [{ ...base, id: `launch:${event.at}:${event.seat}`, kind: 'review_started', agent: event.model }];
-    return event.phase === 'close' || event.phase === 'reset' ? [{ ...base, id: `end:${i}:${event.at}`, kind: 'ended', agent: null }] : [];
+    return [];
   })];
 }
 
@@ -125,9 +125,10 @@ export function createFactoryDay(options: {
       previous: earlier.length ? localDate(earlier.reduce((a, b) => Math.max(a, b))) : null,
       repositories: registered.map(repo => {
         const github = activity.repositories.find(row => row.repository_id === repo.id)?.sources.find(source => source.kind === 'github');
-        // An answer from long before the end of the shown time cannot say what the day came to.
-        const current = github?.status === 'ok' && github.observed_at !== null && Date.parse(github.observed_at) >= to.getTime() - FACTORY_CHANGE_WINDOW_MS;
-        return { repository_id: repo.id, complete: current || github?.status === 'not_configured', launches: starts.get(repo.id) ?? [] };
+        // A finished day needs an answer from after its end. Today is the day up to the last answer, which may be a little old.
+        const needed = to.getTime() < at.getTime() ? to.getTime() : at.getTime() - FACTORY_CHANGE_WINDOW_MS;
+        const answered = github?.status === 'ok' && github.observed_at !== null && Date.parse(github.observed_at) >= needed;
+        return { repository_id: repo.id, merges_complete: answered || github?.status === 'not_configured', launches: starts.get(repo.id) ?? [] };
       }),
     });
   };

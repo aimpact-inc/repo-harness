@@ -21,7 +21,7 @@ const BUSY: readonly Work[] = [
   { project: 2, number: 108, title: "Search that forgives typos", steps: [["15:12", "opened"], ["15:15", "work_started", "agy"]] },
 ];
 
-const SHARED: FactoryDayV1["repositories"][number] = { repository_id: "", complete: true, pull_requests: [], events: [], workers: [] };
+const SHARED: FactoryDayV1["repositories"][number] = { repository_id: "", merges_complete: true, pull_requests: [], events: [], workers: [] };
 
 function build(date: string, to: string, previous: string | null, works: readonly Work[], projects: readonly OperatorRepositoryV1[], unread: readonly number[]): FactoryDayV1 {
   const [year, month, day] = date.split("-").map(Number) as [number, number, number];
@@ -44,7 +44,7 @@ function build(date: string, to: string, previous: string | null, works: readonl
         };
       })).filter(event => Date.parse(event.at) <= Date.parse(to)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       const seen = new Set(events.map(event => event.pull_request));
-      return { ...SHARED, repository_id, complete: !unread.includes(i), events, pull_requests: own.filter(work => seen.has(work.number)).map(({ number, title }) => ({ number, title, issues: [] })) };
+      return { ...SHARED, repository_id, merges_complete: !unread.includes(i), events, pull_requests: own.filter(work => seen.has(work.number)).map(({ number, title }) => ({ number, title, issues: [] })) };
     }),
   };
 }

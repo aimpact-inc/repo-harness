@@ -67,7 +67,7 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
   const read = computed((): HomeDayRead => {
     if (origin() === null) return NONE;
     const day = showsEarlier() ? days().get(earlier()!) ?? null : current();
-    if (day !== null) return { state: "ok", day };
+    if (day !== null) return { state: "ok", day, stopped: failed() && !showsEarlier() };
     return failed() ? NONE : { state: "pending" };
   });
   return { read, earlier, showsEarlier, todayIsEmpty, pick: day => chosen.set(day) };

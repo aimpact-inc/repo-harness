@@ -1,7 +1,6 @@
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { postDecodedWrite } from "../api/write-result";
-import { decodePmConfigurationView,pmConfigurationPath } from "@rh/core/operator/pm-configuration";
 import { SETUP_REPAIR_PATH, decodeSetupRepairResult, setupRepairPmMessage } from "@rh/core/setup/repair";
 import type { SetupCheck } from "@rh/core/setup/types";
 import { getJson, type OperatorStore } from "../api/client";
@@ -11,6 +10,7 @@ import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
+import { PixelArt } from "../features/board/PixelArt";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { CodeShell } from "../features/conversation/code-dock";
@@ -20,6 +20,7 @@ import { ProjectThreadsPane } from "../features/conversation/ProjectThreadsPane"
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { configuredPm } from "../features/direction/pm-configured";
 import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
@@ -59,6 +60,8 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const guidedProject=signal<string|null>(null);
   const openFolder=props.onboardingHost===undefined?null:createOpenRepository(props.store,props.onboardingHost);
+  /** The first conversation is being set up, and its page owns the screen. */
+  const guiding=signal(false);
   const openedShell=CodeShell();
   const layouts: CodeLayouts = new Map();
   const loc = props.store.location;
@@ -142,15 +145,6 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   const repairScope=(scope:{origin:string;repositoryId:string|null;hostEpoch:unknown})=>props.origin===scope.origin&&
     (selectedRepository()?.id??null)===scope.repositoryId&&props.store.registryObservation()?.hostEpoch===scope.hostEpoch;
   effect(()=>{const waiting=repairHandoff();if(waiting&&!repairScope(waiting))repairHandoff.set(null);});
-  const configuredPm=async(repositoryId:string):Promise<boolean>=>{
-    // No discovery, no new PM creation. A local-only setup read also works before GitHub login.
-    for(const fields of [{},{local_only:true}]){
-      try{const response=await OperatorHost.postWrite(`${pmConfigurationPath(repositoryId)}/read`,JSON.stringify(fields));
-        if(response.status===200)return decodePmConfigurationView(JSON.parse(response.body),repositoryId).pm!==null;
-      }catch{/* Preserve the existing bootstrap repair channel if the PM cannot be verified. */}
-    }
-    return false;
-  };
   const repairCheck=async(check:SetupCheck):Promise<boolean|{text:string;inspectOnly:boolean}>=>{
     if(!props.origin)return false;
     if(repairState()?.state==="running")return true;
@@ -193,9 +187,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   return (
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
       <If when={props.onboardingHost!==undefined}>
-        <PmOnboarding store={props.store} host={props.onboardingHost!} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
+        <PmOnboarding store={props.store} host={props.onboardingHost!} home={props.home} onShown={guiding.set} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
       </If>
-      <If when={workspace() === "chat" || props.store.code() !== null}>
+      <If when={!guiding() && (workspace() === "chat" || props.store.code() !== null)}>
         <ConversationPage
           openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
           code={props.store.code()}
@@ -212,7 +206,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <View class="flex-1 min-h-0" style={{ display: props.store.code() || workspace() === "chat" ? "none" : "flex" }}>
+      <View class="flex-1 min-h-0" style={{ display: guiding() || props.store.code() || workspace() === "chat" ? "none" : "flex" }}>
         <If when={workspace() === "environment" && props.onRepairInstallation !== undefined &&
           setupLoader.data()?.status === "ready" && setupLoader.data()?.checks.some(check => check.id === "doctor.install-profile-retired") === true}>
           <View class="gap-2 p-4">
@@ -371,8 +365,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                           </Card>
                         </If>
                         <If when={guidedProject()===pm.repositoryId&&!pm.chat.unread()&&pm.chat.view()!==null}>
-                          <Card size="sm" class="gap-2">
-                            <Text class="text-sm text-muted-foreground">{t("pm.onboard.promptHint")}</Text>
+                          <Card size="sm" class="mb-4 flex-row flex-wrap items-center gap-3">
+                            <PixelArt name="boss" />
+                            <Text class="flex-1 min-w-40 text-sm text-foreground">{t("pm.onboard.promptHint")}</Text>
                             <Button testID="pm-onboard-start" size="sm" disabled={pm.chat.busy()||pm.chat.pending()!==null||pm.chat.draft().trim()!==""||pm.chat.quotes().length!==0}
                               onPress={()=>{if(pm.chat.offerDraft(t("pm.onboard.prompt"))){clearPmOnboardingCheckpoint();guidedProject.set(null);}}}>{t("pm.onboard.start")}</Button>
                             <Button variant="ghost" size="sm" onPress={()=>{clearPmOnboardingCheckpoint();guidedProject.set(null);}}>{t("pm.onboard.later")}</Button>
