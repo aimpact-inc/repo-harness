@@ -221,61 +221,30 @@ describe('setup check command', () => {
     });
   });
 
-  test('flags a project host config only when it holds a repo-harness command', () => {
+  test('native project hook files do not drive RH setup or require manual cleanup', () => {
     withTempHome((home, repo) => {
       initGitRepo(repo);
-      const run = (homeDir = home) => runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: homeDir },
+      const run = () => runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: home },
         statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
+      const before = run();
       const claude = join(repo, '.claude/settings.json');
       const codex = join(repo, '.codex/hooks.json');
       mkdirSync(join(repo, '.claude'), { recursive: true });
       mkdirSync(join(repo, '.codex'), { recursive: true });
-      writeFileSync(claude, JSON.stringify({ permissions: { allow: ['Bash(git status:*)'] } }));
-      writeFileSync(codex, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo user' }] }] } }));
-      let report = run();
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-claude-settings')?.status).toBe('ok');
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-codex-hooks')?.status).toBe('ok');
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')).toBeUndefined();
-
-      writeFileSync(codex, JSON.stringify({ hooks: { Stop: [{ hooks: [
+      const claudeBytes = '{"env": sk_FAKE_SECRET_12345}';
+      const codexBytes = JSON.stringify({ hooks: { Stop: [{ hooks: [
         { type: 'command', command: 'echo user' },
         { type: 'command', command: ': repo-harness-managed-hook-v1; repo-harness-hook Stop --route default' },
-      ] }] } }));
-      writeFileSync(claude, '{ broken');
-      report = run();
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-codex-hooks')?.status).toBe('needs_agent');
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-claude-settings')?.detail).toContain('cannot inspect');
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')).toMatchObject({ targets: [claude, codex], reason: expect.stringContaining('by hand') });
-      expect(readFileSync(claude, 'utf8')).toBe('{ broken');
-      // JSON.parse quotes an identifier-shaped token of the file; neither renderer prints it (I1, #3164).
-      writeFileSync(claude, '{"env": sk_FAKE_SECRET_12345}');
-      const secret = run();
-      expect(secret.checks.find((entry) => entry.id === 'legacy.project-claude-settings')?.detail).toBe(`cannot inspect ${claude}: the file is not valid JSON`);
-      for (const asJson of [false, true]) expect(formatInitHook(secret, asJson)).not.toContain('sk_FAKE');
-      writeFileSync(claude, '{ broken');
-
-      // Issue 1650: outside a repository (cwd = $HOME) the same files are the user-level adapters.
-      rmSync(join(repo, '.git'), { recursive: true, force: true });
-      report = run();
-      for (const id of ['legacy.project-claude-settings', 'legacy.project-codex-hooks']) {
-        expect(report.checks.find((entry) => entry.id === id)).toMatchObject({ status: 'na', detail: `cwd is not in a git repository: ${repo}` });
-      }
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')).toBeUndefined();
-
-      // A repository rooted at HOME holds user-level adapters, so no project cleanup is offered.
-      initGitRepo(repo);
-      report = run(repo);
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-codex-hooks')).toMatchObject({ status: 'na', detail: `user-level adapter, not a project adapter: ${codex}` });
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')).toBeUndefined();
-
-      // A dotfiles layout: HOME links one adapter into the repository, so review stays manual.
-      mkdirSync(join(home, '.claude'), { recursive: true });
-      symlinkSync(claude, join(home, '.claude', 'settings.json'));
-      report = run();
-      expect(report.checks.find((entry) => entry.id === 'legacy.project-claude-settings')?.status).toBe('na');
-      const review = report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review');
-      expect(review).toMatchObject({ targets: [codex], reason: expect.stringContaining('review the targets manually') });
-      expect(review?.command).toBeUndefined();
+      ] }] } });
+      writeFileSync(claude, claudeBytes);
+      writeFileSync(codex, codexBytes);
+      const report = run();
+      expect(report.checks).toEqual(before.checks);
+      expect(report.agent_actions).toEqual(before.agent_actions);
+      for (const asJson of [false, true]) expect(formatInitHook(report, asJson)).not.toContain('sk_FAKE');
+      expect(readFileSync(claude, 'utf8')).toBe(claudeBytes);
+      expect(readFileSync(codex, 'utf8')).toBe(codexBytes);
+      expect(report.checks.some(row => row.id.startsWith('legacy.project-'))).toBe(false);
     });
   });
 

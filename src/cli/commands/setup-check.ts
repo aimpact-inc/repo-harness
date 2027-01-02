@@ -7,18 +7,16 @@
  * commands and risk notes.
  */
 
-import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import * as os from 'os';
-import { basename, dirname, join, resolve } from 'path';
+import { join, resolve } from 'path';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { shellQuote } from '../../core/shell-quote';
 import type { CheckStatus, DoctorPorts, DoctorReport, DoctorTarget } from './doctor';
 import type { StatusReport } from './status';
 import type { InstallTargetSpec } from './install';
-import { stripRepoHarnessManagedHooks } from '../../core/adoption/managed-hook-config';
 import type { ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
 import type { GlobalContextInspection } from '../installer/global-context';
 
@@ -29,8 +27,7 @@ export type InitHookCheckSource =
   | 'status'
   | 'doctor'
   | 'tooling'
-  | 'global-rules'
-  | 'legacy';
+  | 'global-rules';
 
 export interface InitHookCheck {
   id: string;
@@ -147,44 +144,6 @@ function targetLabel(target: 'codex' | 'claude'): string {
 
 function homeDir(env?: NodeJS.ProcessEnv): string {
   return env?.HOME ?? process.env.HOME ?? os.homedir();
-}
-
-const LEGACY_ADAPTER_CANDIDATES = ['.codex/hooks.json', '.claude/settings.json'] as const;
-
-/** Only these errors mean that the path, or a directory on it, does not exist. */
-const MISSING_PATH_CODES = new Set(['ENOENT', 'ENOTDIR']);
-
-/** The real path, or null when the path does not exist. Every other error (EACCES, ELOOP, ...) throws. */
-function realPathOrMissing(filePath: string): string | null {
-  try {
-    return realpathSync(filePath);
-  } catch (error) {
-    if (MISSING_PATH_CODES.has((error as NodeJS.ErrnoException).code ?? '')) return null;
-    throw error;
-  }
-}
-
-/**
- * The real identity of a file: its full real path (a final symlink is
- * followed), else its name under the real parent directory, else null when
- * the parent does not exist either, so no file is there to read.
- */
-function fileIdentity(filePath: string): string | null {
-  const real = realPathOrMissing(filePath);
-  if (real !== null) return real;
-  const directory = realPathOrMissing(dirname(filePath));
-  return directory === null ? null : join(directory, basename(filePath));
-}
-
-/**
- * True when the file is a user-level adapter (<home>/.claude/settings.json or
- * <home>/.codex/hooks.json) by real identity: a repository rooted at $HOME, or
- * a dotfiles repository whose file a home adapter links to. A path that
- * cannot be resolved throws, so callers fail closed.
- */
-function isUserLevelAdapter(filePath: string, home: string): boolean {
-  const identity = fileIdentity(filePath);
-  return identity !== null && LEGACY_ADAPTER_CANDIDATES.some((rel) => fileIdentity(join(home, rel)) === identity);
 }
 
 function verificationCommand(target: InitHookTarget, checkUpdates: boolean): string {
@@ -773,95 +732,6 @@ function toolingChecks(
   return checks;
 }
 
-/**
- * A project host config is a retired adapter only when it still holds a
- * repo-harness command. A config that cannot be read is not proven clean.
- */
-function legacyAdapterDetail(filePath: string): { readonly legacy: boolean; readonly text: string } {
-  if (!existsSync(filePath)) return { legacy: false, text: `not present: ${filePath}` };
-  let removed: number;
-  try {
-    const data = parseJsonText(readFileSync(filePath, 'utf8'), filePath) as { hooks?: unknown };
-    removed = stripRepoHarnessManagedHooks(data.hooks).removed.length;
-  } catch (error) {
-    return { legacy: true, text: `cannot inspect ${filePath}: ${error instanceof FileSyntaxError ? error.detail : (error as Error).message}` };
-  }
-  return removed > 0
-    ? { legacy: true, text: `legacy adapter config at ${filePath} holds ${removed} repo-harness hook command(s)` }
-    : { legacy: false, text: `no repo-harness hook command in ${filePath}` };
-}
-
-function legacyChecks(cwd: string, home: string, target: InitHookTarget, checkUpdates: boolean, actions: ActionLedger): InitHookCheck[] {
-  const ids = ['legacy.project-claude-settings', 'legacy.project-codex-hooks'] as const;
-  const { resolveRepoRoot } = require('../hook/runtime') as typeof import('../hook/runtime');
-  const repoRoot = resolveRepoRoot(cwd);
-  // Outside a repository, <cwd>/.claude and <cwd>/.codex can be the user-level adapters (cwd = $HOME).
-  if (repoRoot === null) {
-    return ids.map((id) => ({
-      id,
-      title: 'Retired repo-local host adapter config',
-      status: 'na',
-      source: 'legacy',
-      detail: `cwd is not in a git repository: ${cwd}`,
-    }));
-  }
-  const files = [
-    { id: ids[0], filePath: join(repoRoot, '.claude', 'settings.json') },
-    { id: ids[1], filePath: join(repoRoot, '.codex', 'hooks.json') },
-  ];
-  const title = 'Retired repo-local host adapter config';
-  const checks: InitHookCheck[] = [];
-  const present: string[] = [];
-  const presentChecks: string[] = [];
-  // A candidate that a user-level adapter owns, or that cannot be resolved apart from one, is not a project adapter.
-  let userLevelAdapter = false;
-  for (const entry of files) {
-    let userLevel: boolean;
-    try {
-      userLevel = isUserLevelAdapter(entry.filePath, home);
-    } catch (error) {
-      userLevelAdapter = true;
-      checks.push({ id: entry.id, title, status: 'needs_agent', source: 'legacy', detail: `cannot resolve ${entry.filePath}: ${(error as Error).message}` });
-      present.push(entry.filePath);
-      presentChecks.push(entry.id);
-      continue;
-    }
-    // A repository rooted at $HOME, or a dotfiles file behind a home adapter link, is the user-level adapter.
-    if (userLevel) {
-      userLevelAdapter = true;
-      checks.push({ id: entry.id, title, status: 'na', source: 'legacy', detail: `user-level adapter, not a project adapter: ${entry.filePath}` });
-      continue;
-    }
-    const detail = legacyAdapterDetail(entry.filePath);
-    checks.push({
-      id: entry.id,
-      title,
-      status: detail.legacy ? 'needs_agent' : 'ok',
-      source: 'legacy',
-      detail: detail.text,
-    });
-    if (detail.legacy) {
-      present.push(entry.filePath);
-      presentChecks.push(entry.id);
-    }
-  }
-
-  if (present.length > 0) {
-    addAction(actions, {
-      id: 'legacy.project-adapters.review',
-      status: 'needs_agent',
-      reason: userLevelAdapter
-        ? 'Repo-local host adapter configs are retired. A candidate is, or cannot be resolved apart from, a user-level adapter; review the targets manually.'
-        : 'Repo-local host adapter configs are retired; user-level adapters own runtime routing. Delete the repo-harness hook commands of each target by hand.',
-      requires_agent: true,
-      risk: 'These files may contain user-owned historical config; review the targets before cleanup.',
-      targets: present,
-      verification: verificationCommand(target, checkUpdates),
-    }, presentChecks);
-  }
-  return checks;
-}
-
 function summarize(checks: InitHookCheck[]): InitHookReport['summary'] {
   const summary = { ok: 0, warn: 0, fail: 0, na: 0, needs_agent: 0 };
   for (const check of checks) summary[check.status] += 1;
@@ -916,7 +786,6 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
     ...globalRulesChecks(target, piSelected, opts.env, sourceRoot, checkUpdates, actions),
     ...runtimeCapabilityChecks(toolingProbe.report, target, checkUpdates, actions),
     ...toolingChecks(toolingProbe.report, target, checkUpdates, actions, toolingProbe.error),
-    ...legacyChecks(cwd, homeDir(opts.env), target, checkUpdates, actions),
   ];
 
   const summary = summarize(checks);
