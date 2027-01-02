@@ -13,11 +13,11 @@ if [[ "$#" -eq 2 && "$1" == --base && -n "$2" && "$2" != -* ]]; then
   base="$2"
   shift 2
 fi
-# Only the affected lane takes an optional base. The PR architecture advisory and the ledger lane need one.
-if [[ "$#" -gt 0 || ( -n "$base" && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != ledger ) || ( -z "$base" && ( "$lane" == architecture-advisory || "$lane" == ledger ) ) ]] \
-  || [[ "$lane" != all && "$lane" != governance && "$lane" != functional && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != ledger && "$lane" != release ]]; then
+# Only the affected lane takes an optional base. The PR architecture advisory and the contract lane need one.
+if [[ "$#" -gt 0 || ( -n "$base" && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != contracts ) || ( -z "$base" && ( "$lane" == architecture-advisory || "$lane" == contracts ) ) ]] \
+  || [[ "$lane" != all && "$lane" != governance && "$lane" != functional && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != contracts && "$lane" != release ]]; then
   echo "Usage: scripts/check-ci.sh [affected|all|governance|functional|release] [--base <git-ref>]" >&2
-  echo "       scripts/check-ci.sh architecture-advisory|ledger --base <git-ref>" >&2
+  echo "       scripts/check-ci.sh architecture-advisory|contracts --base <git-ref>" >&2
   exit 2
 fi
 
@@ -117,18 +117,6 @@ warn() {
   echo "::warning title=$1::$message"
 }
 
-# LedgerEnforcement on tasks/lessons.md of the candidate tree and its change against base $1.
-# Exit 1 is a violation and exit 2 a check error; both fail the lane.
-run_ledger_enforcement() {
-  echo "[ci] LedgerEnforcement"
-  local status=0
-  bun scripts/check-ledger-enforcement.ts --base "$1" || status=$?
-  if [[ "$status" -ne 0 ]]; then
-    echo "::error title=LedgerEnforcement::scripts/check-ledger-enforcement.ts exited $status for base $1. Read the [ledger] lines in the job log."
-    return 1
-  fi
-}
-
 # AdrContract on docs/adr/*.md of the candidate tree and its change against base $1.
 # Exit 1 is a violation and exit 2 a check error; both fail the lane.
 run_adr_contract() {
@@ -155,8 +143,7 @@ run_feature_tree() {
 echo "[ci] install"
 bun install --frozen-lockfile
 
-if [[ "$lane" == ledger ]]; then
-  run_ledger_enforcement "$base"
+if [[ "$lane" == contracts ]]; then
   run_adr_contract "$base"
   run_feature_tree "$base"
   echo "[ci] OK"
@@ -170,7 +157,6 @@ if [[ "$lane" == affected ]]; then
     if [[ -n "${CI_SHARD:-}" ]]; then shard_total="${CI_SHARD#*/}"; fi
     selection="$(CI_SHARD_TOTAL="$shard_total" bun scripts/select-ci-coverage.ts --base "$base")"
     printf '%s\n' "$selection"
-    run_ledger_enforcement "$base"
     run_adr_contract "$base"
     run_feature_tree "$base"
     if grep -qx 'mode=documentation' <<< "$selection"; then

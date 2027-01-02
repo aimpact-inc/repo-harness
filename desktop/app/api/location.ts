@@ -78,6 +78,9 @@ export function boardRepository(item: string | null): string | null {
   return REGISTERED_REPOSITORY_ID.test(item) ? item : boardPlace(item)?.repository_id ?? null;
 }
 
+/** Home opens recorded playback; the ordinary board/factory stays live. */
+export const BOARD_REPLAY_LOCATION: WorkspaceLocation = { workspace: "board", module: null, item: "replay" };
+
 export function boardRepositoryLocation(repository_id: string): WorkspaceLocation {
   return { workspace: "board", module: null, item: repository_id };
 }
@@ -134,6 +137,7 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
   }
   if (name === "board") {
     if (parameter === undefined) return DEFAULT_LOCATION;
+    if (parameter === "replay" && rest.length === 0) return BOARD_REPLAY_LOCATION;
     if (rest.length === 0 && REGISTERED_REPOSITORY_ID.test(parameter)) return boardRepositoryLocation(parameter);
     const item = [parameter, ...rest].join("/");
     const place = boardPlace(item);

@@ -1,6 +1,7 @@
 import { Canvas, computed, effect, List, reduceMotion, signal, Text, token, untracked, View, type ViewRef } from "nsh";
-import type { DayEventKind, DayEventV1 } from "@rh/core/board/day";
+import type { BoardDayV1, DayEventKind, DayEventV1 } from "@rh/core/board/day";
 import { dayLine, eventsUntil, LINE_STAGES, type LineCard, type LineStage } from "@rh/core/board/day-line";
+import { CopyButton } from "../../components/CommandLine";
 import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
@@ -26,6 +27,24 @@ const EVENT_TONE: Readonly<Record<DayEventKind, StatusTone>> = {
   opened: "muted", work_started: "info", commit_observed: "muted", check_started: "muted", check_failed: "destructive", check_passed: "success",
   review_started: "info", review_returned: "destructive", review_passed: "success", merged: "success", closed: "muted",
 };
+
+/** Share the recorded interval, not the playback cursor or claims of complete activity. */
+export function recordedActivitySummary(day: BoardDayV1, stale: boolean, label: string): string {
+  const lines = day.events.filter(event => Date.parse(event.at) >= Date.parse(day.from) && Date.parse(event.at) <= Date.parse(day.to))
+    .map(event => `${localTimeWords(event.at, Date.parse(day.from))} · #${event.pull_request} · ${t(`line.event.${event.kind}` as OperatorMessageKey)}`);
+  return [
+    `${label} · ${localDay(Date.parse(day.from))}`,
+    t("factory.replay.asOf", { time: localTimeWords(day.to, Date.parse(day.from)) }),
+    t("factory.replay.status", { status: t(stale ? "factory.replay.stale" : "factory.replay.ready") }),
+    day.coverage.status === "measured"
+      ? t("factory.replay.coverage", { complete: day.coverage.complete, merged: day.coverage.merged })
+      : t("factory.replay.coverageUnknown", { reason: t(`factory.replay.coverage.${day.coverage.reason}`) }),
+    t("factory.replay.missing", { count: day.missing.length }),
+    ...day.missing.map(gap => `- ${gap.source} · ${gap.reason}${gap.pull_request === null ? "" : ` · #${gap.pull_request}`}`),
+    "",
+    ...(lines.length ? lines : [t("factory.replay.empty")]),
+  ].join("\n");
+}
 
 function eventWords(event: DayEventV1): string {
   const words = t(`line.event.${event.kind}` as OperatorMessageKey);
@@ -263,6 +282,8 @@ export function FactoryLine(props: {
         <If when={!props.campus}>
           <Text testID="line-preview" class="text-xs text-warning-text">{t("line.preview")}</Text>
           <Text testID="line-repo" class="text-sm font-medium text-foreground">{props.repositories.find((r) => r.id === current())?.label ?? ""}</Text>
+          <If when={day()}>{snapshot => <CopyButton testID="line-copy-summary" label={t("factory.replay.copy")}
+            value={recordedActivitySummary(snapshot(), read().state === "stale", props.repositories.find(r => r.id === current())?.label ?? snapshot().repository)} />}</If>
         </If>
         <If when={props.campus}>
           <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.update((v) => !v)}>

@@ -51,6 +51,11 @@ function NativeParameters(props:{
   </View>;
 }
 
+function nativeModelLabel(model:string|null):string {
+  // A missing configured model is not proof of the effective native default.
+  return model===null?t("tools.subagents.modelUnknown"):t("tools.subagents.model",{model});
+}
+
 function HarnessDeclarations(props: { readonly harness: "claude" | "codex"; readonly rows: readonly NativeAgent[] | null; readonly parameters: NativeSubagentsV1["parameters"] }) {
   return (
     <Card size="sm" class="gap-3" testID={`native-subagents-${props.harness}`}>
@@ -66,7 +71,7 @@ function HarnessDeclarations(props: { readonly harness: "claude" | "codex"; read
                 <Text class="text-sm font-medium text-foreground">{row().id}</Text>
                 <Badge variant={row().configured_state === "unknown" ? "outline" : "secondary"}>{t(`tools.subagents.state.${row().configured_state}`)}</Badge>
               </View>
-              <Text class="text-xs text-muted-foreground">{row().model === null ? t("tools.subagents.modelUnknown") : t("tools.subagents.model", {model:row().model})} · {t(`tools.subagents.source.${row().source}`)}</Text>
+              <Text class="text-xs text-muted-foreground">{nativeModelLabel(row().model)} · {t(`tools.subagents.source.${row().source}`)}</Text>
               <If when={row().description_configured}><Text class="text-xs text-muted-foreground">{t("tools.subagents.descriptionConfigured")}</Text></If>
             </View>}
           </Each>

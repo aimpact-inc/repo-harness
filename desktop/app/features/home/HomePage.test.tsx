@@ -23,6 +23,12 @@ const openHome = (post: Post, options: OpenOptions = {}): Promise<App> => open("
 const said = (app: App) => app.texts().join("\n");
 
 describe("Home on live reads", () => {
+  test("Home opens the distinct recorded replay route without changing project", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.press("id:home-open-replay");
+    await app.waitFor("text:#board/replay");
+  });
+
   test("a local schedule switches from date plus clock to clock only at New Year", () => {
     const next = new Date(2027, 0, 1, 8, 30).getTime();
     expect(localTimeWords(next, new Date(2026, 11, 31, 23, 59).getTime())).toBe("2027-01-01 08:30");
@@ -103,7 +109,7 @@ describe("Home on live reads", () => {
     await app.press("id:zh");
     const ringed = (id: string) => app.viewStyle(`id:${id}`)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0) === true;
     for (const id of [
-      "home-open-chat", "home-stat-waits", "home-stat-seats", "home-stat-merged",
+      "home-open-chat", "home-open-replay", "home-stat-waits", "home-stat-seats", "home-stat-merged",
       `home-wait-pane-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
     ]) {
       await app.keyboard.press("tab");
@@ -228,6 +234,22 @@ describe("Home on live reads", () => {
     expect(said(app)).toContain("0 of 2 repositories reported");
     expect(said(app)).not.toContain("private");
     expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
+  });
+
+  test("only active Factory opts into 3-second local observations then restores the ordinary read",async()=>{
+    const bodies:string[]=[];
+    const app=await openHome((path,body)=>{if(path==="/api/v1/home/bbs")bodies.push(body);return ok(HOME_BOARD);});
+    await app.waitUntil(()=>bodies.length===1);
+    expect(bodies).toEqual(["{}"]);
+    await app.press("id:factory-active");
+    await app.waitUntil(()=>bodies.includes('{"factory":true}'));
+    await app.wait(3200);
+    expect(bodies.filter(body=>body==='{"factory":true}').length).toBeGreaterThanOrEqual(2);
+    await app.press("id:factory-active");
+    await app.waitUntil(()=>bodies.at(-1)==="{}");
+    const count=bodies.length;
+    await app.wait(3200);
+    expect(bodies.length).toBe(count);
   });
 
   test("a stopped message service is named one time with its command, and nothing reads zero", async () => {

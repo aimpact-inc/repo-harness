@@ -114,6 +114,8 @@ export interface BbsCardV1 extends BbsCountsV1 {
 }
 
 export interface BbsHomeV1 {
+  /** Present only on an explicit live Factory read. */
+  readonly factory?: import('./factory').FactoryLiveV1;
   readonly status: string;
   readonly repositories: readonly BbsCardV1[];
   readonly owner_waits: readonly BbsWaitV1[];
