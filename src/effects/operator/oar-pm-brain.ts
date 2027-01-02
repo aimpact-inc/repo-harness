@@ -1,3 +1,4 @@
+import { verifyPmAttachments } from '../board/pm-attachment-files';
 // The same deterministic PM attempt uses actual OAR registry/probe and one isolated session.
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -37,7 +38,7 @@ interface OarPmPorts {
   readonly registry: { get(id: string): RuntimePort | undefined };
   readonly capabilities: (runtime: RuntimePort, installation: AvailableInstallation) => ReturnType<OarProcessBundle['installedSessionCapabilities']>;
   readonly serve: typeof serveHostTools;
-  readonly prompt: (session: Session, context: string, options: { inputId: string; signal: AbortSignal; timeoutMs: number }) => Promise<PromptRun>;
+  readonly prompt: (session: Session, context: string, options: { inputId: string; signal: AbortSignal; timeoutMs: number; images?: readonly {path:string;mediaType?:string}[] }) => Promise<PromptRun>;
   readonly open_ms?: number;
   readonly cleanup_ms?: number;
 }
@@ -165,6 +166,7 @@ export async function eligibleOarPmRuntime(input: PmBrainInput, ports?: OarPmPor
   if (installation.kind !== 'available') return { reason: installation.kind === 'not_found' ? 'oar_installation_not_found' : 'oar_installation_unsupported' } as const;
   try {
     const caps = ports.capabilities(runtime, installation);
+    if (input.attachments?.some(file=>/\.(?:png|jpe?g|gif|webp)$/iu.test(file.name)) && caps.images!==true) return { reason: 'oar_image_input_unsupported' } as const;
     if (!caps.mcpTransports?.includes('http')) return { reason: 'oar_mcp_transport_unverified' } as const;
     if (['appendSystemPrompt', 'mcpServers', 'mcpServerCredentials', ...(input.approvals==='host'?['approvals']:[]), ...(Object.keys(env).length ? ['env'] : [])].some(option => Object.hasOwn(caps.refusedSessionOptions ?? {}, option)))
       return { reason: 'oar_required_option_refused' } as const;
@@ -220,6 +222,9 @@ function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> {
 export async function runOarPmBrain(input: PmBrainInput, ports?: OarPmPorts): Promise<PmBrainResult> {
   if (!parseOperatorRequestId(input.attempt_id)) return prior('oar_input_identity_invalid');
   if (input.signal.aborted) return prior('cancelled_before_launch');
+  let files:ReturnType<typeof verifyPmAttachments>;
+  try {files=verifyPmAttachments(input.env??process.env,input.attachments??[]);}catch{return prior('pm_attachment_unavailable');}
+  const refreshAttachments=()=>{try{files=verifyPmAttachments(input.env??process.env,input.attachments??[]);return true;}catch{return false;}};
   let sdk: OarProcessBundle;
   try { sdk = await loadOarProcessBundle(); } catch { return prior('oar_bundle_unavailable'); }
   ports ??= defaultPorts(sdk);
@@ -303,11 +308,14 @@ export async function runOarPmBrain(input: PmBrainInput, ports?: OarPmPorts): Pr
         while (!opening.aborted && !served.listed() && !nativeAsk) await Bun.sleep(20);
         if (nativeAsk) result = unknown('oar_native_request_observed');
         else if (opening.aborted || !served.listed()) result = prior('oar_tool_binding_unverified');
+        else if (files.some(file=>file.mime!==null) && owned.capabilities.images!==true) result=prior('oar_image_input_unsupported');
+        else if (!refreshAttachments()) result=prior('pm_attachment_unavailable');
         else if (input.before_submit !== undefined && !input.before_submit()) result = prior('pm_scope_changed');
         else {
+          const images=files.flatMap(file=>file.mime===null?[]:[{path:file.path,mediaType:file.mime}]);
           invoked = true;
           const turn = AbortSignal.any([input.signal, ask.signal, AbortSignal.timeout(input.timeout_ms ?? 15 * 60_000)]);
-          const run = await within(ports.prompt(owned, input.context, { inputId: input.attempt_id, signal: turn, timeoutMs: input.timeout_ms ?? 15 * 60_000 }), turn);
+          const run = await within(ports.prompt(owned, input.context, { inputId: input.attempt_id, signal: turn, timeoutMs: input.timeout_ms ?? 15 * 60_000, ...(images.length?{images}:{}) }), turn);
           if (run?.kind==='ended' && holds.size>0) {
             // A turn cannot complete around an outstanding approval. A verified answer callback may still be writing its durable receipt.
             if([...holds.values()].some(entry=>!entry.answering))markedAsk();

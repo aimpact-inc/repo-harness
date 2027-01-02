@@ -989,7 +989,6 @@ export class MailboxStore {
     const mailHeads=this.db.query<Pick<PmInputScope,'repository_id'|'repo_key'>,[]>(`SELECT i.repository_id,i.repo_key FROM pm_inboxes i
       WHERE EXISTS (SELECT 1 FROM messages m WHERE m.recipient_kind='pm_inbox' AND m.recipient_repository_id=i.repository_id
         AND m.state='queued' AND m.pm_input_request_id IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.repository_id=i.repository_id AND a.role='orchestrator' AND a.status='active')
       ORDER BY i.repository_id`).all().filter(row=>this.firstUnsettledPmInput(row.repository_id)===null);
     return inputHeads.concat(mailHeads);
   }
@@ -1300,6 +1299,20 @@ export class MailboxStore {
       }
       return true;
     })();
+  }
+
+  /** All durable inputs, including parked and unresolved attempts, keep their snapshots.
+   * Unreadable rows fail closed: do not reclaim any snapshot based on partial evidence. */
+  referencedPmAttachments(): ReadonlySet<string> | null {
+    const ids=new Set<string>();
+    const rows=this.db.query<{payload:string;payload_sha256:string},[]>("SELECT payload,payload_sha256 FROM pm_inputs WHERE payload IS NOT NULL").all();
+    for(const row of rows)try {
+      if(sha256Prefixed(row.payload)!==row.payload_sha256)return null;
+      const raw:unknown=JSON.parse(row.payload);
+      if(!isRecord(raw))return null;
+      if(Object.hasOwn(raw,'attachments'))for(const file of decodePmChatMessage(raw).attachments??[])ids.add(file.id);
+    }catch{return null;}
+    return ids;
   }
 
   /** Supervisor-owned retention. Only exact old, verified completion loses conversational text. */

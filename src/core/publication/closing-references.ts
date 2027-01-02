@@ -15,7 +15,7 @@ export interface LinkedClosingReferences {
 }
 
 export type ClosingReferenceCheck =
-  | { readonly ok: true; readonly references: readonly string[] }
+  | { readonly ok: true; readonly references: readonly string[]; readonly linked_only?: readonly string[] }
   | { readonly ok: false; readonly code: 'closing_references_incomplete'; readonly message: string }
   | {
     readonly ok: false;
@@ -64,6 +64,14 @@ export function parseClosingReferences(repository: string, text: string): Parsed
   return { references: [...references].sort(), unsupported: [...unsupported].sort() };
 }
 
+/** Append `Closes owner/repo#N` trailers for verified linked-only closing references. */
+export function appendClosingTrailers(commitBody: string, linkedOnly: readonly string[]): string {
+  if (linkedOnly.length === 0) return commitBody;
+  const trailers = linkedOnly.map((reference) => `Closes ${reference}`).join('\n');
+  const trimmed = commitBody.trimEnd();
+  return trimmed === '' ? trailers : `${trimmed}\n\n${trailers}`;
+}
+
 /** Compare the commit message references with the provider's closing links. */
 export function checkClosingReferences(input: {
   readonly repository: string;
@@ -79,7 +87,7 @@ export function checkClosingReferences(input: {
   const linked = new Set(input.linked.references.map((reference) => qualified(reference.repository, reference.number)));
   const messageOnly = [...fromMessage].filter((reference) => !linked.has(reference)).sort();
   const linkedOnly = [...linked].filter((reference) => !fromMessage.has(reference)).sort();
-  if (messageOnly.length > 0 || linkedOnly.length > 0 || parsed.unsupported.length > 0) {
+  if (messageOnly.length > 0 || parsed.unsupported.length > 0) {
     const unsupported = parsed.unsupported.length > 0
       ? `; closing keywords name unsupported targets [${parsed.unsupported.join(', ')}]`
       : '';
@@ -92,5 +100,8 @@ export function checkClosingReferences(input: {
       unsupported: parsed.unsupported,
     };
   }
-  return { ok: true, references: parsed.references };
+  const allReferences = [...new Set([...parsed.references, ...linked])].sort();
+  return linkedOnly.length > 0
+    ? { ok: true, references: allReferences, linked_only: linkedOnly }
+    : { ok: true, references: allReferences };
 }

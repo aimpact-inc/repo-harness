@@ -832,7 +832,7 @@ describe('setup check command', () => {
             install_command: 'install-advisory-tool',
             upgrade_command: 'upgrade-advisory-tool',
           },
-          archctx: { name: 'archctx', required: false, status: 'present', path_copy: { relation: 'unrelated', fix_command: null, fix_note: 'Remove it with its owner.' } },
+          archctx: { name: 'archctx', required: false, status: 'present', managed: { status: 'present' }, path_copy: { relation: 'unrelated' }, reason: 'Independent PATH copy left unchanged.' },
         }),
       });
 
@@ -840,11 +840,19 @@ describe('setup check command', () => {
       expect(check?.status).toBe('ok');
       expect(check?.detail).toContain('optional');
       expect(report.agent_actions.find((entry) => entry.id.startsWith('tooling.advisory_tool.'))).toBeUndefined();
-      expect(report.checks.find(entry => entry.id === 'tooling.archctx')?.status).toBe('fail');
-      const action = report.agent_actions.find(entry => entry.id === 'tooling.archctx.path-copy');
-      expect(action?.command).toBeUndefined();
-      expect(action?.reason).toContain('Remove it with its owner.');
-      expect(report.status).toBe('blocked');
+      expect(report.checks.find(entry => entry.id === 'tooling.archctx')).toMatchObject({ status: 'ok', detail: expect.stringContaining('Independent PATH copy left unchanged.') });
+      expect(report.agent_actions.find(entry => entry.id.startsWith('tooling.archctx.'))).toBeUndefined();
+      expect(report.status).not.toBe('blocked');
+
+      const unavailable = runInitHook(CLI_PORTS.doctor, {
+        cwd: repo, target: 'codex', env: { ...process.env, HOME: home },
+        statusReport: baseStatusReport(), doctorReport: baseDoctorReport(),
+        toolingReport: baseToolingReport({
+          archctx: { name: 'archctx', status: 'present', managed: { status: 'invalid' }, path_copy: { relation: 'unrelated' }, reason: 'Managed archctx is not usable: missing package-local binary.' },
+        }),
+      });
+      expect(unavailable.checks.find(entry => entry.id === 'tooling.archctx')).toMatchObject({ status: 'warn', detail: expect.stringContaining('missing package-local binary') });
+      expect(unavailable.agent_actions.find(entry => entry.id === 'tooling.archctx.path-copy')).toBeUndefined();
     });
   });
 

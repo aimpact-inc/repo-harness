@@ -316,6 +316,21 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(true);
   });
 
+  test("adds native snapshot descriptors, removes one and sends the other without exposing source paths", async () => {
+    const a={id:"00000000-0000-4000-8000-000000000010",name:"a.png",bytes:10,sha256:"sha256:"+"a".repeat(64)};
+    const b={id:"00000000-0000-4000-8000-000000000011",name:"plan v2.pdf",bytes:20,sha256:"sha256:"+"b".repeat(64)};
+    const app=await open("./Direction.fixture.tsx",{...OPEN,modules:{"repo-harness-native":{"OperatorHost.chooseAttachments":()=>({ok:true,cancelled:false,value:JSON.stringify([a,b])})}}});
+    await app.waitFor("id:pm-attach");await app.press("id:pm-attach");
+    await app.waitFor(`id:pm-remove-attachment-${b.id}`);
+    await app.press(`id:pm-remove-attachment-${a.id}`);
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${a.id}`));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${b.id}`));
+    expect(app.texts().join(" ")).toContain("plan v2.pdf");
+    expect(app.texts().join(" ")).not.toContain("a.png");
+    expect(app.shows(`id:pm-remove-attachment-${b.id}`)).toBe(false);
+  });
+
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
     const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");
@@ -564,7 +579,7 @@ describe("Desktop direction board", () => {
     await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
     await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
     await app.waitFor("id:pm-goal-follow-up");
-    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up not confirmed.");
+    expect(app.texts().join("\n")).toContain("Goal saved.");
     expect(app.shows("id:pm-goal-save")).toBe(false);
     expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.press("id:pm-toggle");
@@ -577,6 +592,42 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-M1");
   });
 
+  test("shows the last board with the time of GitHub's last answer, and says when a change is still to go there", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas-node-G");
+    expect(app.texts().join("\n")).toContain("Last synced");
+    expect(app.shows("id:direction-choices-open")).toBe(false);
+    await app.press("id:fixture-waiting");
+    await app.waitUntil(() => app.texts().join("\n").includes("Saved on this computer, not on GitHub yet"));
+    expect(app.shows("id:direction-canvas-node-G")).toBe(true);
+    // A report without an answer goes out again only by a press.
+    await app.press("id:direction-choices-open");
+    await app.waitFor("id:direction-choice-goal-again");
+    expect(app.shows("id:direction-choice-goal-drop")).toBe(false);
+    await app.press("id:direction-choice-goal-again");
+    await app.waitUntil(() => !app.shows("id:direction-choices-open"));
+  });
+
+  test("the owner takes one of two versions, and words that cannot be public only leave", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.press("id:fixture-choices");
+    await app.waitFor("id:direction-choices-open");
+    await app.press("id:direction-choices-open");
+    await app.waitFor("id:direction-choice-goal-mine");
+    const texts = app.texts().join("\n");
+    expect(texts).toContain("One person steers.");
+    expect(texts).toContain("P14 Manual trial");
+    expect(texts).toContain("Taken off the board");
+    expect(app.shows("id:direction-choice-order-mine")).toBe(false);
+    await app.press("id:direction-choice-goal-mine-keep");
+    await app.waitUntil(() => !app.shows("id:direction-choice-goal"));
+    expect(app.texts()).toContain("60 mine");
+    await app.press("id:direction-choice-order-drop");
+    await app.waitUntil(() => !app.shows("id:direction-choice-order"));
+    await app.press("id:direction-choice-item-theirs-keep");
+    await app.waitUntil(() => !app.shows("id:direction-choices-open"));
+  });
+
   test("a drag on the line beside the conversation changes its width", async () => {
     const app = await openBoard();
     const width = () => app.layout("id:pm-chat")!.width;
@@ -585,7 +636,7 @@ describe("Desktop direction board", () => {
     expect(Math.round(width() - before)).toBe(120);
   });
 
-  test("distinguishes accepted goal follow-up from completion", async () => {
+  test("says that the PM goes on with a saved goal only where there is a PM", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.press("id:fixture-goal-accepted");
     await app.waitFor("id:direction-canvas-node-G");
@@ -594,7 +645,7 @@ describe("Desktop direction board", () => {
     await app.type("id:pm-goal-input", "A confirmed goal edit.");
     await app.press("id:pm-goal-save");
     await app.waitFor("id:pm-goal-follow-up");
-    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up accepted.");
+    expect(app.texts().join("\n")).toContain("Goal saved. The PM compares the entries with it.");
     expect(app.shows("id:pm-goal-editor")).toBe(false);
     expect(app.shows("id:pm-turn-1")).toBe(false);
   });

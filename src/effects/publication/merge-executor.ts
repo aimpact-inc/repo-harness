@@ -21,7 +21,7 @@ import {
   type PolicyFileAtRef,
   type PublicationPolicy,
 } from '../../core/publication/acceptance-merge-policy';
-import { checkClosingReferences } from '../../core/publication/closing-references';
+import { appendClosingTrailers, checkClosingReferences } from '../../core/publication/closing-references';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import type { MergeReadinessBlockerV1 } from '../../core/publication/merge-readiness';
@@ -568,7 +568,8 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
       message => { throw new Refusal('provider_data_incomplete', message); });
   const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });
   if (!closing.ok) throw new Refusal(closing.code, closing.message);
-  return { target, headline, base_ref: defaultBranch, gating };
+  const commitBody = appendClosingTrailers(target.body, closing.linked_only ?? []);
+  return { target: commitBody === target.body ? target : { ...target, body: commitBody }, headline, base_ref: defaultBranch, gating };
 }
 
 /** The response or the error readback names the merge commit. Returns null for a proven rejection. */

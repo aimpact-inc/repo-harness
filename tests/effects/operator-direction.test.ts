@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
-import { startDirectionCollector, type DirectionCollectorHandle, type DirectionRepositoryCache } from '../../src/effects/operator/direction-collector';
+import { startDirectionCollector, type DirectionCollectorHandle, type DirectionCollectorOptions, type DirectionRepositoryCache } from '../../src/effects/operator/direction-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
+import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
 const cleanup: string[] = [];
@@ -16,6 +17,11 @@ afterEach(async () => {
   for (const collector of collectors.splice(0)) await collector.close();
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+const collect = (options: DirectionCollectorOptions) => {
+  const store = createWhiteboardStore(options);
+  return startDirectionCollector(options, ({ id, signal }) => store.read(id, signal));
+};
 
 const AT = '2026-12-30T01:00:00.000Z';
 const issue = (number: number, repository = 'owner/repo') =>
@@ -39,7 +45,7 @@ async function read(f: ReturnType<typeof fixture>, answer: unknown, ...name: [gi
     calls.push({ argv: [command, ...argv], cwd: options.cwd });
     return answer === null ? { ok: false, code: 'failed' } : { ok: true, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer) };
   };
-  const handle = startDirectionCollector({ env: f.env, read_github: () => github, run_process: run, now: () => new Date(AT) });
+  const handle = collect({ env: f.env, read_github: () => github, run_process: run, now: () => new Date(AT) });
   collectors.push(handle);
   const first = handle.read(f.id);
   await handle.settled();
@@ -94,7 +100,7 @@ test('serves a board while the read of another repository still runs', async () 
   writeFileSync(join(f.home, 'registered-repos.json'), JSON.stringify(registry));
   const held = Promise.withResolvers<void>();
   const asked = Promise.withResolvers<void>();
-  const handle = startDirectionCollector({
+  const handle = collect({
     env: f.env, now: () => new Date(AT),
     read_github: id => (id === f.id ? 'owner/repo' : `owner/${slow}`),
     run_process: async (_command, argv) => {
@@ -154,7 +160,7 @@ test('an answer ends with its registration and with the GitHub name that it was 
   let name = 'owner/repo';
   const asked: string[] = [];
   const held = Promise.withResolvers<void>();
-  const handle = startDirectionCollector({
+  const handle = collect({
     env: f.env, now: () => new Date(AT), interval_ms: 1,
     read_github: id => (id === f.id ? name : undefined),
     run_process: async () => {

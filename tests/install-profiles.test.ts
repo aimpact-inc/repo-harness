@@ -1573,7 +1573,7 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['board dispatch', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['board dispatch', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();

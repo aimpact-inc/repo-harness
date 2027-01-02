@@ -1,6 +1,6 @@
 import { projectBoardDay, type BoardDayV1, type DayCheckV1, type DayLaunchV1, type DayPullRequestV1 } from '../../core/board/day';
 import { decodeReaders } from '../../core/evidence/decode-readers';
-import { readLifecycleIndex } from './board-snapshot/lifecycle-index';
+import { readLifecycleIndex, type IndexedEvent, type SeatLifecycleEvent } from './board-snapshot/lifecycle-index';
 import { BoardCollectError, readGhJsonAsync, runGhAsync, type GhAsyncInput } from './collect-gh';
 import { withGhSlot } from '../process-budget';
 import { runGraphql } from './collect-graphql';
@@ -10,8 +10,14 @@ const DAY_MS = 86_400_000;
 /** An older day needs more pages, because GitHub can search only by the last update. */
 export const BOARD_DAY_MAX_AGE_DAYS = 7;
 
-const MERGED_QUERY = `query($search: String!) {
-  search(query: $search, type: ISSUE, first: 100) { issueCount nodes { ... on PullRequest { number } } }
+// GitHub search exposes at most 1,000 results; a larger or incomplete
+// result cannot be an independent coverage denominator.
+const MERGED_PAGE_SIZE = 100;
+const MERGED_PAGE_LIMIT = 10;
+const MERGED_QUERY = `query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: ${MERGED_PAGE_SIZE}, after: $after) {
+    issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number } }
+  }
 }`;
 
 const DAY_QUERY = `query($search: String!, $after: String) {
@@ -104,11 +110,29 @@ export function dayWindow(date: string | undefined, now: Date): { readonly from:
 
 /** The pull requests that merged in the window, by any author; null when GitHub did not return all of them. */
 async function mergedNumbers(input: GhAsyncInput, repository: string, from: Date, to: Date): Promise<number[] | null> {
-  const found = record(record(await runGraphql(args => withGhSlot(() => runGhAsync(input, args), input.signal), MERGED_QUERY, [
-    { key: 'search', value: `repo:${repository} is:pr is:merged merged:${from.toISOString()}..${to.toISOString()}` },
-  ]), 'answer').search, 'search');
-  const numbers = d.array(found.nodes, 'search').map(node => d.count(record(node, 'pull request').number, 'pull request'));
-  return d.count(found.issueCount, 'search') === numbers.length ? numbers : null;
+  const search = `repo:${repository} is:pr is:merged merged:${from.toISOString()}..${to.toISOString()}`;
+  let after: string | null = null, total: number | null = null;
+  const numbers = new Set<number>(), cursors = new Set<string>();
+  for (let page = 0; page < MERGED_PAGE_LIMIT; page += 1) {
+    const found = record(record(await runGraphql(args => withGhSlot(() => runGhAsync(input, args), input.signal), MERGED_QUERY, [
+      { key: 'search', value: search }, ...(after === null ? [] : [{ key: 'after', value: after }]),
+    ]), 'answer').search, 'search');
+    const count = d.count(found.issueCount, 'search');
+    if (count > MERGED_PAGE_SIZE * MERGED_PAGE_LIMIT || (total !== null && count !== total)) return null;
+    total = count;
+    for (const node of d.array(found.nodes, 'search')) {
+      const number = d.count(record(node, 'pull request').number, 'pull request');
+      if (number === 0 || numbers.has(number)) return null;
+      numbers.add(number);
+    }
+    const info = record(found.pageInfo, 'page');
+    const more = d.bool(info.hasNextPage, 'page');
+    if (!more) return numbers.size === total ? [...numbers] : null;
+    if (numbers.size >= total || typeof info.endCursor !== 'string' || !info.endCursor || cursors.has(info.endCursor)) return null;
+    after = info.endCursor;
+    cursors.add(after);
+  }
+  return null;
 }
 
 /** One read of GitHub and of the lifecycle index for one day. It stores nothing and it does not poll. */
@@ -120,10 +144,18 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
   if (input.expected_repository !== undefined && repository.toLowerCase() !== input.expected_repository) throw new BoardCollectError('the local GitHub repository changed');
   const search = `repo:${repository} is:pr updated:>=${from.toISOString()} created:<=${to.toISOString()}`;
-  const merged = await mergedNumbers(input, repository, from, to);
+  // The unfinished day can never be measured. Do not spend API quota on a
+  // denominator that the coverage contract cannot use.
+  const merged = finished ? await mergedNumbers(input, repository, from, to) : null;
   const launches: DayLaunchV1[] = [];
-  const events = readLifecycleIndex(repositoryId, input.env ?? process.env) ?? [];
+  let events: IndexedEvent[] = [], writersUnavailable = false;
+  try { events = readLifecycleIndex(repositoryId, input.env ?? process.env) ?? []; }
+  catch (error) {
+    if (!(error instanceof BoardCollectError)) throw error;
+    writersUnavailable = true;
+  }
   const receipts = new Map<string,DayLaunchV1 | null>();
+  const links = new Map<string,(IndexedEvent & SeatLifecycleEvent) | null>();
   for (const event of events) {
     if (event.kind !== 'seat.lifecycle') continue;
     if (event.phase === 'started' && event.start_receipt) {
@@ -133,11 +165,24 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
         const prior = receipts.get(receipt);
         if (prior === null || JSON.stringify(prior) !== JSON.stringify(fact)) receipts.set(receipt,null);
       } else receipts.set(receipt,fact);
+    } else if (event.phase === 'linked' && event.start_receipt) {
+      const receipt=event.start_receipt.id;
+      const prior=links.get(receipt);
+      if (!links.has(receipt)) links.set(receipt,event);
+      else if (prior===null || JSON.stringify(prior)!==JSON.stringify(event)) links.set(receipt,null);
     } else if (event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
       launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
     }
   }
-  for (const fact of receipts.values()) if (fact !== null) launches.push(fact);
+  for (const [receipt,fact] of receipts) {
+    if (fact===null) continue;
+    if (fact.pull_request!==null) { launches.push(fact); continue; }
+    const link=links.get(receipt);
+    if (link && link.seat===fact.seat && link.start_receipt?.runtime===fact.runtime
+      && link.issues[0]===fact.issues[0] && Date.parse(link.at)>=Date.parse(fact.at)) {
+      launches.push({...fact,pull_request:link.pr,linked_at:link.at});
+    }
+  }
   const pulls = new Map<number, DayPullRequestV1>();
   const readSearch = async (query: string): Promise<boolean> => {
     let after: string | null = null;
@@ -159,5 +204,5 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   const changedTruncated = await readSearch(search);
   // Open work does not disappear simply because it had no updates this day.
   const openTruncated = await readSearch(`repo:${repository} is:pr is:open created:<=${to.toISOString()}`);
-  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, merged, day_finished: finished });
+  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, writers_unavailable: writersUnavailable, merged, day_finished: finished });
 }
