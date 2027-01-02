@@ -3,7 +3,8 @@ import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { sha256Hex } from '../../evidence/sha256';
 import { A12_NO_PR_MS } from '../attention-constants';
-import { planOrderUnits, type PlanBlockV3 } from '../plan-block';
+import { planOrderUnits } from '../plan-block';
+import type { DispatchPlanShape } from './dispatch';
 import { redactReviewInputText } from '../../security/review-input-redaction';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
@@ -110,7 +111,7 @@ export interface DispatchInputDocumentV1 {
   readonly route_class: RoutingClass; readonly tier: BoardTier | null; readonly branch: string;
   readonly claim_urls: readonly DispatchClaimUrlV1[];
   readonly dispatched_at?: string | null;
-  readonly plan: PlanBlockV3; readonly plan_comment_url?: string | null;
+  readonly plan: DispatchPlanShape; readonly plan_comment_url?: string | null;
   readonly parent_comments?: BoardCommentPageV1 | null;
   readonly issues: readonly DispatchIssueDocumentV1[]; readonly adr_paths: readonly string[];
 }

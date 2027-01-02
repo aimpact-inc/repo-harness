@@ -1,10 +1,6 @@
 import { ROLE_SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from '../seats-settings';
 import { executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
 
-/** The seat limit without a plan: at most 8 active writer seats (`orchestrator.md`, seat limits). */
-export const ISSUE_FLOW_WORKER_LIMIT = 8;
-/** Total live worker seats per parent: twice the busy target so waiting (`done`/`idle`) workers can coexist up to 16. */
-export const ISSUE_FLOW_LIVE_WORKER_LIMIT = ISSUE_FLOW_WORKER_LIMIT * 2;
 export const REVIEW_SEATS = new Set<string>(ROLE_SEAT_IDS.filter(isReviewSeat));
 
 const HC_STATUS_WORDS = ['working', 'blocked', 'error', 'done', 'idle'] as const;
