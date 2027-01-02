@@ -348,7 +348,11 @@ describe("NSH desktop shell rendering", () => {
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);
     await app.press("id:nav-item-chat");
-    expect(app.shows("id:whiteboard-no-repository")).toBe(true);
+    // Normal Bot chat follows the remembered/selected repository, not an
+    // empty Worker conversation. Only an explicit Worker Thread opens that page.
+    await app.waitFor("id:project-pm-page");
+    expect(app.shows("id:pm-chat")).toBe(true);
+    expect(app.shows("id:whiteboard-no-repository")).toBe(false);
     expect(app.shows("id:conversation-page")).toBe(false);
 
     await app.press("id:locale-toggle");
