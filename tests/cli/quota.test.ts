@@ -1595,12 +1595,12 @@ ${options.hcScript}
     expect(existsSync(lifecycleIndexPath(1, f.env))).toBe(true);
     expect(piCalls()).toEqual([]);
 
-    // Unlabeled Pi launch: no hc get check.
+    // Unlabeled Pi launch: no hc get check or retired Fleet package-list probe.
     writeFileSync(f.hcLog, '');
     const unlabeled = f.runLaunch(['worker-pi-astra-medium', '--cwd', f.repo, '--task', 'No labels', '--json']);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
     expect(f.readLog(f.hcLog)).toEqual([]);
-    expect(piCalls()).toEqual([{ id: 'pi', call: 'list', cwd: f.repo }]);
+    expect(piCalls()).toEqual([]);
 
     // Non-Pi labeled launch (reviewer defaults to claude): no hc get check (only reviewPreferredWorkers hc ls).
     writeFileSync(f.hcLog, '');
