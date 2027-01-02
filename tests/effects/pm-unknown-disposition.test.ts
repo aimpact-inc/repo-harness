@@ -32,6 +32,9 @@ test('native completion can justify only exact typed unknown abandonment, preser
     store.recoverPmInputs();
     const original=store.readPmInput(scope,input.request_id)!;
     expect(original).toMatchObject({state:'unknown',blocked_reason:'outcome_unknown',settlement:{state:'unknown',reason:'supervisor_restart',cleanup:'unknown'}});
+    expect(original.settled_at).not.toBeNull();
+    const settledAt=Date.parse(original.settled_at!);
+    const decisionAt=new Date(settledAt+1).toISOString();
     expect(store.claimPmInput(scope,randomUUID())).toBeNull();
     expect(store.claimPmInput(other,randomUUID())?.request_id).toBe(otherId);
     const preview=store.previewPmUnknownDisposition(scope,github,targetOf(input));
@@ -45,13 +48,16 @@ test('native completion can justify only exact typed unknown abandonment, preser
       {...exact,expected_attempt_id:randomUUID()},{...exact,expected_config_revision:'sha256:'+'c'.repeat(64)},
       {...exact,target_request_id:following},{...exact,evidence:['https://github.com/foreign/repo/issues/7']},
       {...exact,evidence:[]},{...exact,effects_reconciled:false},
-    ])expect(store.disposePmUnknown(scope,github,operation,invalid as PmUnknownDispositionTarget,later)).toBeNull();
-    expect(store.disposePmUnknown({...scope,pm_id:'foreign'},github,operation,exact,later)).toBeNull();
-    expect(store.disposePmUnknown({...scope,repo_key:'foreign'},github,operation,exact,later)).toBeNull();
-    expect(store.disposePmUnknown(other,github,operation,exact,later)).toBeNull();
+    ])expect(store.disposePmUnknown(scope,github,operation,invalid as PmUnknownDispositionTarget,decisionAt)).toBeNull();
+    expect(store.disposePmUnknown({...scope,pm_id:'foreign'},github,operation,exact,decisionAt)).toBeNull();
+    expect(store.disposePmUnknown({...scope,repo_key:'foreign'},github,operation,exact,decisionAt)).toBeNull();
+    expect(store.disposePmUnknown(other,github,operation,exact,decisionAt)).toBeNull();
     expect(store.readPmInput(scope,input.request_id)).toEqual(original);
     expect(store.pendingPmInputHeads()).not.toContainEqual({repository_id:scope.repository_id,repo_key:scope.repo_key});
-    const receipt=store.disposePmUnknown(scope,github,operation,exact,later);
+    // Recovery records the real clock, so order decisions against that receipt,
+    // not a calendar date that eventually precedes it.
+    expect(store.disposePmUnknown(scope,github,operation,exact,new Date(settledAt-1).toISOString())).toBeNull();
+    const receipt=store.disposePmUnknown(scope,github,operation,exact,decisionAt);
     expect(receipt).toMatchObject({kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,operation_id:operation,cleanup_source:'native_completion',evidence:[reference]});
     const retained=store.readPmInput(scope,input.request_id)!;
     expect(retained.settlement).toEqual(original.settlement);expect(retained.state).toBe('unknown');expect(retained.blocked_reason).toBeNull();
@@ -61,9 +67,9 @@ test('native completion can justify only exact typed unknown abandonment, preser
     expect(decodePmInputReceipt({...retained,state:'completed'})).toBeNull();
     expect(decodePmThreadView(store.readPmThread(scope,null))?.first_unresolved?.request_id).toBe(following);
     expect(store.verifiedPriorPmDispatchClaims(scope,[{claim_url:reference,attempt_id:input.attempt_id!}])).toBe(false);
-    expect(store.disposePmUnknown(scope,github,operation,exact,later)).toEqual(receipt);
-    expect(store.disposePmUnknown(scope,github,operation,{...exact,recommendation:'Different'},later)).toBeNull();
-    expect(store.disposePmUnknown(scope,github,randomUUID(),exact,later)).toBeNull();
+    expect(store.disposePmUnknown(scope,github,operation,exact,decisionAt)).toEqual(receipt);
+    expect(store.disposePmUnknown(scope,github,operation,{...exact,recommendation:'Different'},decisionAt)).toBeNull();
+    expect(store.disposePmUnknown(scope,github,randomUUID(),exact,decisionAt)).toBeNull();
     expect(store.readPmUnknownDisposition(scope,input.request_id,operation)).toEqual(receipt);
     expect(store.readPmUnknownDisposition(other,input.request_id,operation)).toBeNull();
     expect(store.readExactPmUnknownDisposition(scope,github,operation,exact)).toEqual(retained);
@@ -77,7 +83,7 @@ test('native completion can justify only exact typed unknown abandonment, preser
     expect(store.readPmNativeCompletion(input)).not.toBeNull();
     expect(store.pendingPmInputHeads()).toContainEqual({repository_id:scope.repository_id,repo_key:scope.repo_key});
     expect(store.claimPmInput(scope,randomUUID())?.request_id).toBe(following);
-    expect(store.disposePmUnknown(scope,github,operation,exact,later)).toEqual(receipt);
+    expect(store.disposePmUnknown(scope,github,operation,exact,decisionAt)).toEqual(receipt);
     // Original settlement is immutable; no completed outcome can be inserted.
     expect(store.settlePmInput(scope,input.request_id,input.attempt_id!,{state:'completed',cleanup:'confirmed',reply:'fake',effects:{kind:'none'},distillation:{kind:'no_change'}})).toBe(false);
   }finally{store.close();rmSync(root,{recursive:true,force:true});}
