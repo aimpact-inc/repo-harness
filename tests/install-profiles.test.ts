@@ -418,7 +418,8 @@ describe('install selection', () => {
     PRE_FLOOR_HOSTS['an active configuration receipt']!(env);
     PRE_FLOOR_HOSTS['a protocol 5 install state of 0.45.0']!(env);
     const harness = join(home, '.repo-harness');
-    const oldFiles = ['install-state.json', 'config/ledger.json', `config/repos/${'a'.repeat(64)}/ledger.json`, 'configuration-restore.json'];
+    writePath(join(harness, 'repository-excludes.json'), JSON.stringify({ version: 1, entries: [{ repo_id: 'old', repo_path: '/old-project', exclude_path: '/old-project/.git/info/exclude' }] }));
+    const oldFiles = ['install-state.json', 'config/ledger.json', `config/repos/${'a'.repeat(64)}/ledger.json`, 'configuration-restore.json', 'repository-excludes.json'];
     const oldBytes = oldFiles.map(path => readFileSync(join(harness, path), 'utf8'));
     const kept = ['.codex/agents/my-agent.toml', '.codex/agents/explorer.toml', '.claude/settings.json', '.repo-harness/custom.txt', 'project/docs/adr/0001.md', 'project/source.ts'];
     for (const path of kept) writePath(join(home, path), path.endsWith('.json') ? '{ "user": true }\n' : 'mine\n');

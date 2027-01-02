@@ -1,15 +1,14 @@
-import { parseJsonText } from '../../core/evidence/file-syntax';
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'fs';
 import { basename, dirname, join, resolve, sep } from 'path';
 import type { AdoptionPlan } from '../../core/adoption/operations';
 import { projectIgnoreBlock, renderManagedBlock } from '../../core/adoption/managed-block';
-import { markedBlock, markedBlockLayout, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
+import { markedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import { HostConfigError } from '../../core/host-config/types';
 import { removeRuntimeStateIgnoreBlock, RUNTIME_STATE_IGNORE_CONTENT, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
 import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from '../../effects/host-config/block-recovery';
 import { decode, openRepositoryFileGate } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryExcludePath, resolveHostConfigRepository, type HostConfigRepository } from '../../effects/host-config/repository';
-import { expectedOf, hostConfigPaths, legacyRepositoryExcludesPathAt, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
+import { expectedOf, hostConfigPaths, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { snapshotHostConfigWrite } from '../../effects/host-config/transaction-files';
 import { isRepoHarnessAdoptedPath, readRepoHarnessRegistryStrictSnapshot } from '../../effects/repo-registry';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
@@ -21,67 +20,9 @@ import { installProfileStatePath } from '../../effects/host-config/install-state
 const SELECTOR = 'runtime-state';
 const OWNER = MARKED_BLOCK_FRAGMENTS[SELECTOR];
 
-/** An entry of `repository-excludes.json`, the list of exclude files that releases before #3080 wrote. */
-interface LegacyRepositoryExclude { readonly repo_id: string; readonly repo_path: string; readonly exclude_path: string }
-
-/** While this file exists, the import has not run: uninstall keeps every repository block and asks for `rh update` first. */
-export function legacyRepositoryExcludesPath(env: NodeJS.ProcessEnv): string {
-  return legacyRepositoryExcludesPathAt(hostConfigPaths(env).harness);
-}
-
-function readLegacyLedger(path: string, bytes: Buffer): LegacyRepositoryExclude[] {
-  const value = parseJsonText(bytes.toString('utf8'), path) as { version?: unknown; entries?: unknown } | null;
-  const valid = (entry: Record<string, unknown>) => Object.keys(entry).sort().join(',') === 'exclude_path,repo_id,repo_path'
-    && Object.values(entry).every((field) => typeof field === 'string');
-  if (value?.version !== 1 || !Array.isArray(value.entries) || !value.entries.every(valid)) throw new Error(`repository_excludes_ledger_invalid: ${path}`);
-  return value.entries;
-}
-
 /** The block that rh writes now, with no final line ending. */
 function runtimeStateBlock(): string {
   return renderManagedBlock(runtimeStateIgnoreOperation(''));
-}
-
-/**
- * One-shot import. A matching repository and exclude path admit a balanced
- * selector. An edited block gives no evidence of its contents. Invalid JSON
- * or a failed ledger write stops the step and keeps the file; a rerun finds
- * the records that it already wrote. The file goes after the last record.
- */
-function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[], dryRun: boolean): void {
-  const path = legacyRepositoryExcludesPath(env);
-  const { observation, bytes } = observeFile(path);
-  if (!observation.existed) return;
-  const current = expectedOf(observation, path);
-  for (const entry of readLegacyLedger(path, bytes!)) {
-    const unclaimed = (reason: string) => lines.push(`${entry.exclude_path}: not imported (${reason}); rh does not claim or remove its block`);
-    let repository: HostConfigRepository;
-    try { repository = resolveHostConfigRepository(entry.repo_path); }
-    catch (error) { unclaimed(`the repository ${entry.repo_path} does not resolve: ${error instanceof Error ? error.message : String(error)}`); continue; }
-    const target = repositoryExcludePath(repository);
-    if (target !== entry.exclude_path) { unclaimed(`the repository uses ${target} now`); continue; }
-    const gate = openRepositoryFileGate(env, repositoryConfigPaths(env, repository));
-    try {
-      if (gate.recorded(target).length || !existsSync(target)) continue;
-      const content = decode(readFileSync(target), target);
-      const layout = markedBlockLayout(content, SELECTOR);
-      if (layout.kind === 'none') continue;
-      if (layout.kind === 'unbalanced') { unclaimed('unbalanced runtime-state markers'); continue; }
-      if (dryRun) continue;
-      const inserted = content.slice(layout.start, layout.end);
-      const block = inserted.replace(/\r\n/g, '\n');
-      const proved = block === runtimeStateBlock() || isReleasedUserExcludesBlock(block);
-      gate.adopt(target, { kind: 'text_block', backup: null, externalChange: !proved,
-        fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted: proved ? inserted : '', ...(proved && { preimage: inserted }) }] });
-      lines.push(`${target}: imported`);
-    } catch (error) {
-      if (!(error instanceof HostConfigError)) throw error;
-      unclaimed(error.message);
-    }
-  }
-  if (dryRun) return;
-  snapshotHostConfigWrite(path, current, bytes, null);
-  unlinkSync(path);
 }
 
 /**
@@ -162,7 +103,7 @@ export interface RepositoryExcludesResult { readonly status: 'ok' | 'failed'; re
 /**
  * Writes the runtime-state block into the exclude file of each adopted repository in the registry,
  * through the repository ledger of its clone: the record reaches the ledger before the write, so
- * uninstall finds every block that rh wrote. The one-shot import runs first.
+ * uninstall finds every block that rh wrote. Historical private lists are not replayed.
  * Every caller holds the global runtime lock, so block updates are serialized.
  */
 export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string[]): RepositoryExcludesResult {
@@ -172,7 +113,6 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string
   const failed = (error: unknown) => ({ status: 'failed' as const, detail: [...lines, error instanceof Error ? error.message : String(error)].join('; '), incomplete: unavailable, targets: [...owners.keys()] });
   let repos;
   try {
-    importLegacyLedger(env, lines, preview !== undefined);
     repos = [...readRepoHarnessRegistryStrictSnapshot({ env }).repos].sort((a, b) => a.id.localeCompare(b.id));
   } catch (error) { return failed(error); }
   for (const repo of repos) {
