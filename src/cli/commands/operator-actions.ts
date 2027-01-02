@@ -19,7 +19,7 @@ import { decodeProjectPmSettingsRequest } from '../../core/board/pm-configuratio
 import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
 import { applyProjectPmSettings, readProjectPmSettings, PmConfigurationError } from '../../effects/board/pm-configuration';
 import { createPmSupervisorClient, type PmSupervisorClient } from '../../effects/operator/pm-supervisor-client';
-import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoHarnessRepoIdFor } from '../../effects/repo-registry';
+import { canonicalRepoPath, migrateOwnerRegistrations, readRepoHarnessRegistryStrictSnapshot, repoHarnessRepoIdFor } from '../../effects/repo-registry';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../effects/git/runner';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
@@ -154,6 +154,8 @@ function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, 
  * and tests collectors; the server stops them on close.
  */
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
+  try { migrateOwnerRegistrations({ env: options.env }); }
+  catch { process.stderr.write('registered_project_migration_unavailable\n'); }
   const server = await startOperatorServer({
     ...options,
     // Desktop's entry is only an operator/worktrees facade. The same installed

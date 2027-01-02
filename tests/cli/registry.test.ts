@@ -13,6 +13,7 @@ import type { Location } from '../../src/cli/installer/types';
 import {
   applyRepoHarnessRegistryBatch,
   backfillRepoHarnessRegistry,
+  migrateOwnerRegistrations,
   readRegisteredRepoHarnessRepos,
   readRepoHarnessRegistryStrictSnapshot,
   RepoHarnessRegistryStrictError,
@@ -594,7 +595,7 @@ describe('registry writes accept only primary checkouts', () => {
       ]);
       expect(result.rejected[2]!.message).toContain(f.primary);
       expect(readRegisteredRepoHarnessRepos({ env: f.env })).toEqual([
-        expect.objectContaining({ path: f.primary, source: 'manual', accessMode: 'read_only' }),
+        expect.objectContaining({ path: f.primary, source: 'manual', accessMode: 'read_write' }),
       ]);
 
       // An existing row keeps its source; a second backfill reports it unchanged.
@@ -627,5 +628,40 @@ describe('registry writes accept only primary checkouts', () => {
     } finally {
       rmSync(f.root, { recursive: true, force: true });
     }
+  });
+
+  test('owner registration is the development whitelist; legacy exact paths migrate once and passive discovery stays ungranted', () => {
+    const f = checkoutFixture('rh-owner-registry-');
+    try {
+      const missing = join(f.root, 'missing');
+      const discovered = join(f.root, 'discovered');
+      const unrelated = join(f.root, 'unrelated');
+      for (const path of [discovered, unrelated]) {
+        mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
+        writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{}');
+      }
+      const at = '2026-08-23T00:00:00.000Z';
+      const row = (path: string, source: string) => ({ id: repoHarnessRepoIdFor(path), path,
+        accessMode: 'read_only', source, registeredAt: at, lastSeenAt: at });
+      mkdirSync(join(f.root, 'home'), { recursive: true });
+      writeFileSync(f.registry, JSON.stringify({ version: 1, authorizationRevision: 7,
+        repos: [row(f.primary, 'init'), row(f.linked, 'manual'), row(missing, 'manual'), row(discovered, 'discovery')] }));
+      const before = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+      expect(migrateOwnerRegistrations({ env: { ...f.env, REPO_HARNESS_SEAT_CONTEXT: 'worker' } })).toEqual([]);
+      expect(readRepoHarnessRegistryStrictSnapshot({ env: f.env }).registryRevision).toEqual(before.registryRevision);
+      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([repoHarnessRepoIdFor(f.primary)]);
+      const migrated = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+      expect(migrated.authorizationRevision).toBe(8);
+      expect(migrated.repos.find(repo => repo.path === f.primary)?.accessMode).toBe('read_write');
+      expect(migrated.repos.filter(repo => repo.path !== f.primary)).toEqual(before.repos.filter(repo => repo.path !== f.primary));
+      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([]);
+      expect(readRepoHarnessRegistryStrictSnapshot({ env: f.env }).registryRevision).toEqual(migrated.registryRevision);
+      expect(registerRepoHarnessRepo(unrelated, 'init', { env: { ...f.env, REPO_HARNESS_SEAT_CONTEXT: 'worker' } }).registered).toBe(false);
+      expect(readRepoHarnessRegistryStrictSnapshot({ env: f.env }).repos.some(repo => repo.path === unrelated)).toBe(false);
+      expect(backfillRepoHarnessRegistry([discovered], { env: f.env }).already_registered).toEqual([{ id: repoHarnessRepoIdFor(discovered), path: discovered }]);
+      expect(readRepoHarnessRegistryStrictSnapshot({ env: f.env }).repos.find(repo => repo.path === discovered)).toMatchObject({ source: 'manual', accessMode: 'read_write' });
+      expect(registerRepoHarnessRepo(unrelated, 'init', { env: f.env }).registered).toBe(true);
+      expect(readRepoHarnessRegistryStrictSnapshot({ env: f.env }).repos.find(repo => repo.path === unrelated)?.accessMode).toBe('read_write');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 });

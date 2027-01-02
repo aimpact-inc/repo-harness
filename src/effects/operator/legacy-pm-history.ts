@@ -9,6 +9,7 @@ import { operatorStateDir } from './write-audit';
 
 /** Current exact old-history safety evidence only. No old host, copied turns or note digest archive. */
 export function readLegacyPmHistoryEvidence(project:VerifiedPmInputScope,env:NodeJS.ProcessEnv):{state:'absent'|'present';digest:string}|null {
+  if(project.kind!=='github')return null;
   const absent={state:'absent' as const,digest:sha256Prefixed('null')};
   try{
     const root=operatorStateDir(env);

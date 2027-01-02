@@ -8,6 +8,7 @@ import {
   createBoardSupervisor, type SupervisorParentObservation, type SupervisorWatch, type SupervisorWindow,
 } from './supervisor';
 import { assertSupervisorLauncher } from './supervisor-start';
+import { migrateOwnerRegistrations } from '../repo-registry';
 import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
 type WakeDelay = 'mailDebounceMs' | 'heldBackupMs' | 'submittedBackupMs' | 'streamReconnectBaseMs' | 'streamReconnectCapMs';
@@ -70,6 +71,10 @@ export type SupervisorPmBackgroundFactory = (input: {
 export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory) {
   assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
+  if (createPm) {
+    try { migrateOwnerRegistrations({ env: local }); }
+    catch { process.stderr.write('registered_project_migration_unavailable\n'); }
+  }
   const shutdown = new AbortController();
   const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
   let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;

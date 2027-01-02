@@ -7,12 +7,12 @@ import { isRecord } from '../../core/evidence/is-record';
 import { hasUniqueJsonMembers, renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import {
-  decodeProjectPmConfiguration, decodeProjectPmSettingsRequest, initialProjectPmId, projectPmConfigRevision,
+  decodeProjectPmConfiguration, decodeProjectPmSettingsRequest, initialProjectPmId, localProjectPmId, projectPmConfigRevision,
   type ProjectPmConfiguration, type ProjectPmSettingsRequest, type ProjectPmSettingsView, type ProjectPmSettingsResult,
 } from '../../core/board/pm-configuration';
 import { publishFileByRename, syncDirectoryDurably } from '../atomic-append';
 import { isSeatContext } from './supervisor-start';
-import { verifiedPmProject, type PmLocalProject, type VerifiedPmProject } from './pm-project-identity';
+import { verifiedPmProject, type PmLocalProject, type LocalOnlyPmProject, type VerifiedPmProject } from './pm-project-identity';
 
 export type PmConfigurationErrorCode = 'owner_required' | 'invalid_request' | 'project_unverified' | 'config_invalid'
   | 'config_is_link' | 'revision_conflict' | 'config_binding_mismatch' | 'pm_identity_conflict' | 'write_unavailable' | 'write_unknown';
@@ -41,12 +41,12 @@ const invalid = () => new PmConfigurationError('config_invalid', 'The project co
 const linked = () => new PmConfigurationError('config_is_link', 'Project configuration requires real directories and a regular file, not a symbolic link.');
 const stale = () => new PmConfigurationError('revision_conflict', 'The project configuration changed after it was read.');
 
-function configPath(project: PmLocalProject): string {
+function configPath(project: PmLocalProject | LocalOnlyPmProject): string {
   return join(project.config_home, 'repos', project.repo_key, 'config.json');
 }
 
 /** Readers and writers share one file and typed decoder; missing differs from an invalid existing document. */
-export function readPmDocument(project: PmLocalProject): PmDocument {
+export function readPmDocument(project: PmLocalProject | LocalOnlyPmProject): PmDocument {
   const path = configPath(project);
   for (const entry of [join(project.config_home, 'repos'), dirname(path)]) {
     const stat = lstatSync(entry, { throwIfNoEntry: false });
@@ -82,7 +82,9 @@ export function readPmDocument(project: PmLocalProject): PmDocument {
 }
 
 export function pmDocumentMatches(project: VerifiedPmProject, pm: ProjectPmConfiguration | null): boolean {
-  return pm === null || (pm.repository === project.github && pm.repository_database_id === project.repository_database_id);
+  return pm === null || (project.kind === 'local'
+    ? pm.repository_database_id === null && pm.local_repository_id === project.repository_id
+    : pm.repository === project.github && pm.repository_database_id === project.repository_database_id);
 }
 
 function ensureConfigDirectories(project: VerifiedPmProject): void {
@@ -101,7 +103,7 @@ function assertOwner(env: NodeJS.ProcessEnv): void {
   if (isSeatContext(env)) throw new PmConfigurationError('owner_required', 'Project PM configuration is an owner action, not a seat action.');
 }
 
-async function ownerProject(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<VerifiedPmProject> {
+async function ownerProject(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal, localOnly = false): Promise<VerifiedPmProject> {
   assertOwner(env);
   let project: VerifiedPmProject | null = null;
   try {
@@ -111,6 +113,11 @@ async function ownerProject(registrationId: string, env: NodeJS.ProcessEnv, sign
         throw new PmConfigurationError('config_binding_mismatch', 'The saved PM belongs to a different repository slug. Reconcile its identity explicitly.');
       }
       return true;
+    }, undefined, 'write', local => {
+      const existing = readPmDocument(local).pm;
+      if (existing !== null && existing.repository_database_id === null) return true;
+      if (localOnly && existing !== null) throw new PmConfigurationError('config_binding_mismatch', 'An existing GitHub PM is not a local-only PM.');
+      return localOnly;
     });
   } catch (error) {
     if (error instanceof PmConfigurationError) throw error;
@@ -132,16 +139,16 @@ function scopedDocument(project: VerifiedPmProject): PmDocument {
 // canonical PM-section revision used by the runtime remains independent.
 const settingsRevision = (project: VerifiedPmProject, doc: PmDocument): string =>
   sha256Prefixed(canonicalize({ pm_revision: doc.config_revision, registration_id: project.registration_id, repo_key: project.repo_key,
-    repository: project.github, repository_database_id: project.repository_database_id }));
+    repository: project.github, repository_database_id: project.repository_database_id, ...(project.kind === 'local' ? { local_repository_id: project.repository_id } : {}) }));
 
 function view(project: VerifiedPmProject, doc: PmDocument): ProjectPmSettingsView {
-  return { registration_id: project.registration_id, repository_id: String(project.repository_database_id), github: project.github,
+  return { registration_id: project.registration_id, repository_id: project.repository_id, github: project.github,
     config_revision: settingsRevision(project, doc), pm_config_revision: doc.pm === null ? null : doc.config_revision, pm: doc.pm };
 }
 
 /** Owner route should authenticate its own caller; this port rejects seat invocations as well. */
-export async function readProjectPmSettings(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<ProjectPmSettingsView> {
-  const project = await ownerProject(registrationId, env, signal);
+export async function readProjectPmSettings(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal, localOnly = false): Promise<ProjectPmSettingsView> {
+  const project = await ownerProject(registrationId, env, signal, localOnly);
   try {
     const result = project.withCurrent(() => view(project, scopedDocument(project)));
     if (result !== null) return result;
@@ -153,8 +160,8 @@ export async function readProjectPmSettings(registrationId: string, env: NodeJS.
 
 /** Native discovery observes the one verified checkout, without holding the registry lock during external model listing. */
 export async function observeProjectPmSettings<T>(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  observe: (checkout: string) => Promise<T>): Promise<{ settings: ProjectPmSettingsView; observation: T }> {
-  const project = await ownerProject(registrationId, env, signal);
+  observe: (checkout: string) => Promise<T>, localOnly = false): Promise<{ settings: ProjectPmSettingsView; observation: T }> {
+  const project = await ownerProject(registrationId, env, signal, localOnly);
   const before = project.withCurrent(() => view(project, scopedDocument(project)));
   if (before === null) throw new PmConfigurationError('project_unverified', 'Project authorization changed before discovery.');
   const observation = await observe(project.checkout);
@@ -171,20 +178,21 @@ export async function applyProjectPmSettings(registrationId: string, request: Pr
   assertOwner(env);
   const decoded = decodeProjectPmSettingsRequest(request);
   if (decoded === null) throw new PmConfigurationError('invalid_request', 'Provide the expected revision and unique ordered Brain choices.');
-  const project = await ownerProject(registrationId, env, signal);
+  const project = await ownerProject(registrationId, env, signal, decoded.local_only === true);
+  if (project.kind === 'local' && decoded.brains.some(brain => brain.approvals === 'host')) throw new PmConfigurationError('invalid_request', 'Local PM supports native runtime approval policy only.');
   let renameAttempted = false;
   try {
     const result = project.withCurrent(stillCurrent => {
       const doc = scopedDocument(project);
       if (settingsRevision(project, doc) !== decoded.expected_revision) throw stale();
-      const pm: ProjectPmConfiguration = {
-        repository: project.github, repository_database_id: project.repository_database_id,
-        pm_id: doc.pm?.pm_id ?? initialProjectPmId(project.repository_database_id),
-        bot_id: decoded.bot_id === undefined ? doc.pm?.bot_id ?? null : decoded.bot_id,
-        brains: decoded.brains,
-      };
+      const fields = { bot_id: decoded.bot_id === undefined ? doc.pm?.bot_id ?? null : decoded.bot_id, brains: decoded.brains };
+      const pm: ProjectPmConfiguration = project.kind === 'local'
+        ? { ...fields, kind: 'local', repository: null, repository_database_id: null, local_repository_id: project.repository_id,
+          pm_id: doc.pm?.pm_id ?? localProjectPmId(project.repository_id) }
+        : { ...fields, repository: project.github, repository_database_id: project.repository_database_id,
+          pm_id: doc.pm?.pm_id ?? initialProjectPmId(project.repository_database_id) };
       let known: string | null | undefined;
-      try { known = authority.knownPmId?.(String(project.repository_database_id)); }
+      try { known = authority.knownPmId?.(project.repository_id); }
       catch { throw new PmConfigurationError('project_unverified', 'The known logical PM identity could not be checked.'); }
       if (known !== undefined && known !== null && known !== pm.pm_id) {
         throw new PmConfigurationError('pm_identity_conflict', 'This repository has a different known logical PM identity. Reconcile it before changing this clone.');

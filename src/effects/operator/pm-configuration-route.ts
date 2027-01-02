@@ -30,20 +30,21 @@ export async function readPmConfiguration(input: OperatorRead, token: string, en
     return;
   }
   const id = OPERATOR_PM_CONFIGURATION_READ_ROUTE.exec(url.pathname)?.[1];
-  const discover = Object.keys(admission.fields).join() === 'discover_brains' && admission.fields.discover_brains === true;
-  if (!id || (Object.keys(admission.fields).length !== 0 && !discover)) {
+  const discover = admission.fields.discover_brains === true;
+  const localOnly = admission.fields.local_only === true;
+  if (!id || Object.keys(admission.fields).some(key => !['discover_brains','local_only'].includes(key) || admission.fields[key] !== true)) {
     sendRefusal(request, response, 400, errorBody('invalid_body', 'The PM configuration read takes an empty object or a request to discover available Brains.', 'Check the selected project.'));
     return;
   }
   try {
     const signal = AbortSignal.timeout(20_000);
     if (discover) {
-      const found = await observeProjectPmSettings(id, env, signal, cwd => discoverPmBrainChoices(cwd, env, signal));
+      const found = await observeProjectPmSettings(id, env, signal, cwd => discoverPmBrainChoices(cwd, env, signal), localOnly);
       let default_brain = null;
       try { default_brain = readPmDefaultBrain(env).brain; } catch { /* an unknown local default never blocks project access */ }
       if (!response.destroyed) sendJson(response, 200, { settings: found.settings, choices: found.observation, default_brain } as unknown as JsonValue);
     } else {
-      const settings = await readProjectPmSettings(id, env, signal);
+      const settings = await readProjectPmSettings(id, env, signal, localOnly);
       if (!response.destroyed) sendJson(response, 200, settings as unknown as JsonValue);
     }
   } catch (error) {
