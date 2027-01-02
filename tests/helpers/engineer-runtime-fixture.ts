@@ -59,7 +59,7 @@ export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSp
   spec = structuredClone(spec);
   const repository = taskRepository(root);
   const dir = taskSessionDirectory(repository.primary_root, spec.task, spec.role);
-  const taskAdmission = taskAuthority ? observeTaskSessionAdmission(root, spec, 'herdr-core', taskAuthority) : undefined;
+  const taskAdmission = taskAuthority ? observeTaskSessionAdmission(root, spec, taskAuthority) : undefined;
   if (existsSync(join(dir, 'binding.json'))) {
     const existing = readTaskAgent(root, spec.task, spec.role).binding;
     if (existing.runtime !== 'herdr-core') throw new Error('task_agent_spec_changed');

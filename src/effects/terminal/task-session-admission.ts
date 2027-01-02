@@ -9,11 +9,11 @@ import { observeActiveReviewAdmission } from '../admission/issue-goal';
 import { gitExecFileSync } from '../git/runner';
 import { taskRepository } from '../git/task-repository';
 import { readWorktreeTopology } from '../git/worktree-topology';
-import type { HerdrTaskAgentSpec, TaskPaneBinding } from './task-session-record';
+import type { HerdrTaskAgentSpec, HerdrTaskBinding } from './task-session-record';
 
 /** Observe the existing approval; do not create a second claim or task state. */
 export function observeTaskSessionAdmission(repoRoot: string, spec: Pick<HerdrTaskAgentSpec, 'task' | 'role' | 'harness_kind'>,
-  runtime: 'herdr-core' | 'terminal', authority: TaskSessionAuthority): TaskSessionAdmission {
+  authority: TaskSessionAuthority): TaskSessionAdmission {
   const claim = validateTaskClaimReference(authority.claim);
   const execution = taskRepository(repoRoot), owner = taskRepository(authority.source.repoRoot);
   if (execution.repository_id !== owner.repository_id) throw new Error('task_agent_admission_repository_mismatch');
@@ -32,7 +32,7 @@ export function observeTaskSessionAdmission(repoRoot: string, spec: Pick<HerdrTa
     identity: { repository_id: admitted.repository_id, issue_id: admitted.issue_id,
       campaign_id: admitted.campaign_id, campaign_sha256: admitted.campaign_sha256, execution_actor: admitted.actor_id,
       claim, source_root: owner.execution_root, execution_root: execution.execution_root, branch, task: spec.task, role: spec.role,
-      harness_kind: spec.harness_kind, runtime },
+      harness_kind: spec.harness_kind, runtime: 'herdr-core' },
     approval: { admission_sha256: admitted.admission_sha256, grant_sha256: active.grant_sha256, revision: active.revision,
       goal_revision: admitted.goal.revision, scope_sha256: sessionDigest(admitted.allowed_paths) },
     head_revision: head,
@@ -42,4 +42,4 @@ function sessionDigest(value: unknown): string {
   return sha256Prefixed(canonicalize(JSON.parse(JSON.stringify(value))));
 }
 /** The request and native-session `session_binding_sha256` of a task binding. */
-export function taskBindingSha256(binding: TaskPaneBinding): string { return sessionDigest(binding); }
+export function taskBindingSha256(binding: HerdrTaskBinding): string { return sessionDigest(binding); }

@@ -1,9 +1,9 @@
 /** Persisted task session records and their Node-safe reads. Terminal control and admission observation stay with their owners. */
 import { existsSync, lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import type { ProcessProof, TaskAgentSpec, TaskSessionAdmission, TerminalHostSpec } from '../../core/review/runner-port';
+import type { ProcessProof, TaskAgentSpec, TaskSessionAdmission } from '../../core/review/runner-port';
 import { taskSessionKey, taskWorkspaceKey } from '../git/repository-identity';
 import { taskRepository, type TaskRepository } from '../git/task-repository';
 import { processExists } from '../process-group-termination';
@@ -34,17 +34,8 @@ export interface HerdrTaskBinding extends TaskBindingCommon {
   terminal_id: string;
   terminal_name: string;
 }
-/** An application host that an operator terminal (the Claude app) started
- * from the exact owner command. The terminal stays with the operator: no terminal
- * identity, history or signal authority exists for it. */
-export interface TerminalTaskBinding extends TaskBindingCommon {
-  runtime: 'terminal';
-  command: string[];
-}
-export type TaskPaneBinding = HerdrTaskBinding | TerminalTaskBinding;
 export type HerdrTaskAgentSpec = TaskAgentSpec<HerdrCoreEndpoint>;
 export interface StartIntent { task_admission?: TaskSessionAdmission; protocol: 2; runtime: 'herdr-core'; repository: TaskRepository; intent_id: string; terminal_name: string; spec: HerdrTaskAgentSpec }
-export interface TerminalStartIntent { task_admission?: TaskSessionAdmission; protocol: 2; runtime: 'terminal'; repository: TaskRepository; intent_id: string; spec: TerminalHostSpec; command: string[] }
 export interface CreatedTerminal { intent_id: string; terminal_id: string; terminal_name: string }
 /** The hc addressing of one checkout. hc has no workspace, so nothing is opened or closed for it. */
 export interface TaskWorkspaceBinding {
@@ -57,9 +48,13 @@ export interface TaskWorkspaceBinding {
 export function classicRecordRetired(path: string): never {
   throw new Error(`task_agent_classic_herdr_record_retired: ${path}. Classic Herdr sessions are not migrated; archive this record and start the session again.`);
 }
-export function readStartIntent(path: string): StartIntent | TerminalStartIntent {
-  const intent = readSessionArtifact<StartIntent | TerminalStartIntent>(path);
-  if ((intent.runtime !== 'herdr-core' && intent.runtime !== 'terminal') || Object.hasOwn(intent.spec, 'parent_terminal')) classicRecordRetired(path);
+function terminalRecordRetired(path: string): never {
+  throw new Error(`task_agent_terminal_record_retired: ${path}. Stop the old host and verify its process has exited, then move the entire task session directory ${dirname(path)} to an archive outside ${dirname(dirname(path))} before retrying. Records are not migrated or deleted.`);
+}
+export function readStartIntent(path: string): StartIntent {
+  const intent = readSessionArtifact<StartIntent>(path);
+  if ((intent.runtime as string) === 'terminal') terminalRecordRetired(path);
+  if (intent.runtime !== 'herdr-core' || Object.hasOwn(intent.spec, 'parent_terminal')) classicRecordRetired(path);
   return intent;
 }
 export function readWorkspaceBinding(path: string): TaskWorkspaceBinding {
@@ -136,38 +131,33 @@ export function sameSessionData(left: unknown, right: unknown): boolean {
 }
 
 /** #1345 removed engineer identity. An old binding stops its reader until the operator removes or archives it. */
-export function readTaskBinding(path: string): TaskPaneBinding {
-  const binding = readSessionArtifact<TaskPaneBinding>(path);
+export function readTaskBinding(path: string): HerdrTaskBinding {
+  const binding = readSessionArtifact<HerdrTaskBinding>(path);
   if ((binding.runtime as string) === 'herdr') classicRecordRetired(path);
+  if ((binding.runtime as string) === 'terminal') terminalRecordRetired(path);
+  if (binding.runtime !== 'herdr-core') throw new Error('task_agent_binding_invalid');
   if (binding.task_admission && Object.hasOwn(binding.task_admission.identity, 'engineer_profile')) {
     throw new Error(`task_agent_engineer_profile_retired: ${path}. The operator removes or archives this record by hand.`);
   }
   return binding;
 }
 
-export function readTaskAgent(repoRoot: string, task: string, role: string): { dir: string; binding: TaskPaneBinding } {
+export function readTaskAgent(repoRoot: string, task: string, role: string): { dir: string; binding: HerdrTaskBinding } {
   const repository = taskRepository(repoRoot); const root = repository.primary_root; const dir = taskSessionDirectory(root, task, role);
   assertSessionDirectory(root, dir);
   const binding = readTaskBinding(join(dir, 'binding.json'));
   if (binding.task !== task || binding.role !== role || binding.protocol !== 2 || binding.repository_id !== repository.repository_id
-    || !['herdr-core', 'terminal'].includes(binding.runtime)) throw new Error('task_agent_binding_invalid');
+    || binding.runtime !== 'herdr-core') throw new Error('task_agent_binding_invalid');
   if (!Number.isSafeInteger(binding.max_requests) || binding.max_requests < 1 || binding.max_requests > 100) throw new Error('task_agent_binding_invalid');
-  if (binding.runtime === 'terminal') {
-    assertCreated(binding.ownership);
-    const intent = readStartIntent(join(dir, 'intent.json'));
-    const created = readSessionArtifact<TerminalTaskBinding>(join(dir, 'provider-created.json'));
-    if (!sameSessionData(intent.task_admission ?? null, binding.task_admission ?? null) || intent.runtime !== 'terminal' || intent.intent_id !== binding.ownership.intent_id || !sameSessionData(intent.command, binding.command)
-      || intent.spec.task !== binding.task || intent.spec.role !== binding.role || intent.spec.harness_kind !== binding.harness_kind
-      || intent.spec.max_requests !== binding.max_requests || !sameSessionData(created, binding)) throw new Error('task_agent_binding_invalid');
-  } else if (binding.ownership.disposition === 'created') {
+  if (binding.ownership.disposition === 'created') {
     const intent = readStartIntent(join(dir, 'intent.json'));
     const created = readSessionArtifact<CreatedTerminal>(join(dir, 'terminal-created.json'));
-    if (intent.runtime !== 'herdr-core' || !sameSessionData(intent.task_admission ?? null, binding.task_admission ?? null) || !sameSessionData(intent.spec.endpoint, binding.endpoint) || intent.spec.task !== binding.task
+    if (!sameSessionData(intent.task_admission ?? null, binding.task_admission ?? null) || !sameSessionData(intent.spec.endpoint, binding.endpoint) || intent.spec.task !== binding.task
       || intent.spec.role !== binding.role || intent.spec.harness_kind !== binding.harness_kind || intent.spec.max_requests !== binding.max_requests) throw new Error('task_agent_binding_invalid');
     if (intent.intent_id !== binding.ownership.intent_id || created.intent_id !== intent.intent_id
       || created.terminal_id !== binding.terminal_id || created.terminal_name !== binding.terminal_name) throw new Error('task_agent_terminal_identity_lost');
     if (binding.provider.ownership.disposition === 'created' && binding.provider.ownership.intent_id !== intent.intent_id) throw new Error('task_agent_binding_invalid');
-    const provider = readSessionArtifact<TaskPaneBinding>(join(dir, 'provider-created.json')).provider;
+    const provider = readTaskBinding(join(dir, 'provider-created.json')).provider;
     if (provider.pid !== binding.provider.pid || provider.identity !== binding.provider.identity) throw new Error('task_agent_process_identity_lost');
   }
   return { dir, binding };
