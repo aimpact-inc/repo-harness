@@ -235,7 +235,7 @@ export async function labelOwnTerminal(seat: string, options: SeatLabelInput, en
   const labels = seatLabels(id, options);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
   const terminal = env.HC_TERMINAL_ID;
-  if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv with herdr-app do tab.new or pane.split.');
+  if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv in a Herdr Core terminal.');
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
   delete hcEnv[SEAT_MAILBOX_KEY_ENV];
   if (mailboxBinding) for (const name of LABEL_HELPER_SECRETS) delete hcEnv[name];
