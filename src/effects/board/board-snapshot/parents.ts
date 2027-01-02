@@ -112,11 +112,13 @@ export function collectBoardParentsThrough(input: BoardParentsCollectInput, stor
   const now = (input.now?.() ?? new Date()).getTime();
   const held = stores.get(input.repo_root);
   const fresh = held !== undefined && now - held.at < PARENTS_MAX_AGE_MS;
-  const probe = parseIncluded(runGh(input, ['api', '--hostname', 'github.com', NEWEST_ISSUE, '--include',
-    ...(fresh ? ['--header', `If-None-Match: ${held.etag}`] : [])]).stdout);
+  const answer = runGh(input, ['api', '--hostname', 'github.com', NEWEST_ISSUE, '--include', ...(fresh ? ['--header', `If-None-Match: ${held.etag}`] : [])]);
+  const probe = parseIncluded(answer.stdout);
   if (fresh && probe.status === 304) return projectBoardParents({ ...held.read, observed_at: new Date(now).toISOString() });
+  // Without this answer the longer reads would fail too.
+  if (answer.status !== 0) throw new BoardParentsError('parents_github_failed', `gh api ${NEWEST_ISSUE} failed: ${answer.stderr?.trim() || `exit ${answer.status}`}`);
   const read = readBoardOpenIssues(input);
-  const etag = probe.status === 200 ? probe.headers.get('etag') : undefined;
+  const etag = probe.headers.get('etag');
   if (etag === undefined) stores.delete(input.repo_root); else stores.set(input.repo_root, { etag, at: now, read });
   return projectBoardParents(read);
 }

@@ -1,7 +1,7 @@
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { startDefaultRuntimeService, startRuntimeService } from './runtime-service';
 import { runDevActivityProcess, startDevActivityCollector } from '../dev-activity/collector';
-import { createGithubSource } from '../dev-activity/github-source';
+import { createGithubSource } from './pull-request-source';
 import { createGithubPace } from './github-pace';
 import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { architecturePullRequestsSource } from '../../core/dev-activity/architecture';

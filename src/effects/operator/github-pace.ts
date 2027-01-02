@@ -61,12 +61,13 @@ export function createGithubPace(options: GithubPaceOptions): GithubPace {
     return within(works.get(id), GITHUB_WORKED_MS) || (path !== undefined && within(lastWork(path), GITHUB_WORKED_MS)) ? 'working' : 'quiet';
   };
   /** One factor for every project: many active projects, and a budget that runs low. */
-  const stretch = (): number => {
+  const stretch = (left: number): number => {
     const checks = [...paths.keys()].reduce((sum, id) => sum + 3_600_000 / GITHUB_GAP_MS[activity(id)], 0);
-    const low = share >= LOW_SHARE ? 1 : 1 + (MAX_STRETCH - 1) * Math.min(1, (LOW_SHARE - share) / (LOW_SHARE - GITHUB_RESERVE_SHARE));
+    const low = left >= LOW_SHARE ? 1 : 1 + (MAX_STRETCH - 1) * Math.min(1, (LOW_SHARE - left) / (LOW_SHARE - GITHUB_RESERVE_SHARE));
     return Math.max(1, checks / GITHUB_CHECKS_AN_HOUR) * low;
   };
-  const gap = (ids: readonly string[]) => Math.min(...ids.map(id => GITHUB_GAP_MS[activity(id)])) * stretch();
+  const gapAt = (ids: readonly string[], left: number) => Math.min(...ids.map(id => GITHUB_GAP_MS[activity(id)])) * stretch(left);
+  const gap = (ids: readonly string[]) => gapAt(ids, share);
   /** GitHub does not count this question. An answer that does not come changes nothing. */
   const readRate = (signal: AbortSignal): Promise<void> => {
     if (rateAt !== null && now() - rateAt < RATE_AGE_MS) return Promise.resolve();
@@ -92,12 +93,13 @@ export function createGithubPace(options: GithubPaceOptions): GithubPace {
     activity,
     gap,
     due: async (ids, last, signal) => {
-      const waits = () => last !== null && last <= now() && now() - last < gap(ids);
-      if (waits()) return false;
+      const waits = (left: number) => last !== null && last <= now() && now() - last < gapAt(ids, left);
+      // The budget can be full again since it was last read.
+      if (waits(1)) return false;
       await readRate(signal);
       // Without the reserve only a project on the screen that has nothing to show is read.
       if (share < GITHUB_RESERVE_SHARE) return last === null && ids.some(id => activity(id) === 'open');
-      return !waits();
+      return !waits(share);
     },
   });
 }

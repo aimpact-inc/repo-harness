@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { collectDevActivity, type DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
-import { createGithubSource } from '../../src/effects/dev-activity/github-source';
+import { createGithubSource } from '../../src/effects/operator/pull-request-source';
 import { collectBoardParentsThrough } from '../../src/effects/board/board-snapshot/parents';
 import { lastLocalGitWork } from '../../src/effects/git/local-work';
 import { createGithubPace, GITHUB_GAP_MS } from '../../src/effects/operator/github-pace';
@@ -181,7 +181,7 @@ test('a low budget slows every project together, and the last part stays for the
   w.share = 0.9;
   w.now += MINUTE;
   await cycle();
-  expect(w.asked()).toEqual(['same acme/p0', 'same acme/p1']);
+  expect(w.asked().sort()).toEqual(['same acme/p0', 'same acme/p1']);
 });
 
 test('many projects with work in them share one number of checks an hour', () => {

@@ -11,13 +11,13 @@ import { projectDevActivity, type DevActivityRawPullRequest } from '../../core/d
 import { DEV_ACTIVITY_SHIPPED_WINDOW_MS } from '../../core/dev-activity/types';
 import { isRecord } from '../../core/evidence/is-record';
 import { sha256Hex } from '../../core/evidence/sha256';
-import { readConditional } from '../operator/github-conditional';
-import type { GithubPace } from '../operator/github-pace';
-import { createSavedSnapshots } from '../operator/saved-snapshots';
+import { readConditional } from './github-conditional';
+import type { GithubPace } from './github-pace';
+import { createSavedSnapshots } from './saved-snapshots';
 import {
   collectGitHub, gitHubUnavailable, viewRepository, withoutGitHub,
   type CollectionContext, type DevActivityGithubSource, type GitHubRepositoryFacts, type NamedRepository,
-} from './collector';
+} from '../dev-activity/collector';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** A name and a default branch change seldom. A change of the remotes is seen at once. */
