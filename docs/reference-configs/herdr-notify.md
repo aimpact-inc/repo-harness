@@ -135,7 +135,7 @@ The harness applies in every list and with `--seat`. It changes only the brief. 
 
 State all four lists. A list can be empty; then dispatch refuses the tasks of that list. An `unrouted` seat starts only by its name. A seat that the file does not state is removed, but not while a live terminal uses it. A seat that stays keeps its configured tools. The model must be in the catalog. The setup agent follows `repo-harness-setup` `references/seat-tiers.md`: it sorts the usable models, shows the owner the table and writes it after the owner confirms.
 
-Each entry, including one in `unrouted`, can set `harness`. If all entries for a seat omit the key, the seat keeps its stored value. Conflicting values for one seat cause `seat_tiers_invalid`. To change one seat, use Settings > Seats > Worker guidance or `rh seats set <worker-id> --harness lean|guided|none`. Use `none` to remove the key.
+Each entry, including one in `unrouted`, can set `harness`. If all entries for a seat omit the key, the seat keeps its stored value. Conflicting values for one seat cause `seat_tiers_invalid`. To change one seat, use Environment > Seats and models > All workers > Guidance in Desktop or `rh seats set <worker-id> --harness lean|guided|none`. Use `none` to remove the key.
 
 `rh seats set <id>` also updates a role seat, or the configured tools of a worker seat. A different model or effort is a different worker seat, so `set` refuses it with `seat_route_fixed`. `rh seats use` selects a pool route for a role seat only. All these writes are revision-checked and atomic, and touch only `~/.repo-harness/config.json#seats`.
 
