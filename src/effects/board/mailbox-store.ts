@@ -1302,6 +1302,20 @@ export class MailboxStore {
     })();
   }
 
+  /** All durable inputs, including parked and unresolved attempts, keep their snapshots.
+   * Unreadable rows fail closed: do not reclaim any snapshot based on partial evidence. */
+  referencedPmAttachments(): ReadonlySet<string> | null {
+    const ids=new Set<string>();
+    const rows=this.db.query<{payload:string;payload_sha256:string},[]>("SELECT payload,payload_sha256 FROM pm_inputs WHERE payload IS NOT NULL").all();
+    for(const row of rows)try {
+      if(sha256Prefixed(row.payload)!==row.payload_sha256)return null;
+      const raw:unknown=JSON.parse(row.payload);
+      if(!isRecord(raw))return null;
+      if(Object.hasOwn(raw,'attachments'))for(const file of decodePmChatMessage(raw).attachments??[])ids.add(file.id);
+    }catch{return null;}
+    return ids;
+  }
+
   /** Supervisor-owned retention. Only exact old, verified completion loses conversational text. */
   retirePmConversation(now = new Date().toISOString()): number {
     const cutoff = new Date(Date.parse(now) - 90 * 24 * 60 * 60 * 1000).toISOString();

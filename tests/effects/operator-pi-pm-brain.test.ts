@@ -1,6 +1,9 @@
+import { pmImageFixture } from '../helpers/pm-image';
 import { localPmSystemPrompt,pmSystemPrompt,PM_OWNER_LOCAL_MAINTENANCE } from '../../src/effects/operator/pm-turn-context';
+import { randomUUID } from 'node:crypto';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { afterEach, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PiPmRpcLines, PiPmTurnObservation } from '../../src/effects/operator/pi-pm-brain';
@@ -71,7 +74,7 @@ const line=async line=>{try{
   } else if(msg.type==='prompt'){
     fs.appendFileSync(process.env.FAKE_PROMPT,'prompt\\n');
     write({type:'response',command:'prompt',id:msg.id,success:true,data:{disposition:'started'}});
-    write({type:'message_end',message:{role:'user',content:msg.message}});
+    write({type:'message_end',message:{role:'user',content:msg.images?.length?[{type:'text',text:msg.message},...msg.images.map(image=>mode==='image-mismatch'?{...image,data:'Y2hhbmdlZA=='}:image)]:msg.message}});
     if(mode==='repair'){
       const instructions=fs.readFileSync(process.argv[process.argv.indexOf('--append-system-prompt')+1],'utf8');
       if(!instructions.includes('current typed Owner message explicitly asks to repair')||!msg.message.includes('repair this local Repo Harness Environment'))throw Error('maintenance instruction missing');
@@ -88,13 +91,16 @@ const line=async line=>{try{
 process.stdin.on('data',chunk=>{const records=(tail+decoder.write(chunk)).split('\\n');tail=records.pop();for(const record of records)void line(record);});
 `;
 
-const runFake = async (mode: string, before_submit?: () => boolean, repairPrompt?:string) => {
+const runFake = async (mode: string, before_submit?: () => boolean, repairPrompt?:string,image=false,large=false) => {
   const directory = mkdtempSync(join(tmpdir(),'rh-fake-pi-brain-')); dirs.push(directory);
   const executable=join(directory,'pi'), argv=join(directory,'argv'), prompt=join(directory,'prompt');
   writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');const observation=join(directory,'environment-fixture.json');writeFileSync(observation,'{"status":"drift"}');
+  const id=randomUUID(),selected=pmImageFixture(large?1100:1),root=join(directory,'.repo-harness','mailbox','pm-attachments',id);
+  if(image){mkdirSync(root,{recursive:true});writeFileSync(join(directory,'selected.png'),selected);writeFileSync(join(root,'file.png'),readFileSync(join(directory,'selected.png')));writeFileSync(join(directory,'selected.png'),'later B');}
   const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context:repairPrompt?'Please repair this local Repo Harness Environment now.':context,system_prompt:repairPrompt??'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
+    ...(image?{attachments:[{id,name:'selected.png',bytes:selected.length,sha256:sha256Prefixed(selected)}]}:{}),
     env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
-  return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8'),observation:JSON.parse(readFileSync(observation,'utf8'))};
+  return {result,argv:existsSync(argv)?JSON.parse(readFileSync(argv,'utf8')) as string[]:[],calls:readFileSync(prompt,'utf8'),observation:JSON.parse(readFileSync(observation,'utf8'))};
 };
 
 test.skipIf(process.platform==='win32')('Pi child uses one fresh request, real PM tools list, default settings, and confirmed cleanup', async () => {
@@ -137,4 +143,17 @@ test.skipIf(process.platform==='win32')('native prompt requiring a permission de
     expect(answer.result.outcome).toBe('unknown');expect(answer.result.cleanup).toBe('confirmed');expect(answer.calls).toBe('prompt\n');
     if(mode==='permission')expect(answer.result).toMatchObject({reason:'native_permission_pending',pending_permission:{request_id:'approval',method:'confirm'}});
   }
+});
+
+
+test.skipIf(process.platform==='win32')('Pi sends the selected snapshot bytes and refuses to certify a substituted image echo',async()=>{
+  const exact=await runFake('ok',undefined,undefined,true);
+  expect(exact.result).toEqual({outcome:'completed',cleanup:'confirmed',reply:'Observed reply',reason:'native_settled'});
+  expect(exact.calls).toBe('prompt\n');
+  const substituted=await runFake('image-mismatch',undefined,undefined,true);
+  expect(substituted.result.outcome).toBe('unknown');
+  expect(substituted.result.cleanup).toBe('confirmed');
+  const oversized=await runFake('ok',undefined,undefined,true,true);
+  expect(oversized.result).toMatchObject({outcome:'not_submitted',cleanup:'confirmed',reason:'pi_image_input_too_large'});
+  expect(oversized.argv).toEqual([]);expect(oversized.calls).toBe('');
 });

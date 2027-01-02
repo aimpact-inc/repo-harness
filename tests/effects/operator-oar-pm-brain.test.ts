@@ -1,5 +1,9 @@
+import { pmImageFixture } from '../helpers/pm-image';
+import { decodePmAttachments } from '../../src/core/board/pm-attachment';
+import { randomUUID } from 'node:crypto';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AvailableInstallation, Runtime, Session, RawEvent, Event, PromptRun } from '@botiverse/oar';
@@ -14,7 +18,7 @@ const input = (signal = new AbortController().signal) => ({ harness: 'fixture', 
   attempt_id: '00000000-0000-4000-8000-000000000001', system_prompt: 'fixture system', tools, signal, env: process.env });
 function fixture() {
   const world = { open: 0, prompt: 0, closed: 0, disposed: 0, listed: true, placement: 'isolated', model: 'fixture-model', exit: 'exact',
-    nativeAsk: false, hostAsk: null as null|'clean'|'private', answerCalls: [] as string[], opts: null as unknown };
+    nativeAsk: false, hostAsk: null as null|'clean'|'private', answerCalls: [] as string[], opts: null as unknown, images:false, imageBytes:[] as string[] };
   const records: RawEvent[] = [];
   const root = { sessionId: 'fixture-session', receivedAt: 0, agentPath: [] };
   let observe: ((e: Event) => void) | null = null;
@@ -22,6 +26,7 @@ function fixture() {
   const session = {
     id: root.sessionId,
     get placement() { return world.placement; },
+    get capabilities(){return {images:world.images};},
     model: () => ({ value: world.model, seq: 1 }),
     status: () => ({ value: { kind: 'idle' }, seq: 1 }),
     events: (fn: (e: Event) => void) => { observe = fn; return () => { observe = null; }; },
@@ -41,7 +46,7 @@ function fixture() {
     },
   } as unknown as Session;
   const runtime = {
-    id: 'fixture', execution: 'process', installation: async () => installation, sessionCapabilities: () => ({ mcpTransports: ['http'] }),
+    id: 'fixture', execution: 'process', installation: async () => installation, sessionCapabilities: () => ({ mcpTransports: ['http'],images:world.images }),
     withPlacement: (placement: string) => { expect(placement).toBe('isolated'); return { session: async (_install: unknown, opts: unknown) => { world.open++; world.opts = opts; return session; } }; },
   } as unknown as Runtime;
   const ports: NonNullable<Parameters<typeof runOarPmBrain>[1]> = {
@@ -50,6 +55,7 @@ function fixture() {
     async serve() { return { server: { name: 'fixture', type: 'http', url: 'http://127.0.0.1:1234/mcp', headers: { Authorization: 'fixture-token' } }, listed: () => world.listed, close: async () => { world.closed++; } }; },
     async prompt(_session, context, opts) {
       world.prompt++; expect(context).toBe('owner request'); expect(opts.inputId).toBe(input().attempt_id);
+      world.imageBytes=(opts.images??[]).map(image=>sha256Prefixed(readFileSync(image.path)));
       if(world.hostAsk){
         const native={command:world.hostAsk==='private'?'API_KEY=synthetic-test-value':'Read sample.txt',availableDecisions:['accept','acceptForSession','decline']};
         records.push({...root,seq:3,kind:'request',id:'ask',direction:'toApp',body:{kind:'native',type:'item/commandExecution/requestApproval',native}});
@@ -205,4 +211,20 @@ test('neutral Brain selection preserves configured order, exact approval policy 
   const pi={ ...input(), harness:'pi', model:'fixture/model' };
   expect(await runPmBrain(pi, ports)).toEqual(nope);
   expect(calls).toEqual([{route:'oar',input:exact},{route:'pi',input:pi}]);
+});
+
+
+test('OAR native input sees the exact selected image snapshot, not later source mutation; unsupported capability never starts a prompt',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-oar-attachment-'));
+  try{
+    const id=randomUUID(),root=join(home,'.repo-harness','mailbox','pm-attachments',id),source=join(home,'selected.png');
+    const bytes=pmImageFixture(1100);expect(bytes.length).toBeGreaterThan(3*1024*1024);mkdirSync(root,{recursive:true});writeFileSync(source,bytes);writeFileSync(join(root,'file.png'),readFileSync(source));writeFileSync(source,'later B');
+    const descriptor={id,name:'selected.png',bytes:bytes.length,sha256:sha256Prefixed(bytes)};
+    const request={...input(),env:{HOME:home},attachments:decodePmAttachments([descriptor])};
+    const unsupported=fixture();expect((await runOarPmBrain(request,unsupported.ports)).outcome).toBe('not_submitted');expect(unsupported.world.prompt).toBe(0);
+    const available=fixture();available.world.images=true;
+    expect((await runOarPmBrain(request,available.ports)).outcome).toBe('completed');expect(available.world.imageBytes).toEqual([descriptor.sha256]);
+    writeFileSync(join(root,'file.png'),'changed AA');const changed=fixture();changed.world.images=true;
+    expect((await runOarPmBrain(request,changed.ports)).reason).toBe('pm_attachment_unavailable');expect(changed.world.prompt).toBe(0);
+  }finally{rmSync(home,{recursive:true,force:true});}
 });

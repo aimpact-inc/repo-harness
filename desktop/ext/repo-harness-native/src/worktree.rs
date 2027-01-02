@@ -7,7 +7,8 @@ use crate::contract::{
 use crate::state::{ChildProcess, runtime};
 use nsh_core::prelude::{data_dir, file_dialog, FileFilter, JsObject};
 use serde_json::{json, Value};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -211,6 +212,90 @@ pub async fn choose_editor() -> NativeActionResult {
     match write_editor_preference(&pref_file, &path) {
         Ok(()) => NativeActionResult::success(Some(path)),
         Err(err) => err,
+    }
+}
+
+const PM_ATTACHMENT_MAX: u64 = 20 * 1024 * 1024;
+const PM_ATTACHMENT_TOTAL: u64 = 40 * 1024 * 1024;
+
+fn attachment_root(env: &RhEnvironment) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    let (configured, home) = (env.get("REPO_HARNESS_HOME").map(PathBuf::from), env.get("HOME").or_else(||env.get("USERPROFILE")).map(PathBuf::from));
+    #[cfg(windows)]
+    let (configured, home) = (std::env::var_os("REPO_HARNESS_HOME").map(PathBuf::from), std::env::var_os("HOME").or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from));
+    let base=configured.or_else(||home.map(|path|path.join(".repo-harness"))).filter(|path|path.is_absolute()).ok_or(io::ErrorKind::NotFound)?;
+    Ok(base.join("mailbox").join("pm-attachments"))
+}
+
+fn private_directory(path:&Path) -> io::Result<()> {
+    let mut builder=std::fs::DirBuilder::new();
+    #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+    match builder.create(path) {
+        Ok(())=>Ok(()),
+        Err(e) if e.kind()==io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(path)?.file_type().is_dir()=>Ok(()),
+        Err(e)=>Err(e),
+    }
+}
+
+fn snapshot_attachments(root:&Path, paths:&[PathBuf]) -> io::Result<Vec<Value>> {
+    if paths.is_empty() || paths.len()>8 {return Err(io::ErrorKind::InvalidInput.into());}
+    private_directory(root)?;
+    let mut output=Vec::new();let mut created=Vec::new();let mut total=0;
+    let result=(|| {
+        for path in paths {
+            let name=path.file_name().and_then(|name|name.to_str()).filter(|name|!name.is_empty() && name.encode_utf16().count()<=255 && !name.chars().any(|c|c.is_control()||c=='/'||c=='\\')).ok_or(io::ErrorKind::InvalidInput)?;
+            let extension=path.extension().and_then(|value|value.to_str()).ok_or(io::ErrorKind::InvalidInput)?.to_ascii_lowercase();
+            let image=matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"gif"|"webp");
+            if !image && !matches!(extension.as_str(),"txt"|"md"|"pdf"|"doc"|"docx"|"csv"|"xls"|"xlsx"|"json"|"html"|"xml"|"ppt"|"pptx") {return Err(io::ErrorKind::InvalidInput.into());}
+            if !std::fs::metadata(path)?.is_file(){return Err(io::ErrorKind::InvalidInput.into());}
+            let mut source=std::fs::OpenOptions::new();source.read(true);
+            #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;source.custom_flags(libc::O_NONBLOCK);}
+            let mut file=source.open(path)?;
+            let before=file.metadata()?;
+            if !before.is_file(){return Err(io::ErrorKind::InvalidInput.into());}
+            let max=PM_ATTACHMENT_MAX;
+            let mut bytes=Vec::new();(&mut file).take(max+1).read_to_end(&mut bytes)?;
+            let after=file.metadata()?;
+            if before.len()!=after.len()||before.modified()?!=after.modified()?{return Err(io::ErrorKind::InvalidData.into());}
+            let size=bytes.len() as u64;total+=size;
+            if size==0 || size>max || total>PM_ATTACHMENT_TOTAL {return Err(io::ErrorKind::InvalidInput.into());}
+            let id=uuid::Uuid::new_v4().to_string();let dir=root.join(&id);
+            // A fresh UUID owns exactly one local snapshot; never overwrite an existing file.
+            let mut owned=std::fs::DirBuilder::new();
+            #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;owned.mode(0o700);}
+            owned.create(&dir)?;created.push(dir.clone());
+            let dest=dir.join(format!("file.{extension}"));
+            let mut opts=std::fs::OpenOptions::new();opts.write(true).create_new(true);
+            #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+            let mut copied=opts.open(&dest)?;copied.write_all(&bytes)?;copied.sync_all()?;drop(copied);
+            let mut permissions=std::fs::metadata(&dest)?.permissions();permissions.set_readonly(true);std::fs::set_permissions(&dest,permissions)?;
+            let digest=Sha256::digest(&bytes);let hash=digest.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+            output.push(json!({"id":id,"name":name,"bytes":size,"sha256":format!("sha256:{hash}")}));
+        }
+        Ok(output)
+    })();
+    if result.is_err(){for dir in created {if let Ok(entries)=std::fs::read_dir(&dir){for entry in entries.flatten(){
+        #[cfg(windows)] {if let Ok(metadata)=entry.metadata(){let mut p=metadata.permissions();p.set_readonly(false);let _=std::fs::set_permissions(entry.path(),p);}}
+        let _=std::fs::remove_file(entry.path());
+    }}let _=std::fs::remove_dir(dir);}}
+    result
+}
+
+pub async fn choose_attachments(title: String, button_label: String) -> NativeActionResult {
+    let paths=match file_dialog().title(title).button_label(button_label).open_files().await {
+        Ok(paths) if paths.is_empty()=>return NativeActionResult::cancelled(),
+        Ok(paths)=>paths,
+        Err(err)=>return NativeActionResult::err("open_failed","Choose the files again.",err),
+    };
+    let Some(env)=runtime().lock().unwrap_or_else(|e|e.into_inner()).rh_environment.clone() else {
+        return NativeActionResult::err("server_unavailable","Wait for startup to complete.","Runtime environment unavailable.");
+    };
+    match run_blocking(move || {
+        let root=attachment_root(&env)?;
+        snapshot_attachments(&root,&paths).and_then(|value|serde_json::to_string(&value).map_err(io::Error::other))
+    }).await {
+        Ok(value)=>NativeActionResult::success(Some(value)),
+        Err(_)=>NativeActionResult::err("attachment_unavailable","Choose up to eight supported files within the attachment limits.","The selected files could not be safely copied."),
     }
 }
 
@@ -514,5 +599,27 @@ fn launch_worktree(path: String, editor: Option<String>) -> NativeActionResult {
             NativeActionResult::success(Some(path))
         }
         Err(err) => NativeActionResult::err("open_failed", &next_action, err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    #[test]
+    fn selected_file_snapshot_is_independent_of_later_original_bytes() {
+        let home=std::env::temp_dir().join(format!("rh-attachment-fixture-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        let source=home.join("selected.txt");let root=home.join("snapshots");
+        std::fs::write(&source,b"selected A").unwrap();
+        let files=snapshot_attachments(&root,&[source.clone()]).unwrap();
+        let descriptor=&files[0];let id=descriptor["id"].as_str().unwrap();
+        std::fs::write(&source,b"later B").unwrap();
+        let snapshot=root.join(id).join("file.txt");
+        assert_eq!(std::fs::read(&snapshot).unwrap(),b"selected A");
+        assert_eq!(descriptor["bytes"].as_u64(),Some(10));
+        assert_eq!(descriptor["sha256"].as_str().unwrap(),format!("sha256:{}",Sha256::digest(b"selected A").iter().map(|byte|format!("{byte:02x}")).collect::<String>()));
+        assert!(!descriptor.to_string().contains(source.to_str().unwrap()));
+        #[cfg(windows)] { let mut p=std::fs::metadata(&snapshot).unwrap().permissions();p.set_readonly(false);std::fs::set_permissions(&snapshot,p).unwrap(); }
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -3665,6 +3665,22 @@ describe('persistent project PM input queue', () => {
     } finally { await supervisor.close(); process.umask(mask); }
   }, 30_000);
 
+  test.skipIf(process.platform === 'win32')('attachment admission binds exact snapshot bytes, rejects missing snapshot for new input and reconciles original receipt',async()=>{
+    const daemon=makeDaemon(),{registration_id}=pmProject(daemon);
+    const id=randomUUID(), content='selected A', descriptor={id,name:'selected.txt',bytes:Buffer.byteLength(content),sha256:sha256Prefixed(content)};
+    const dir=join(dirname(daemon.paths.socketPath),'pm-attachments',id);mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'file.txt'),content);
+    await withService(daemon,{},async()=>{
+      const socket=daemon.paths.socketPath,key=daemon.supervisorKey(),message={text:'Read attachment',quotes:[],attachments:[descriptor]},request={op:'pm_input_accept',registration_id,request_id:randomUUID(),...message};
+      const accepted=await rpcOk<PmInputReceipt>(socket,key,request);
+      expect(await rpcOk(socket,key,{op:'pm_input_status',registration_id,request_id:request.request_id,expected_payload_sha256:sha256Prefixed(canonicalize(message))})).toEqual(accepted);
+      writeFileSync(join(dir,'file.txt'),'changed B');
+      expect(await rpcOk(socket,key,request)).toEqual(accepted);
+      expect(await rpc(socket,key,{...request,request_id:randomUUID()})).toMatchObject({ok:false,error:'pm_attachment_unavailable'});
+      expect(await rpc(socket,key,{...request,attachments:[{...descriptor,sha256:sha256Prefixed('changed B')}]})).toMatchObject({ok:false,error:'pm_input_conflict'});
+    });
+  });
+
   test.skipIf(process.platform === 'win32')('goal observation has one exact owner receipt and cannot enter as typed or foreign source', async () => {
     const daemon = makeDaemon();
     const { registration_id } = pmProject(daemon);

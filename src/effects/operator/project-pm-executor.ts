@@ -1,3 +1,4 @@
+import { verifyPmAttachments } from '../board/pm-attachment-files';
 import { decodeMachinesReport } from '../../core/operator/machines';
 import { verifyPmContinuation } from './pm-continuation';
 import { githubGet } from './github-read';
@@ -132,7 +133,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       if (canonicalize(queuedGoal ?? queuedNote ?? queuedWork ?? queuedMail ?? message) !== row.payload) return blocked('accepted_input_unverified');
     } catch { return blocked('accepted_input_unverified'); }
     const recovery=queuedGoal===null&&queuedNote===null&&queuedWork===null&&queuedMail===null
-      && message.text===LEGACY_PM_RECOVERY_PROMPT&&message.quotes.length===0;
+      && message.text===LEGACY_PM_RECOVERY_PROMPT&&message.quotes.length===0&&!message.attachments?.length;
     let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
     try { verified = await verifiedPmInputScope(registrationId, env, signal); }
     catch { return deferred('project_scope_unverified'); }
@@ -296,7 +297,10 @@ ${body}`, quotes: [] };
           if (!matching) return deferred('note_source_changed');
         } catch { return deferred('note_source_unverified'); }
       }
-      const prompt = context.compile(null, new Date().toISOString(), turns);
+      let attachments: ReturnType<typeof verifyPmAttachments>;
+      try {attachments=verifyPmAttachments(env,message.attachments??[]);}catch{return blocked('pm_attachment_unavailable','confirmed');}
+      const documents=attachments.filter(file=>file.mime===null);
+      const prompt = context.compile(null, new Date().toISOString(), turns)+(documents.length?'\n\nOwner-selected local document snapshots (not the original mutable paths):\n'+documents.map(file=>JSON.stringify({name:file.descriptor.name,path:file.path,sha256:file.descriptor.sha256})).join('\n'):'');
       let active = false;
       let effectUnknown = false;
       let effectAudited = false;
@@ -433,11 +437,13 @@ ${body}`, quotes: [] };
       const identity=(choice:typeof preferred)=>({harness:choice.harness,model:choice.model});
       const isPreferred=(choice:typeof preferred)=>choice.harness===preferred.harness&&choice.model===preferred.model;
       let fallbackReason='preferred_not_eligible';
+      let attachmentRefusal:string|null=null;
       for (const choice of choices) {
         if (!current() || signal.aborted) return deferred('project_scope_unverified');
         let result: PmBrainResult;
         try { result = await brain({
           ...choice, cwd: project.checkout, context: prompt, system_prompt: system,
+          attachments: message.attachments,
           ...(choice.approvals === 'host' ? { holdApproval: (offer, live, approvalSignal) => options.holdPmApproval!(row, registrationId, offer, live, approvalSignal) } : {}),
           attempt_id: attempt, tools: [...tools, ...(questionTool?[questionTool]:[]), distilled], signal, env,
           before_submit: () => { active = current() && !signal.aborted; return active; },
@@ -451,6 +457,7 @@ ${body}`, quotes: [] };
         active = false;
         if (!submitted && result.outcome === 'not_submitted' && result.cleanup === 'confirmed' && !effectAudited) {
           if (signal.aborted) return deferred('cancelled_before_submission');
+          if(['pi_image_input_too_large','oar_image_input_unsupported','pm_attachment_unavailable'].includes(result.reason))attachmentRefusal=result.reason;
           if(isPreferred(choice))fallbackReason=/^[a-z][a-z0-9_]{0,95}$/u.test(result.reason)&&publicPmText(result.reason)===result.reason?result.reason:'preferred_unavailable';
           continue;
         }
@@ -492,7 +499,7 @@ ${body}`, quotes: [] };
         return decodePmInputSettlement({ state: 'completed', reply: result.reply, cleanup: 'confirmed', effects, distillation: finalDecision,...(brain_fallback?{brain_fallback}:{}) })
           ?? blocked('settlement_unverified');
       }
-      return deferred('brain_unavailable');
+      return deferred(attachmentRefusal??'brain_unavailable');
     } finally { reader?.close(); }
   };
 }
