@@ -2924,137 +2924,27 @@ describe('mailbox Supervisor in-process ports', () => {
     expect(closed!.readBbsCounts('100')).toBeNull();
   });
 
-  describe('process_message from the orchestrator', () => {
-    // The debounce outlasts each test and no seat has a host, so only the requests change a wake or a slot.
-    const passive = { wake: { mailDebounceMs: 60_000 } };
-    const complete = (message_id: string) => ({ op: 'process_message', message_id });
-    const denied = { id: 1, ok: false, error: 'mail_scope_denied' };
-    const refused = { id: 1, ok: false, error: 'mail_state_transition_refused' };
-    const unbound = { id: 1, ok: false, error: 'mail_caller_unbound' };
-
-    async function seats(daemon: MailboxDaemon) {
-      const { socketPath } = daemon.paths;
-      const supervisor = daemon.supervisorKey();
-      const orchestrator = await register(socketPath, supervisor, bbsSeat);
-      const worker = await register(socketPath, supervisor, { ...bbsSeat, role: 'worker', thread_id: 'issue:4' });
-      const acknowledge = (key: string, message_id: string) => rpcOk(socketPath, key, { op: 'acknowledge', message_id });
-      return {
-        socketPath, supervisor, orchestrator, worker, acknowledge,
-        send: (from: Registered, to: Registered, message_id: string, purpose = 'report') => rpcOk(socketPath, from.key, {
-          op: 'send', message_id, purpose, body: 'private body',
-          recipient: { repository_id: '100', thread_id: to.assignment.thread_id, role: to.assignment.role },
-        }),
-        state: async (message_id: string) =>
-          (await rpcOk<{ state: string }>(socketPath, supervisor, { op: 'inspect_message', message_id })).state,
-      };
-    }
-
-    test('processes acknowledged mail after the last message and keeps the held slot', async () => {
-      const daemon = makeDaemon();
-      await withService(daemon, passive, async () => {
-        const { socketPath, supervisor, orchestrator, worker, acknowledge, send, state } = await seats(daemon);
-        await send(worker, orchestrator, 'first');
-        await send(worker, orchestrator, 'second');
-        await rpcOk(socketPath, supervisor, { op: 'record_wake', wake_id: 'held', message_id: 'first' });
-        await rpcOk(socketPath, supervisor, { op: 'acquire_slot', wake_id: 'held' });
-        for (const message_id of ['first', 'second']) {
-          await acknowledge(orchestrator.key, message_id);
-          await rpcOk(socketPath, orchestrator.key, { op: 'read', message_id });
-          expect(await state(message_id)).toBe('acknowledged');
+  test('retired native seat processing cannot change receipts; only Supervisor delivery can', async () => {
+    const daemon = makeDaemon();
+    await withService(daemon, { wake: { mailDebounceMs: 60_000 } }, async () => {
+      const {socketPath}=daemon.paths, supervisor=daemon.supervisorKey();
+      const old=await register(socketPath,supervisor,bbsSeat);
+      const worker=await register(socketPath,supervisor,{...bbsSeat,role:'worker',thread_id:'issue:4'});
+      const recipient=await register(socketPath,supervisor,{...bbsSeat,role:'worker',thread_id:'issue:5'});
+      // Current peer coordination uses the ordinary Worker mailbox and ACK.
+      await rpcOk(socketPath,worker.key,{op:'send',message_id:'current',purpose:'coordinate',body:'shared facts',
+        recipient:{repository_id:'100',thread_id:'issue:5',role:'worker'}});
+      await rpcOk(socketPath,recipient.key,{op:'acknowledge',message_id:'current'});
+      const delivery=()=>rpcOk<DeliverySnapshot & Pick<MessageList,'messages'>>(socketPath,supervisor,{op:'read_delivery'});
+      const before=await delivery();
+      for(const seat of [old,worker,recipient]){
+        for(const message_id of ['current','absent']){
+          expect(await rpc(socketPath,seat.key,{op:'process_message',message_id})).toEqual({id:1,ok:false,error:'mail_scope_denied'});
         }
-        const readDelivery = () => rpcOk<DeliverySnapshot & Pick<MessageList, 'messages'>>(socketPath, supervisor, { op: 'read_delivery' });
-        const delivery = await readDelivery();
-        expect(delivery.slots).toHaveLength(1);
-
-        expect(await rpc(socketPath, orchestrator.key, complete('first')))
-          .toEqual({ id: 1, ok: true, result: { message_id: 'first', state: 'processed' } });
-        expect(await rpcOk<unknown>(socketPath, orchestrator.key, complete('second'))).toEqual({ message_id: 'second', state: 'processed' });
-        // Only the two message states differ: the wake, the slot and the actions stay as they were.
-        expect(await readDelivery()).toEqual({
-          ...delivery, messages: delivery.messages.map(message => ({ ...message, state: 'processed' })),
-        });
-      });
-    });
-
-    test('completes acknowledged mail only, once, and accepts no identity field', async () => {
-      const daemon = makeDaemon();
-      await withService(daemon, passive, async () => {
-        const { socketPath, orchestrator, worker, acknowledge, send, state } = await seats(daemon);
-        await send(worker, orchestrator, 'report');
-        expect(await rpc(socketPath, orchestrator.key, complete('report'))).toEqual(refused);
-        expect(await state('report')).toBe('queued');
-        await acknowledge(orchestrator.key, 'report');
-        const { assignment_id } = orchestrator.assignment;
-        for (const extra of [{ assignment_id }, { recipient: orchestrator.assignment }, { state: 'processed' }]) {
-          expect(await rpc(socketPath, orchestrator.key, { ...complete('report'), ...extra }))
-            .toEqual({ id: 1, ok: false, error: 'mail_request_invalid' });
-        }
-        expect(await rpc(socketPath, orchestrator.key, complete('not an id')))
-          .toEqual({ id: 1, ok: false, error: 'mail_message_id_invalid' });
-        expect(await state('report')).toBe('acknowledged');
-        await rpcOk(socketPath, orchestrator.key, complete('report'));
-        expect(await rpc(socketPath, orchestrator.key, complete('report'))).toEqual(refused);
-        expect(await state('report')).toBe('processed');
-        await send(worker, orchestrator, 'void');
-        await acknowledge(orchestrator.key, 'void');
-        await rpcOk(socketPath, worker.key, { op: 'supersede_message', message_id: 'void' });
-        expect(await rpc(socketPath, orchestrator.key, complete('void'))).toEqual(refused);
-        expect(await state('void')).toBe('superseded');
-      });
-    });
-
-    test('refuses other seats and gives a foreign message the reply of an unknown one', async () => {
-      const daemon = makeDaemon();
-      await withService(daemon, passive, async () => {
-        const { socketPath, supervisor, orchestrator, worker, acknowledge, send, state } = await seats(daemon);
-        const gatekeeper = await register(socketPath, supervisor, { ...bbsSeat, role: 'gatekeeper', thread_id: 'pr:5' });
-        const other = await register(socketPath, supervisor, { ...bbsSeat, repository_id: '101' });
-        await send(worker, orchestrator, 'report');
-        await acknowledge(orchestrator.key, 'report');
-        for (const seat of [worker, gatekeeper]) {
-          const own = `own-${seat.assignment.role}`;
-          await send(orchestrator, seat, own, 'coordinate');
-          await acknowledge(seat.key, own);
-          for (const message_id of [own, 'report', 'absent']) {
-            expect(await rpc(socketPath, seat.key, complete(message_id))).toEqual(denied);
-          }
-          // The orchestrator sent this message and still cannot complete it for the recipient.
-          expect(await rpc(socketPath, orchestrator.key, complete(own))).toEqual(denied);
-          expect(await state(own)).toBe('acknowledged');
-        }
-        for (const message_id of ['report', 'absent']) expect(await rpc(socketPath, other.key, complete(message_id))).toEqual(denied);
-        expect(await rpc(socketPath, orchestrator.key, complete('absent'))).toEqual(denied);
-        expect(await state('report')).toBe('acknowledged');
-      });
-    });
-
-    test('refuses an open connection after a session change or a replacement, and mail of the earlier assignment', async () => {
-      const daemon = makeDaemon();
-      await withService(daemon, passive, async () => {
-        const { socketPath, supervisor, orchestrator, worker, acknowledge, send, state } = await seats(daemon);
-        for (const message_id of ['before-clear', 'before-relaunch']) {
-          await send(worker, orchestrator, message_id);
-          await acknowledge(orchestrator.key, message_id);
-        }
-        const first = await connectedRpc(socketPath, orchestrator.key);
-        try {
-          await rpcOk(socketPath, orchestrator.key, { op: 'bind_session', session_id: 'cleared', source: 'clear' });
-          expect(await first.request(complete('before-clear'))).toEqual(unbound);
-          expect(await state('before-clear')).toBe('acknowledged');
-        } finally { first.close(); }
-
-        const cleared = await connectedRpc(socketPath, orchestrator.key);
-        try {
-          expect(await cleared.request(complete('before-clear')))
-            .toEqual({ id: 1, ok: true, result: { message_id: 'before-clear', state: 'processed' } });
-          const next = await register(socketPath, supervisor, { ...bbsSeat, session_id: 'relaunched' });
-          for (const message_id of ['before-relaunch', 'absent']) expect(await cleared.request(complete(message_id))).toEqual(unbound);
-          expect(await rpc(socketPath, orchestrator.key, complete('before-relaunch')))
-            .toEqual({ ok: false, error: 'mail_caller_unbound' });
-          expect(await rpc(socketPath, next.key, complete('before-relaunch'))).toEqual(denied);
-          expect(await state('before-relaunch')).toBe('acknowledged');
-        } finally { cleared.close(); }
-      });
+      }
+      expect(await delivery()).toEqual(before);
+      expect(await rpcOk<MessageRecord>(socketPath,supervisor,{op:'process_message',message_id:'current'})).toMatchObject({message_id:'current',state:'processed'});
+      expect(await delivery()).toEqual({...before,messages:before.messages.map(message=>message.message_id==='current'?{...message,state:'processed'}:message)});
     });
   });
 
@@ -3828,7 +3718,7 @@ describe('persistent project PM input queue', () => {
       expect(JSON.parse(restrictedResult.output).card.answerable_by_card).toBe(false);
       expect(() => answerAskQuestionFromCard({env:daemon.env,question_id:restricted.question_id,choice_id:'yes',mailbox:null})).toThrow();
       const unavailable = {send() { throw new Error('must not send'); },voidRequest() { throw new Error('must not void'); },
-        acknowledgeRequest() { throw new Error('must not acknowledge'); }, inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
+        inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
       for (const seat_role of ['worker','orchestrator'] as const) {
         expect(() => answerAskQuestionInPane({env:daemon.env,question_id:restricted.question_id,answer:'yes',seat_role,
           thread_id:'issue:1',mailbox:unavailable})).toThrow();

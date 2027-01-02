@@ -60,7 +60,6 @@ import { DEFAULT_SEATS_CONFIG, defaultSeatsConfig } from '../../src/core/board/s
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../../src/effects/board/board-snapshot/parents';
-import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../../src/core/board/seats-dispatch/desk';
 import { renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { ReviewPublishError } from '../../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../../src/core/board/acceptance-gate/review';

@@ -42,7 +42,6 @@ function seatMailbox(repositoryId: string): AskQuestionMailboxPortV1 & { readonl
     voids,
     send: () => ({ status: 'ok', message_state: 'queued' }),
     voidRequest: ({ message_id }) => { voids.push(message_id); return { status: 'ok', message_state: 'superseded' }; },
-    acknowledgeRequest: () => ({ status: 'ok', message_state: 'acknowledged' }),
     inspect: () => ({ status: 'observed', state: 'queued' }),
     callerThread: () => ({ status: 'ok', repository_id: repositoryId, thread_id: 'issue:9' }),
   };
@@ -133,7 +132,7 @@ async function post(server: OperatorServerHandle, repositoryId: string, fields: 
     headers: { 'Content-Type': 'application/json', [OPERATOR_WRITE_TOKEN_HEADER]: token },
     body: JSON.stringify({ request_id: randomUUID(), ...fields }),
   });
-  return { status: response.status, body: await response.json() as { readonly error?: { readonly code: string } } };
+  return { status: response.status, body: await response.json() as { readonly error?: { readonly code: string; readonly next_action?: string } } };
 }
 
 describe('operator question cards', () => {
@@ -317,6 +316,7 @@ describe('operator question cards', () => {
     for (const boundary of restricted) {
       const refused = await post(server, id, { question_id: `q-${boundary}`, choice_id: 'left' });
       expect([refused.status, refused.body.error?.code]).toEqual([409, 'ask_card_out_of_scope']);
+      expect(refused.body.error?.next_action).toContain('project PM');
     }
     const unknown = await post(server, id, { question_id: 'q-ordinary', choice_id: 'other' });
     expect([unknown.status, unknown.body.error?.code]).toEqual([422, 'ask_card_choice_invalid']);

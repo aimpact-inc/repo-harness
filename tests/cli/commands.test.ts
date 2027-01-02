@@ -71,7 +71,9 @@ async function mailboxCli(argv: string[], response: mailbox.MailboxClientRespons
   takeSeatMailboxKey(bound ? { [SEAT_MAILBOX_KEY_ENV]: "fixture-key" } : {});
   process.exitCode = 0;
   try {
-    await buildProgram().parseAsync(argv, { from: "user" }).catch(error => {
+    const program = buildProgram().exitOverride();
+    program.commands.find(command => command.name() === "mail")?.exitOverride();
+    await program.parseAsync(argv, { from: "user" }).catch(error => {
       if (!(error instanceof CommanderError)) throw error;
       process.exitCode = error.exitCode;
     });
@@ -86,77 +88,21 @@ async function mailboxCli(argv: string[], response: mailbox.MailboxClientRespons
   }
 }
 
-describe("rh mail processed", () => {
-  test("registers one local message ID and only the JSON switch", () => {
+describe("current mailbox receipt commands", () => {
+  test("the retired seat processing command is absent from the manifest and cannot submit an RPC", async () => {
     const root = buildProgram();
-    const entry = collectCommandManifest(root).find(command => command.path.join(" ") === "mail processed");
-    expect(entry).toMatchObject({
-      environment: "local", passthrough: false, arguments: ["<message-id>"],
-      options: [{ flags: "--json", required: false }],
-    });
-    expect(checkSpan(root, "rh mail processed <message-id> [--json]")).toEqual([]);
+    expect(collectCommandManifest(root).find(command => command.path.join(" ") === "mail processed")).toBeUndefined();
+    expect(checkSpan(root, "rh mail processed <message-id> [--json]")).toContain('unknown command "rh mail processed"');
+    const rejected = await mailboxCli(["mail","processed","message-1","--json"], {ok:true,result:{message_id:"message-1",state:"processed"}});
+    expect(rejected).toMatchObject({code:1,calls:[],stdout:""});
   });
 
-  test("ACK sends no processing request until the orchestrator explicitly confirms handling", async () => {
+  test("a current ACK submits one acknowledgment and no processing request", async () => {
     const message_id = "worker-report";
-    const ack = await mailboxCli(["mail", "ack", message_id, "--json"], {
-      ok: true, result: { message_id, state: "acknowledged", body: "done" },
-    });
+    const ack = await mailboxCli(["mail","ack",message_id,"--json"], {ok:true,result:{message_id,state:"acknowledged",body:"done"}});
     expect(ack.code).toBe(0);
-    expect(ack.calls).toEqual([{ key: "fixture-key", request: { op: "acknowledge", message_id } }]);
-    const result = { message_id, state: "processed" };
-    const processed = await mailboxCli(["mail", "processed", message_id, "--json"], { ok: true, result });
-    expect(processed.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id } }]);
-    expect(processed).toMatchObject({ code: 0, stderr: "" });
-    expect(JSON.parse(processed.stdout)).toEqual({ ok: true, result });
-  });
-
-  test("displays only the matching processing receipt in either output mode", async () => {
-    const receipt = { message_id: "notice:123", state: "processed" };
-    const response = { ok: true, result: { ...receipt, body: "private", session_id: "private" } } as const;
-    const argv = ["mail", "processed", receipt.message_id];
-    const text = await mailboxCli(argv, response);
-    expect(text).toMatchObject({ code: 0, stderr: "", stdout: "notice:123 processed\n" });
-    const json = await mailboxCli([...argv, "--json"], response);
-    expect(json).toMatchObject({ code: 0, stderr: "" });
-    expect(JSON.parse(json.stdout)).toEqual({ ok: true, result: receipt });
-  });
-
-  test("rejects missing bindings and caller overrides without sending or echoing them", async () => {
-    const refused = { ok: false, error: "unexpected" } as const;
-    const argv = ["mail", "processed"];
-    expect(await mailboxCli([...argv, "id"], refused, false)).toEqual({
-      calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n",
-    });
-    for (const args of [
-      [], [""], ["x".repeat(129)], ["/private/path"], ["private body"], ["id", "private"],
-      ...["role", "repository-id", "assignment-id", "session-id", "socket", "body", "key", "provider"]
-        .map(flag => ["id", `--${flag}=private`]),
-    ]) {
-      const invalid = await mailboxCli([...argv, ...args], refused);
-      expect(invalid).toMatchObject({ calls: [], code: 1, stdout: "" });
-      expect(invalid.stderr).not.toBe("");
-      expect(invalid.stderr).not.toContain("private");
-    }
-  });
-
-  test("fails without disclosing service data, retrying or reading on an uncertain outcome", async () => {
-    const argv = ["mail", "processed", "report", "--json"];
-    for (const error of ["mail_scope_denied", "mail_state_transition_refused", "mailbox_client_timeout", "private fixture-key"]) {
-      const response = { ok: false, error, result: { body: "private" } } as const;
-      const refused = await mailboxCli(argv, response);
-      expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id: "report" } }]);
-      expect(refused).toMatchObject({ code: 1, stdout: "", stderr: error.includes("private") ? "mailbox_client_failed\n" : error + "\n" });
-    }
-    for (const response of [
-      new Error("private fixture-key"),
-      { ok: true, result: { message_id: "private", state: "processed" } },
-      { ok: true, result: { message_id: "report", state: "acknowledged" } },
-    ] as const) {
-      const invalid = await mailboxCli(argv, response);
-      expect(invalid).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
-      expect(invalid.calls).toHaveLength(1);
-    }
+    expect(ack.calls).toEqual([{key:"fixture-key",request:{op:"acknowledge",message_id}}]);
+    expect(JSON.parse(ack.stdout)).toMatchObject({ok:true,result:{message_id,state:"acknowledged"}});
   });
 });
 

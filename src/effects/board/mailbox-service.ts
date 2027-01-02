@@ -798,20 +798,10 @@ function completeMessage(store: MailboxStore, message: MailboxMessageRecord): Ma
 }
 
 function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  if (binding.kind === 'seat') return processOwnMessage(store, binding, request);
   authorize(store, binding, { kind: 'manage_delivery' });
   const message = store.findMessage(stringField(request, 'message_id'));
   if (message === null) throw new MailboxServiceError('mail_message_not_found');
   return completeMessage(store, message);
-}
-
-function processOwnMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  assertExactFields(request, 'message_id');
-  const message = store.findMessage(messageIdField(request));
-  authorize(store, binding, { kind: 'process_own_message', recipient: message?.recipient ?? null });
-  if (message === null) throw new MailboxServiceError('mail_scope_denied');
-  const { message_id, state } = completeMessage(store, message);
-  return { message_id, state };
 }
 
 function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxWakeRecord {

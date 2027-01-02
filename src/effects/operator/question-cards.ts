@@ -116,7 +116,7 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
       // Only these two codes prove that no answer was stored. A store failure can follow the stored
       // answer, so it stays an uncertain outcome of the write run.
       if (error instanceof AskQuestionError && error.code === 'ask_card_out_of_scope') {
-        throw new OperatorWriteRefusal(409, error.code, error.message, `Answer in the orchestrator pane: ${questionId} <answer>`);
+        throw new OperatorWriteRefusal(409, error.code, error.message, 'This historical question cannot authorize the action. Ask again through the project PM, then record your explicit owner decision in Questions.');
       }
       if (error instanceof AskQuestionError && error.code === 'ask_card_choice_invalid') {
         throw new OperatorWriteRefusal(422, error.code, error.message, 'Select one of the offered choices.');

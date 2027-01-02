@@ -1,9 +1,6 @@
 // Seat launch environment and WorkerMeter identity. Host-native context management owns resets.
 import { isWorkerSeat, type WorkerSeatId } from '../seats-settings';
 
-/** Historical coordinator label recognized for old GitHub seat-line formatting only. */
-export type ResetSeat = 'orchestrator';
-
 /** The seat launch environment. */
 export const SEAT_ENV = 'REPO_HARNESS_SEAT';
 /** Every seat launch sets this, also one without a label or a mailbox key. */
@@ -38,10 +35,6 @@ export interface WorkerMeterIdentity {
   readonly seat: WorkerSeatId;
   readonly repository: string | null;
   readonly startedAtMs: number | null;
-}
-
-export function isResetSeat(value: unknown): value is ResetSeat {
-  return value === 'orchestrator';
 }
 
 /**

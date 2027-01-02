@@ -81,11 +81,6 @@ export const PURPOSES: readonly MailboxPurpose[] = ['report', 'coordinate', 'rev
 
 export type MailboxOperation =
   | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
-  /**
-   * The current orchestrator completes mail of its own assignment. The Supervisor uses `manage_delivery`.
-   * `recipient` is null for an unknown message, so its refusal equals the refusal of a foreign one.
-   */
-  | { readonly kind: 'process_own_message'; readonly recipient: MailboxAssignmentRef | null }
   | { readonly kind: 'send_pm'; readonly repository_id: string; readonly purpose: 'report' | 'review_result' }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
@@ -116,7 +111,7 @@ export function sameMailboxSeatBinding(expected: MailboxSeatBinding, current: Ma
   return sameAssignment(expected, current) && expected.session_id === current?.session_id;
 }
 
-/** Supply the binding and current assignments from Supervisor state. For an ACK or a completion, use the stored message recipient. */
+/** Supply the binding and current assignments from Supervisor state. For an ACK, use the stored message recipient. */
 export function authorizeMailboxOperation(authority: MailboxAuthority, operation: MailboxOperation): MailboxAuthorizationError | null {
   const { binding, currentCallerAssignment, currentRecipientAssignment } = authority;
   if (binding === null) return 'mail_caller_unbound';
@@ -136,10 +131,6 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'read':
     case 'acknowledge':
       return binding.kind === 'seat' && sameAssignment(binding.seat, operation.recipient)
-        ? null : 'mail_scope_denied';
-    case 'process_own_message':
-      return binding.kind === 'seat' && binding.seat.role === 'orchestrator'
-        && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID && sameAssignment(binding.seat, operation.recipient)
         ? null : 'mail_scope_denied';
     case 'supersede_message':
     case 'inspect_message':
