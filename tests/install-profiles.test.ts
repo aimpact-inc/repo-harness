@@ -407,6 +407,79 @@ describe('install selection', () => {
     expect(files()).toEqual(before);
   }), 60_000);
 
+  test('trusted clean reinstall archives obsolete private metadata, installs current core and keeps user material', () => withHome((base) => {
+    const home = base.HOME!;
+    const bin = join(home, 'tool-bin');
+    writeFakeHc(bin);
+    writePath(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\n');
+    const env = { ...base, XDG_CONFIG_HOME: join(home, '.config'), REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+    PRE_FLOOR_HOSTS['a protocol 4 ledger']!(env);
+    PRE_FLOOR_HOSTS['a protocol 4 repository ledger']!(env);
+    PRE_FLOOR_HOSTS['an active configuration receipt']!(env);
+    PRE_FLOOR_HOSTS['a protocol 5 install state of 0.45.0']!(env);
+    const harness = join(home, '.repo-harness');
+    const oldFiles = ['install-state.json', 'config/ledger.json', `config/repos/${'a'.repeat(64)}/ledger.json`, 'configuration-restore.json'];
+    const oldBytes = oldFiles.map(path => readFileSync(join(harness, path), 'utf8'));
+    const kept = ['.codex/agents/my-agent.toml', '.codex/agents/explorer.toml', '.claude/settings.json', '.repo-harness/custom.txt', 'project/docs/adr/0001.md', 'project/source.ts'];
+    for (const path of kept) writePath(join(home, path), path.endsWith('.json') ? '{ "user": true }\n' : 'mine\n');
+    const keptBytes = kept.map(path => readFileSync(join(home, path), 'utf8'));
+    // Actual retired managed edit route from a released hook writer; the user's
+    // separate hook in the same event must survive without manual deletion.
+    const hooks = buildManagedHooks('claude', env);
+    const retiredEdit = structuredClone(hooks.SessionStart![0]!);
+    retiredEdit.matcher = 'Edit|Write';
+    retiredEdit.hooks[0]!.command = retiredEdit.hooks[0]!.command.replace(' SessionStart --route default', ' PreToolUse --route edit');
+    const userEdit = { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo user' }] };
+    writePath(join(home, '.claude/settings.json'), JSON.stringify({ user: true, hooks: { PreToolUse: [retiredEdit, userEdit] } }));
+    const args = ['install', '--clean-reinstall', '--no-plugins', '--target', 'both', '--no-cli', '--no-external-skills', '--json'];
+    const rh = (...opts: string[]) => spawnSync(process.execPath, [CLI, ...opts], { cwd: home, env, encoding: 'utf-8' });
+    const preview = rh(...args, '--dry-run');
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).retire.length).toBe(oldFiles.length);
+    expect(oldFiles.map(path => readFileSync(join(harness, path), 'utf8'))).toEqual(oldBytes);
+    const result = rh(...args);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).installed_state.core.version).toBe(versions([]).core.version);
+    const archiveRoot = join(harness, 'retired-installations');
+    const entries = readdirSync(archiveRoot);
+    expect(entries.length).toBe(1);
+    expect(oldFiles.map(path => readFileSync(join(archiveRoot, entries[0]!, path), 'utf8'))).toEqual(oldBytes);
+    for (const [i, path] of kept.entries()) {
+      if (path.endsWith('settings.json')) expect(JSON.parse(readFileSync(join(home, path), 'utf8')).user).toBe(true);
+      else expect(readFileSync(join(home, path), 'utf8')).toBe(keptBytes[i]!);
+    }
+    const settings = JSON.parse(readFileSync(join(home, '.claude/settings.json'), 'utf8'));
+    expect(settings.hooks.PreToolUse).toContainEqual(userEdit);
+    expect(settings.hooks.PreToolUse).not.toContainEqual(retiredEdit);
+    expect(assertDirectUpgrade(env)).toBeUndefined();
+    expect(rh(...args, '--dry-run').status).toBe(0);
+    expect(readdirSync(archiveRoot)).toEqual(entries);
+  }), 120_000);
+
+  test('clean reinstall preserves an unknown or current state and refuses linked old metadata', () => withHome((env) => {
+    const harness = join(env.HOME!, '.repo-harness');
+    const rh = (...args: string[]) => spawnSync(process.execPath, [CLI, 'install', '--clean-reinstall', ...args], { cwd: env.HOME, env, encoding: 'utf-8' });
+    recordPluginSelection(env, ['architecture']);
+    const statePath = installStateFixturePath(env);
+    const current = readFileSync(statePath, 'utf8');
+    expect(rh('--dry-run', '--json').status).toBe(0);
+    expect(rh('--json').status).not.toBe(0);
+    expect(readFileSync(statePath, 'utf8')).toBe(current);
+    writeFileSync(statePath, '{"protocol":999}');
+    expect(rh('--dry-run', '--json').status).not.toBe(0);
+    expect(readFileSync(statePath, 'utf8')).toBe('{"protocol":999}');
+    expect(existsSync(join(harness, 'retired-installations'))).toBe(false);
+    if (process.platform !== 'win32') {
+      rmSync(statePath);
+      const exterior = join(env.HOME!, 'old-state.json');
+      writeFileSync(exterior, '{"protocol":4}');
+      symlinkSync(exterior, statePath);
+      expect(rh('--json').status).not.toBe(0);
+      expect(readFileSync(exterior, 'utf8')).toBe('{"protocol":4}');
+      expect(lstatSync(statePath).isSymbolicLink()).toBe(true);
+    }
+  }), 60_000);
+
   test('every retired protocol refuses rather than invoking a historical bridge', () => {
     for (const protocol of [1, 2, 3, 4]) withHome((env) => {
       PRE_FLOOR_HOSTS[`a protocol ${protocol} install state`]!(env);
@@ -2073,7 +2146,7 @@ describe('skill projection ownership', () => {
       if (acquisition === 'gate-created') {
         const ledgerPath = hostConfigPaths(env).ledger;
         const ledgerBefore = readFileSync(ledgerPath);
-        expect(() => applyInstallSelection('all', ALL_PLUGINS, env)).toThrow(/refusing install selection update:.*\[waza-skill\].*skills\/think.*Manual recovery/s);
+        expect(() => applyInstallSelection('all', ALL_PLUGINS, env)).toThrow(/refusing install selection update:.*\[waza-skill\].*skills\/think.*Agent-assisted recovery/s);
         expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
         for (const path of paths) {
           expect(ownedPath(env, path)).toBeNull();
@@ -2133,6 +2206,60 @@ describe('skill projection ownership', () => {
     expect(readlinkSync(paths[0]!)).toBe(join(env.HOME!, '.codex/skills/mermaid'));
   }));
 
+  test('ordinary 0.46 upgrade retires owned old rules without manual cleanup and preserves edited bytes', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ALL_PLUGINS);
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'));
+    const installState = installStateFixturePath(env);
+    const stored = JSON.parse(readFileSync(installState, 'utf8'));
+    writeFileSync(installState, JSON.stringify({ ...stored, core: { ...stored.core, version: '0.46.0' } }));
+    const dir = join(env.HOME!, '.codex', 'rules');
+    const exact = join(dir, 'anti-patterns.md');
+    const missing = join(dir, 'chinese.md');
+    const edited = join(dir, 'english.md');
+    const user = join(dir, 'user.md');
+    const unproved = join(dir, 'durable-context.md');
+    openHostConfigGate({ env }).writePaths([exact, missing, edited, unproved].map(path => ({
+      path, owner: 'core', entry: { type: 'file' as const, bytes: Buffer.from('old generated rule\n') },
+    })));
+    rmSync(missing);
+    writeFileSync(edited, 'my customized rules\n');
+    writePath(user, 'unrelated user rules\n');
+    const paths = hostConfigPaths(env);
+    const original = readLedger(paths);
+    const unprovedKey = pathRecordKey(env, unproved);
+    const { identity: _identity, ...unprovedRecord } = original.paths[unprovedKey]!;
+    writeLedger(paths, { ...original, paths: { ...original.paths, [unprovedKey]: unprovedRecord } });
+    const before = readLedger(paths);
+    const keys = [exact, missing, edited, unproved].map(path => pathRecordKey(env, path));
+    expect(keys.every(key => before.paths[key])).toBe(true);
+    let setupRan = 0;
+    const refresh = () => runTransactionalRuntimeRefresh({
+      env, cwd: env.HOME, updateMode: true, plugins: [], hostAdapters: false, syncSkill: false,
+    }, () => {
+      setupRan += 1;
+      expect(existsSync(exact)).toBe(false);
+      expect(existsSync(missing)).toBe(false);
+      expect(readFileSync(edited, 'utf8')).toBe('my customized rules\n');
+      expect(readFileSync(user, 'utf8')).toBe('unrelated user rules\n');
+      expect(readFileSync(unproved, 'utf8')).toBe('old generated rule\n');
+      expect(keys.every(key => !readLedger(paths).paths[key])).toBe(true);
+      return { exitCode: 0, steps: [], lines: [], stdout: '', stderr: '' };
+    });
+    expect(refresh().exitCode).toBe(0);
+    expect(refresh().exitCode).toBe(0);
+    expect(setupRan).toBe(2);
+    // A normal later selection update and rollback no longer require any old
+    // rule ownership or regenerate a retired rule.
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-03T00:00:00Z'));
+    rollbackInstallSelection(env);
+    expect(readFileSync(edited, 'utf8')).toBe('my customized rules\n');
+    expect(readFileSync(user, 'utf8')).toBe('unrelated user rules\n');
+    expect(readFileSync(unproved, 'utf8')).toBe('old generated rule\n');
+    expect(existsSync(exact)).toBe(false);
+    expect(keys.every(key => !readLedger(paths).paths[key])).toBe(true);
+  }));
+
   test('residual Waza claims fail closed on install update and rollback without dropping ledger records or touching user files', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
     applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
@@ -2185,7 +2312,7 @@ describe('skill projection ownership', () => {
       expect(message).toMatch(/\[waza-rule\].*anti-patterns\.md disk=edited/);
       expect(message).toMatch(/\[waza-skill\].*skills\/think disk=matches/);
       expect(message).toMatch(/\[waza-lock-fragment\].*skills\.think\) disk=edited/);
-      expect(message).toContain('Manual recovery');
+      expect(message).toContain('Agent-assisted recovery');
       expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
       expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
       expect(readFileSync(rule, 'utf8')).toBe('user edited rule\n');
@@ -2282,7 +2409,11 @@ describe('skill projection ownership', () => {
     const ledgerPath = hostConfigPaths(env).ledger;
     const paths = [statePath, ledgerPath, owned, ...(kind === 'journal' ? [join(hostConfigPaths(env).root, 'retired-path-writes', createHash('sha256').update(pathRecordKey(env, owned)).digest('hex'))] : [])];
     const before = paths.map(path => readFileSync(path));
-    for (const args of [['update', '--no-cli', '--json'], ['uninstall', '--dry-run', '--json']]) {
+    // Direct update now safely releases unproved created Waza rules; the
+    // ordinary upgrade test above covers their preserved bytes. Preview
+    // uninstall still cannot write ownership state.
+    const commands = kind === 'waza' ? [['uninstall', '--dry-run', '--json']] : [['update', '--no-cli', '--json'], ['uninstall', '--dry-run', '--json']];
+    for (const args of commands) {
       const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', env });
       expect(result.status, args.join(' ')).not.toBe(0);
       expect(result.stdout + result.stderr).toContain('residual historical ownership claim');

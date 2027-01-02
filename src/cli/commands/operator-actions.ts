@@ -156,7 +156,9 @@ function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, 
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
   const server = await startOperatorServer({
     ...options,
-    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env: options.env ?? process.env, cliArgv: [process.execPath, process.argv[1]!] }),
+    // Desktop's entry is only an operator/worktrees facade. The same installed
+    // package includes the full CLI that owns `board supervisor`; keep its Bun.
+    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env: options.env ?? process.env, cliArgv: [process.execPath, resolve(PACKAGE_ROOT, 'src', 'cli', 'index.ts')] }),
     language_settings: createOperatorLanguageSettings(options.env),
     runtime_collector: true,
     dev_activity_collector: true,

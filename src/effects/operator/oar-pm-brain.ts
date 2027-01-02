@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { AvailableInstallation, Runtime, RawEvent, Session, PromptRun } from '@botiverse/oar';
 import type { PmBrainInput, PmBrainResult } from './pm-brain';
+import { decodePmBrainIdentity } from '../../core/board/pm-configuration';
+import type { PmBrainChoice } from '../../core/operator/pm-configuration';
+import { resolvePiPathTarget } from '../pi-executable';
+import { isPiPmModel } from './pi-pm-brain';
 import { serveHostTools } from './host-tools';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -33,6 +37,44 @@ interface OarPmPorts {
   readonly open_ms?: number;
   readonly cleanup_ms?: number;
 }
+/** Only a user-requested native listing. No model prompt, install, or new credentials. */
+export async function discoverPmBrainChoices(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  sdk?: OarProcessBundle): Promise<readonly PmBrainChoice[]> {
+  sdk ??= await loadOarProcessBundle();
+  if (signal.aborted) return [];
+  const overlay = scopedOverlay(env);
+  const pi = resolvePiPathTarget(env, { repoRoot: cwd, requireDirectLaunch: true }) !== null;
+  const listed = await Promise.all(sdk.defaultRuntimes.list().map(async runtime => {
+    if (signal.aborted || !runtime.installation || !runtime.listModels
+      || (runtime.id === 'pi' ? !pi : runtime.execution !== 'process')) return [];
+    try {
+      const installation = await runtime.installation({ env: overlay, timeoutMs: 5_000 });
+      if (signal.aborted || installation.kind !== 'available') return [];
+      if (runtime.id !== 'pi') {
+        const caps = sdk.installedSessionCapabilities(runtime, installation);
+        if (!caps.mcpTransports?.includes('http')
+          || ['appendSystemPrompt', 'mcpServers', 'mcpServerCredentials', ...(Object.keys(overlay).length ? ['env'] : [])]
+            .some(option => Object.hasOwn(caps.refusedSessionOptions ?? {}, option))) return [];
+      }
+      const models = await runtime.listModels(installation, { cwd, env: overlay, timeoutMs: 7_000 });
+      if (signal.aborted || models.kind !== 'ok') return [];
+      const available = models.models.filter(model => !model.disabled && (runtime.id !== 'pi' || isPiPmModel(model.id)));
+      return available.flatMap(model => {
+        const identity = decodePmBrainIdentity({ harness: runtime.id, model: model.id });
+        return identity === null ? [] : [{ ...identity, preferred: model.default === true || available.length === 1 }];
+      });
+    } catch { return []; }
+  }));
+  if (signal.aborted) return [];
+  const seen = new Set<string>();
+  return listed.flat().filter(choice => {
+    const key = JSON.stringify([choice.harness, choice.model]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((left, right) => Number(right.preferred) - Number(left.preferred)).slice(0, 128);
+}
+
 const defaultPorts = (sdk: OarProcessBundle): OarPmPorts => ({
   registry: sdk.defaultRuntimes, capabilities: sdk.installedSessionCapabilities, serve: serveHostTools, prompt: sdk.promptAndWait,
 });

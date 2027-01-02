@@ -1,13 +1,13 @@
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { randomUUID } from 'node:crypto';
-import { pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult } from '../../src/core/operator/pm-configuration';
+import { automaticPmBrain, pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult, decodePmConfigurationDiscovery } from '../../src/core/operator/pm-configuration';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeProjectPmSettingsRequest } from '../../src/core/board/pm-configuration';
-import { applyProjectPmSettings, readProjectPmSettings, type PmConfigurationError } from '../../src/effects/board/pm-configuration';
+import { applyProjectPmSettings, readProjectPmSettings, observeProjectPmSettings, type PmConfigurationError } from '../../src/effects/board/pm-configuration';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
@@ -271,4 +271,33 @@ test.skipIf(process.platform === 'win32')('native PM settings channel verifies o
     expect(() => decodePmConfigurationView({...fresh,config_file:f.file},f.registration)).toThrow();
     expect(JSON.stringify(fresh)).not.toContain(f.home);
   } finally { await server.close(); f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('connect discovery observes the exact registered checkout and rejects stale config without writing', async () => {
+  const f = fixture();
+  try {
+    const available = [{ harness: 'pi', model: 'fixture/model', preferred: true }];
+    const discovery = await observeProjectPmSettings(f.registration, f.env, signals(), async cwd => {
+      expect(cwd).toBe(f.path);
+      expect(existsSync(f.file)).toBe(false);
+      return available;
+    });
+    const decoded = decodePmConfigurationDiscovery({settings: discovery.settings, choices: discovery.observation}, f.registration);
+    expect(decoded.choices).toEqual(available);
+    expect(automaticPmBrain(decoded)).toEqual(available[0]);
+    expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:true}]})).toBeUndefined();
+    expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:false}]})).toEqual(available[0]);
+    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: [...available,...available]}, f.registration)).toThrow();
+    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: available}, 'another-project')).toThrow();
+    const created = await f.apply({expected_revision: discovery.settings.config_revision, brains: [{harness: 'pi', model: 'fixture/model'}]});
+    expect(created.pm?.pm_id).toBe('pm-101');
+    expect(automaticPmBrain({...decoded,settings:created})).toBeUndefined();
+    await expectCode(observeProjectPmSettings(f.registration, f.env, signals(), async () => {
+      const doc = JSON.parse(readFileSync(f.file, 'utf8'));
+      doc.pm.brains = [{harness:'pi',model:'fixture/changed'}];
+      writeFileSync(f.file, JSON.stringify(doc));
+      return available;
+    }), 'revision_conflict');
+    expect(JSON.parse(readFileSync(f.file, 'utf8')).pm.brains[0].model).toBe('fixture/changed');
+  } finally { f.close(); }
 });
