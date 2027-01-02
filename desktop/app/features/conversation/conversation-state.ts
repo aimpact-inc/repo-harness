@@ -11,10 +11,8 @@ import {
 import type { ThreadPick } from "../../api/client";
 import {
   closeConversation,
-  feedbackProblem,
   focusPane,
   readConversation,
-  sendFeedback,
   type ConversationActionResult,
   type ConversationRead,
   type ConversationReadMode,
@@ -37,40 +35,14 @@ export interface DepartedWorkerFocus {
   readonly result: Exclude<ConversationActionResult, { readonly state: "done" }>;
 }
 
-/** The message that the user writes to one repository's orchestrator. */
-export interface Composer {
-  /** The binding that the orchestrator had when the text was started. Null: no orchestrator showed then. */
-  readonly binding: string | null;
-  /** The message that the text answers. It goes out as the first line. */
-  readonly quote: { readonly who: string; readonly text: string } | null;
-  readonly text: string;
-  readonly send: ActionState;
-}
-
-const QUOTE_CHARS = 200;
-
 /** The start of a text on one line. */
 export function opening(text: string, max: number): string {
   const line = [...text.trim().replace(/\s+/gu, " ")];
   return line.length > max ? `${line.slice(0, max).join("")}…` : line.join("");
 }
 
-/** What the orchestrator gets. */
-export const messageText = ({ quote, text }: Pick<Composer, "quote" | "text">): string =>
-  quote === null ? text : `> ${quote.who}: ${opening(quote.text, QUOTE_CHARS)}\n\n${text}`;
-
 const IDLE: ActionState = { state: "idle" };
 const RUNNING: ActionState = { state: "running" };
-const EMPTY: Composer = { binding: null, quote: null, text: "", send: IDLE };
-
-/**
- * Kept for the life of the app, so a page change during a send cannot lose an unknown result and offer the same text
- * again.
- */
-const composers = signal<Readonly<Record<string, Composer>>>({});
-
-const writeComposer = (repositoryId: string, next: Composer) =>
-  composers.update((all) => ({ ...all, [repositoryId]: next }));
 
 export type ConversationProblem = Exclude<ConversationRead, { readonly state: "ok" }>;
 
@@ -89,15 +61,6 @@ export interface ConversationController {
   readonly workerId: Accessor<string | null>;
   readonly pickWorker: (threadId: string | null) => void;
   readonly reconnect: () => void;
-  readonly composer: Accessor<Composer>;
-  /** The text was written under an earlier binding: a new session, or the same session in a conversation opened again. */
-  readonly draftMoved: Accessor<boolean>;
-  readonly canSend: Accessor<boolean>;
-  readonly setDraft: (text: string) => void;
-  readonly setQuote: (quote: Composer["quote"]) => void;
-  readonly adoptDraft: () => void;
-  readonly clearDraft: () => void;
-  readonly send: () => void;
   readonly focus: Accessor<ActionState>;
   readonly canFocus: Accessor<boolean>;
   readonly openPane: () => void;
@@ -225,25 +188,6 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     return id === null || orchestrator === null ? null : { repository_id: id, binding: orchestrator.binding };
   });
 
-  const composer = computed(() => composers()[repositoryId() ?? ""] ?? EMPTY);
-  const locked = () => composer().send.state === "running" || composer().send.state === "unknown";
-  const draftMoved = computed(
-    () =>
-      !locked() &&
-      composer().text !== "" &&
-      target() !== null &&
-      composer().binding !== target()!.binding,
-  );
-  const canSend = computed(
-    () =>
-      target() !== null &&
-      !stale() &&
-      !locked() &&
-      !draftMoved() &&
-      feedbackProblem(composer().text) === null &&
-      feedbackProblem(messageText(composer())) === null,
-  );
-
   const focus = computed<ActionState>(() => {
     const last = focused();
     if (last === null || last.target.repository_id !== repositoryId()) return IDLE;
@@ -287,43 +231,6 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     pickWorker: (threadId) =>
       open.pick(conversation()?.workers.find((worker) => worker.thread_id === threadId) ?? null),
     reconnect: () => connection.update((n) => n + 1),
-    composer,
-    draftMoved,
-    canSend,
-    setDraft: (text) => {
-      const id = repositoryId();
-      if (id === null || locked()) return;
-      const draft = composer();
-      // Text keeps the binding that it was started under. More typing does not move it to a new one.
-      // Text that was started while no orchestrator showed has none, so the user must confirm its recipient.
-      const binding = draft.text === "" ? (target()?.binding ?? null) : draft.binding;
-      writeComposer(id, { ...draft, binding, text, send: IDLE });
-    },
-    setQuote: (quote) => {
-      const id = repositoryId();
-      if (id !== null && !locked()) writeComposer(id, { ...composer(), quote, send: IDLE });
-    },
-    adoptDraft: () => {
-      const now = target();
-      if (now !== null && draftMoved()) {
-        writeComposer(now.repository_id, { ...composer(), binding: now.binding, send: IDLE });
-      }
-    },
-    clearDraft: () => {
-      const id = repositoryId();
-      if (id !== null && composer().send.state !== "running") writeComposer(id, EMPTY);
-    },
-    send: () => {
-      const now = target();
-      if (now === null || !canSend()) return;
-      const draft: Composer = { ...composer(), binding: now.binding, send: RUNNING };
-      const failed = actionFailed;
-      writeComposer(now.repository_id, draft);
-      void sendFeedback(now, messageText(draft)).then((result) => {
-        writeComposer(now.repository_id, { ...(result.state === "done" ? { ...EMPTY, binding: now.binding } : draft), send: result });
-        failed(result);
-      });
-    },
     focus,
     canFocus,
     openPane: () => {

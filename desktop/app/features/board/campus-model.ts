@@ -12,9 +12,13 @@ export function stationOf(card: LineCard): Station | null {
   return agent ? (agent.art ?? "other") : null;
 }
 
-export type CampusRepo = BoardRepositoryOption & {
+/** The records of one project that a picture of a day needs. */
+export type CampusDay = Pick<BoardDayV1, "from" | "events" | "pull_requests">;
+
+/** One project in the picture. `day` is null while nothing was read. */
+export type CampusScene = BoardRepositoryOption & {
   color: string;
-  read: DayRead;
+  day: CampusDay | null;
   cards: readonly LineCard[];
   active: number;
   blocked: number;
@@ -23,16 +27,17 @@ export type CampusRepo = BoardRepositoryOption & {
   paths: ReadonlySet<Station>;
 };
 
+export type CampusRepo = CampusScene & { read: DayRead };
+
 /** Reuse the line projection between events, including while seeking backward. */
 export function campusProjection() {
   const cache = new WeakMap<
-    BoardDayV1,
+    CampusDay,
     { count: number; cards: readonly LineCard[]; recent: DayEventV1[]; paths: Set<Station> }
   >();
-  return (repo: BoardRepositoryOption, color: string, read: DayRead, at: number): CampusRepo => {
-    if (read.state !== "ok")
-      return { ...repo, color, read, cards: [], active: 0, blocked: 0, merged: 0, recent: [], paths: new Set() };
-    const day = read.day;
+  return (repo: BoardRepositoryOption, color: string, day: CampusDay | null, at: number): CampusScene => {
+    if (day === null)
+      return { ...repo, color, day, cards: [], active: 0, blocked: 0, merged: 0, recent: [], paths: new Set() };
     const count = eventsUntil(day, at);
     let frame = cache.get(day);
     if (frame?.count !== count) {
@@ -56,7 +61,7 @@ export function campusProjection() {
     return {
       ...repo,
       color,
-      read,
+      day,
       cards,
       recent,
       paths,

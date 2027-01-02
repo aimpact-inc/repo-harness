@@ -11,6 +11,7 @@ import {
 import {
   CONVERSATION_LOCATION,
   DEFAULT_LOCATION,
+  START_LOCATION,
   PM_LOCATION,
   boardRepository,
   parseWorkspaceLocation,
@@ -245,7 +246,7 @@ export type ThreadPick =
 
 export function createOperatorStore(storage: LastRepositoryStorage = Storage): OperatorStore {
   const lastRepository = createLastRepository(storage);
-  const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
+  const location = signal<WorkspaceLocation>(START_LOCATION);
   const selectedRepoId = signal<string | null>(null);
   const code = signal<CodeSelection | null>(null);
   const conversationRepoId = signal<string | null>(null);

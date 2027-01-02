@@ -2,14 +2,21 @@ import type { CanvasRenderingContext2D } from "nsh";
 import { campus as c } from "../../theme/campus";
 import { campusPainter, campusTransform } from "./campus-paint";
 import { campusLayout, type Point, type Station } from "./campus-layout";
-import { stationOf, type CampusRepo } from "./campus-model";
+import { stationOf, type CampusScene } from "./campus-model";
 import { drawRocket, FLIGHT_MS } from "./MergeRocket";
-import { AGENTS, platformName } from "./factory-agents";
+import { AGENTS, agentOf, platformName } from "./factory-agents";
 
 export type CampusHit = Point & { radius: number; id: string; pr?: number };
+/** A worker whose recorded start names no pull request. `repo` is the index of its project. */
+export type CampusWorker = { readonly id: string; readonly repo: number; readonly agent: string | null; readonly since: number };
 type Frame = {
-  repos: readonly CampusRepo[];
+  repos: readonly CampusScene[];
+  workers?: readonly CampusWorker[];
+  /** The projects, by index, that wait for the owner. Their PM stands at the owner's door. */
+  waits?: readonly number[];
   at: number;
+  /** How long ago a moment was, in the time of the animation. Without it, the time of the day is the time of the animation. */
+  age?: (since: number, repo: string, pull: number | null) => number;
   still: boolean;
   zoom: number;
   pan: Point;
@@ -19,12 +26,18 @@ type Frame = {
 
 export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: number, frame: Frame) {
   const { repos, at, still, density, labels } = frame;
+  const ageOf = frame.age ?? ((since: number) => at - since);
   const loads = new Map<Station, number>();
+  const workers = (frame.workers ?? []).map((worker) => {
+    const station: Station = agentOf(worker.agent)?.art ?? "other";
+    loads.set(station, (loads.get(station) ?? 0) + 1);
+    return { ...worker, station, age: ageOf(worker.since, repos[worker.repo]!.id, null) };
+  });
   const tasks = repos.flatMap((repo, i) =>
     repo.cards.map((card) => {
       const station = stationOf(card);
       if (station) loads.set(station, (loads.get(station) ?? 0) + 1);
-      return { repo, i, card, station, age: at - Date.parse(card.since) };
+      return { repo, i, card, station, age: ageOf(Date.parse(card.since), repo.id, card.pull_request) };
     }),
   );
   const layout = campusLayout(repos.length, loads);
@@ -82,8 +95,13 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
   });
   cx.globalAlpha = 1;
   const traffic = new Set<string>();
-  for (const { repo, i, station, card, age } of tasks) {
-    if (!station || repo.read.state !== "ok" || Date.parse(card.since) < Date.parse(repo.read.day.from)) continue;
+  const trips = [
+    ...tasks.flatMap(({ repo, i, station, card, age }) =>
+      station && repo.day !== null && Date.parse(card.since) >= Date.parse(repo.day.from)
+        ? [{ repo, i, station, age, moves: !card.blocked && station !== "dock" }] : []),
+    ...workers.map(({ repo, station, age }) => ({ repo: repos[repo]!, i: repo, station, age, moves: true })),
+  ];
+  for (const { repo, i, station, age, moves } of trips) {
     const a = factories[i]!,
       b = stations.get(station)!;
     const lane = laneFor(i);
@@ -95,7 +113,7 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
       cx.globalAlpha = 1;
       traffic.add(key);
     }
-    if (!still && age < FLIGHT_MS && !card.blocked && station !== "dock") {
+    if (!still && age < FLIGHT_MS && moves) {
       parcel(track, age / FLIGHT_MS, repo.color);
     }
   }
@@ -106,10 +124,18 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
   block(home.x, home.y - 32, 13, 17, c.steel, c.shadow, c.slate);
   rect(c.paper, home.x, home.y - 66, 2, 18);
   rect(c.warm, home.x, home.y - 66, 10, 6);
-  plate(labels.home, home.x, home.y + 31);
+  // A PM at the owner's door is not in its own yard.
+  const callers = (frame.waits ?? []).slice(0, 3);
+  callers.forEach((index, j) => {
+    const x = home.x + 26 + j * 24,
+      y = home.y + 24 + j * 12;
+    tile(x, y - 3, 11, repos[index]?.color ?? c.amber);
+    sprite("boss", x, y);
+  });
+  plate(labels.home, home.x, home.y + 31, frame.waits?.length ? c.amber : c.paper);
   factories.forEach(({ x, y }, i) => {
     const repo = repos[i]!,
-      ready = repo.read.state === "ok";
+      ready = repo.day !== null;
     const color = ready ? repo.color : c.slate;
     block(x, y, 27, 5, c.slate, c.road, c.shadow);
     block(x, y - 6, 19, 21, ready ? c.roof : c.shadow, c.wall, c.slate);
@@ -126,15 +152,21 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
         const a = (tick + j * 4) % 12;
         rect(c.steel, x + a, y - 70 - a * 2, 4 + j, 4 + j);
       }
-      sprite("boss", x + 26, y + 19);
+      if (!callers.includes(i)) sprite("boss", x + 26, y + 19);
     }
-    if (repo.cards.some((card) => card.blocked && !stationOf(card))) sprite("bug", x - 21, y + 9);
+    // Work whose agent no record names stays in the yard of its project.
+    const yard = repo.cards.filter((card) => !stationOf(card));
+    yard.slice(0, 4).forEach((card, j) => crate(x - 46 + (j % 2) * 15 - (j >> 1) * 8, y + 4 + (j % 2) * 8 + (j >> 1) * 8, repo.color));
+    if (yard.some((card) => card.blocked)) sprite("bug", x - 21, y + 9);
     plate(repo.label, x, y + 31, ready ? color : c.steel);
     hit(x, y - 5, 58, repo.id);
   });
   for (const [name, pad] of agents) {
     const { x, y, radius: r } = pad;
-    const jobs = tasks.filter((t) => t.station === name);
+    const jobs = [
+      ...tasks.flatMap((t) => t.station === name ? [{ repo: t.repo, card: t.card }] : []),
+      ...workers.flatMap((w) => w.station === name ? [{ repo: repos[w.repo]!, card: null }] : []),
+    ];
     const agent = AGENTS.find((a) => a.art === name);
     block(x, y, r, 6, c.shadow, c.ground, c.road);
     tile(x, y - 7, r - 5, c.slate);
@@ -150,18 +182,18 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
       const px = x + u - v,
         py = y + (u + v) / 2 + 6;
       tile(px, py - 10, solo ? 17 : 13, repo.color);
-      if (card.blocked) sprite("bug", px, py);
+      if (card?.blocked) sprite("bug", px, py);
       else if (agent) {
         const art =
-          agent.art === "claude" && card.stage === "review"
+          agent.art === "claude" && card?.stage === "review"
             ? "claudeReview"
-            : agent.art === "cat" && card.stage === "review"
+            : agent.art === "cat" && card?.stage === "review"
               ? "catReview"
               : agent.art;
         sprite(art, px + (solo ? 8 : 4), py - (still ? 0 : ((tick + j) % 2) * 2), solo ? 1.5 : 1);
       }
       crate(px - (solo ? 19 : 11), py + 4, repo.color);
-      hit(px, py - (solo ? 16 : 8), solo ? 29 : 18, repo.id, card.pull_request);
+      hit(px, py - (solo ? 16 : 8), solo ? 29 : 18, repo.id, card?.pull_request);
     });
     plate(
       (agent ? platformName(agent) : labels.other) + (jobs.length ? " · " + jobs.length : ""),

@@ -130,7 +130,12 @@ remote developers' private state, or write/approval controls belong to it.
 A missing observation is visibly unknown, not a zero/idle state; keep other
 known sources and their timestamps.
 
-Home's recorded day replay is a separate destination (`#board/replay`), not a
+Home shows the recorded day of all projects as one picture, and plays it. Its
+rules are under [Home](#home-the-day-of-the-factory). The day comes from one read
+of the local service, `GET /api/v1/factory/day`, which uses only records on this
+computer. It never reads GitHub, and it has no read for each project.
+
+The replay with every step is a separate destination (`#board/replay`), not a
 mode of the live factory. It has one card per PR, a shared date/cursor for
 historical Line and Campus, and explicit local copy of the selected day's
 summary. Source IDs deduplicate events; merge is not release, a failed check
@@ -317,19 +322,49 @@ The area answers three questions, each in one card: who writes (the four tiers, 
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
 | Temporary, removed, limit and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
 
-### Home, project profile, documentation language and Bot access motion inventory (#4110 b7)
+### Home: the day of the factory
 
-Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
+Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.tsx`. The app opens on Home, or in the conversation of the project that the owner last chose.
 
-Home uses one `Scroll`. From the top: one headline that says how many things wait and how many workers run, with `Open conversation`; up to four numbers, each a button to its place; `Waiting for you` beside the next scheduled check and the recent merges; then one card per repository. An ordinary question shows its choices in place. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A failed read takes the place of the waits and names the step that repairs it, with its command. A number that is not known shows as unknown, never as zero, and a repository without a report is a plain button under the cards. Times are local.
+One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
+
+- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. The PM of a project that waits stands at the owner's door, and not in its own yard.
+- **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
+- **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
+- **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
+- **Waits** are answered in place. An ordinary question shows its choices. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A narrow window shows the oldest wait and the number of the others.
+
+What the page may say:
+
+- Every timed movement has an actual event timestamp. Check and review snapshots establish the observed state but never when it changed, so they provide no timed mark or movement.
+- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the whole shown time inside the source’s rolling history window, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
+- A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
+- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens its current PM conversation, never a fictional historical thread.
+- When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
+- Merged is not released.
+- A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.
+- A failed read takes the place of the waits and names the step that repairs it, with its command. A day that cannot be read has no picture of a quiet factory.
+- Without a project, the picture shows one empty plot, and the page has one button: open the first project.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Home read and registry change | A labelled `Spinner` until the first read; later reads replace the numbers, waits and cards in place, with no motion. An answer that is on its way keeps its `loading` choice | The spinner stops turning |
-| Number cards, question choices, orchestrator window and repository buttons | `Button` or `Item`: `motion.press`, `motion.color` and the keyboard focus ring. A choice uses `loading` while the answer is sent | Scale stays at `1`, no transition. Focus stays visible |
+| First read of the day | `Skeleton` at the place of the picture. A later read replaces the day without motion | Identical |
+| The day plays | The reel moves the clock, the time line and the picture 25 times a second. A crate follows its road, and a rocket leaves the pad | The crates are at their places, the workers and the rocket are still. The clock and the time line still move, because they are the time |
+| The user drags the time or presses a mark | The picture and the clock cut to that moment, and the play stops | Identical |
+| Line of words | Instant swap | Identical |
+| Play, back to now, choices, days | `Button` or `SegmentedControl`: `motion.press`, `motion.color` and the keyboard focus ring. A choice uses `loading` while the answer is sent | Scale stays at `1`, no transition. Focus stays visible |
+| Read of waits and registry | Later reads replace the rows in place, with no motion | Identical |
+
+### Project profile, documentation language and Bot access motion inventory (#4110 b7)
+
+Screens on the Environment page: `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
 | Row and card buttons (Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
-| First read of a page or a section (Home, Bot access) | `Spinner` with its label | The spinner stops turning |
+| First read of a section (Bot access) | `Spinner` with its label | The spinner stops turning |
 | Stale registrations row hover and press (Environment) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Stale registrations disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
 | Project profile | `SegmentedButtons` (`Button` `outline` `sm` with `selected`): no choice without an answer, a press on the chosen one confirms it again; `motion.press` and `motion.color`. The date in the rule line is the save feedback | Scale clamps to `1`, no transition |

@@ -22,7 +22,7 @@ async function openFixture(read: () => { status?: number; body: ReturnType<typeo
 test("restart opens the explicitly chosen project, not a Worker conversation", async () => {
   const app = await openFixture(() => ({ body: registry(A, B) }));
   await app.press("id:start");
-  await app.waitFor(`text:board:${A}:none`);
+  await app.waitFor(`text:home:${A}:none`);
   await app.press("id:choose-b");
   await app.waitFor(`text:saved:${B}`);
   await app.press("id:start");
@@ -33,23 +33,23 @@ test("a removed last project never opens a different same-name project's PM", as
   let available = registry(A, B);
   const app = await openFixture(() => ({ body: available }));
   await app.press("id:start");
-  await app.waitFor(`text:board:${A}:none`);
+  await app.waitFor(`text:home:${A}:none`);
   await app.press("id:choose-b");
   await app.waitFor(`text:saved:${B}`);
   available = registry(A);
   await app.press("id:start");
-  await app.waitFor(`text:board:${A}:none`);
+  await app.waitFor(`text:home:${A}:none`);
   expect(app.texts()).toContain(`saved:${B}`);
   available = registry(A, B);
   await app.press("id:refresh");
   await app.waitFor("text:registry settled");
-  expect(app.texts()).toContain(`board:${A}:none`);
+  expect(app.texts()).toContain(`home:${A}:none`);
 });
 
 test("an explicit one-project choice is still saved when it was already selected", async () => {
   const app = await openFixture(() => ({ body: registry(A) }));
   await app.press("id:start");
-  await app.waitFor(`text:board:${A}:none`);
+  await app.waitFor(`text:home:${A}:none`);
   await app.press("id:open-a-conversation");
   await app.waitFor(`text:saved:${A}`);
   await app.press("id:start");
@@ -60,13 +60,13 @@ test("failed registry reads may retry, but an explicit address wins", async () =
   let refused = false;
   const app = await openFixture(() => refused ? { status: 503, body: {} } : { body: registry(A, B) });
   await app.press("id:start");
-  await app.waitFor(`text:board:${A}:none`);
+  await app.waitFor(`text:home:${A}:none`);
   await app.press("id:choose-b");
   await app.waitFor(`text:saved:${B}`);
   refused = true;
   await app.press("id:start");
   await app.waitFor("text:registry error");
-  expect(app.texts()).toContain("board:none:none");
+  expect(app.texts()).toContain("home:none:none");
   refused = false;
   await app.press("id:refresh");
   await app.waitFor(`text:pm:${B}:none`);

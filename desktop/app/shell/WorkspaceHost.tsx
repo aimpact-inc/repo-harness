@@ -31,6 +31,7 @@ import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
+import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
 import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
 import type { QuestionFeedView } from "../features/questions/question-feed";
@@ -59,6 +60,7 @@ export interface WorkspaceHostProps {
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const guidedProject=signal<string|null>(null);
+  const openFolder=props.onboardingHost===undefined?null:createOpenRepository(props.store,props.onboardingHost);
   /** The first conversation is being set up, and its page owns the screen. */
   const guiding=signal(false);
   const openedShell=CodeShell();
@@ -241,10 +243,14 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           <HomePage
             view={props.home}
             repositories={props.store.repositories()}
+            origin={props.origin}
+            onAddProject={openFolder === null ? undefined : () => void openFolder.pick()}
             onNavigate={props.store.navigate}
-            onOpenChat={() => { const id=props.store.selectedRepoId(); if(id!==null) props.store.openProjectPm(id); else props.store.navigate(PM_LOCATION); }}
+            onOpenProject={id => props.store.openProjectPm(id)}
           />
         </If>
+
+        <If when={openFolder !== null}><OpenRepositoryDialog flow={openFolder!} /></If>
 
         <If when={workspace() === "board"}>
           <BoardPage

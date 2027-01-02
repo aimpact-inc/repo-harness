@@ -25,6 +25,7 @@ const tick = signal(1);
 const factoryActive=signal(false);
 const route = signal("");
 const controls = signal(true);
+const adding = signal(false);
 
 // A pending native-module stand-in blocks the test driver, so the decoded reply waits inside the app.
 let holdNext = false;
@@ -62,6 +63,7 @@ mount(() => {
           <Button size="sm" testID="remove" onPress={() => registry.set(REPOSITORIES.slice(1))}>remove</Button>
           <Button size="sm" testID="many" onPress={() => registry.set(MANY)}>many</Button>
           <Button size="sm" testID="none" onPress={() => registry.set([])}>none</Button>
+          <Button size="sm" testID="can-add" onPress={() => adding.set(true)}>can add</Button>
           <Button size="sm" testID="registry-error" onPress={() => registry.set(null)}>registry error</Button>
           <Button size="sm" testID="offline" onPress={() => online.set(false)}>offline</Button>
           <Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); controls.set(false); }}>中文</Button>
@@ -72,8 +74,10 @@ mount(() => {
       <HomePage
         view={home()}
         repositories={registry() ?? []}
+        origin={online() ? "http://127.0.0.1:43123" : null}
+        onAddProject={adding() ? () => route.set("add") : undefined}
         onNavigate={next => route.set(workspaceHash(next))}
-        onOpenChat={() => route.set("chat")}
+        onOpenProject={id => route.set(`pm:${id}`)}
       />
     </View>
   );

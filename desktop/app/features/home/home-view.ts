@@ -7,14 +7,6 @@ import { registeredLabel } from "../../api/reads";
 /** The coding agent family of one worker. Worker tiles identify it. */
 export type WorkerFamily = "claude" | "codex" | "pi" | "agy";
 
-export interface HomeStat {
-  /** `busy` counts running workers; `seats` counts every active seat, the orchestrator included. */
-  readonly id: "waits" | "busy" | "seats" | "merged" | "stuck";
-  readonly value: number | null;
-  /** One short line under the number: the oldest wait, the repositories, the stuck item. */
-  readonly detail: string | null;
-}
-
 export interface HomeChoice {
   readonly id: string;
   readonly label: string;
@@ -31,6 +23,8 @@ interface WaitBase {
   readonly context: string;
   /** How long the wait stands. Null when its observation is not fresh. */
   readonly age: string | null;
+  /** When the wait began. Null when its observation is not fresh. */
+  readonly since: string | null;
   /** Freshness of the observation that reported this wait. */
   readonly freshness: HomeFreshness;
 }
@@ -60,14 +54,6 @@ export interface HomeReviewWait extends WaitBase {
 
 export type HomeWait = HomeQuestionWait | HomeAuthorizationWait | HomeReviewWait;
 
-export interface HomeWorker {
-  readonly id: string;
-  readonly family: WorkerFamily;
-  /** Family and thread, for example "Codex · #4350". */
-  readonly label: string;
-  readonly running: boolean;
-}
-
 /**
  * `running` counts workers; `active` counts every active seat, the orchestrator included.
  * `unknown`: the source has not measured this repository's waits or seats. `idle` needs both measured as zero.
@@ -81,29 +67,8 @@ export interface HomeRepository {
   readonly state: HomeRepositoryState;
   /** The number behind the state ("1 等你", "2 在跑"). Null for idle. */
   readonly count: number | null;
-  /** What the repository does now, in one line. Null when the source does not say. */
-  readonly doing: string | null;
-  readonly workers: readonly HomeWorker[];
-  /** Parent progress, for example "#4348 · 3/8". */
-  readonly progress: string | null;
   /** When the newest parent observation was made, for a stale or unobserved card. */
   readonly observed: string | null;
-}
-
-export interface HomeMerge {
-  readonly id: string;
-  readonly pr: number;
-  readonly title: string | null;
-  readonly repository: string;
-  readonly at: string | null;
-}
-
-export interface HomeNextCheck {
-  readonly at: string;
-  /** The scheduled time is over and no newer schedule is known. */
-  readonly past: boolean;
-  readonly cadence: string | null;
-  readonly plan: string | null;
 }
 
 /** Why the waits and the repository states are not known. */
@@ -123,10 +88,7 @@ export interface HomeView {
   /** Null while any repository's count is unknown: a partial sum is never shown as the total. */
   readonly waiting: number | null;
   readonly running: number | null;
-  readonly stats: readonly HomeStat[];
   readonly waits: readonly HomeWait[];
-  readonly nextCheck: HomeNextCheck | null;
-  readonly merges: readonly HomeMerge[];
   readonly repositories: readonly HomeRepository[];
   /** Registered repositories without an observation. The screen says so one time, not on each row. */
   readonly unreported: readonly { readonly id: string; readonly name: string }[];
@@ -151,9 +113,6 @@ export interface HomeViewFormat {
   readonly question: (wait: BbsWaitV1) => QuestionCardV1 | null;
   readonly time: (iso: string | null) => string | null;
   readonly age: (iso: string) => string;
-  /** The line under the number of waits. */
-  readonly oldest: (iso: string) => string;
-  readonly past: (iso: string | null) => boolean;
   readonly waitTitle: (wait: BbsWaitV1) => string;
   readonly waitContext: (wait: BbsWaitV1, repository: string) => string;
   readonly paneWords: (wait: BbsWaitV1) => string;
@@ -163,9 +122,7 @@ const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh
 
 /**
  * Maps the BBS home read into the Home model. It keeps only what the BBS says.
- * The BBS has no worker tiles, doing line, stuck count or running-worker count, so those stay empty.
- * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order, the oldest first.
- * An empty field is not drawn; it is never filled with a guess.
+ * The BBS has no count of running workers, so it stays unknown. Waits keep the BBS order, the oldest first.
  */
 export function homeViewFromBbs(
   home: BbsHomeV1,
@@ -189,6 +146,7 @@ export function homeViewFromBbs(
       id: `${wait.repository_id}-${wait.parent ?? 0}-${wait.id}`, repository: repo.id,
       title: card?.question ?? format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
       age: repo.freshness === "fresh" ? format.age(wait.created_at) : null,
+      since: repo.freshness === "fresh" ? wait.created_at : null,
     };
     if (wait.target_kind === "question" && wait.category === "ordinary" && (card?.answerable_by_card ?? true)) {
       const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
@@ -212,9 +170,6 @@ export function homeViewFromBbs(
       name: byRepo.get(card.repository_id)!.name,
       state,
       count,
-      doing: null,
-      workers: [],
-      progress: card.parents.length ? `#${card.parents[0]!.parent}` : null,
       observed: freshness === "fresh" ? null : format.time(observed),
     };
   });
@@ -233,12 +188,6 @@ export function homeViewFromBbs(
   const unreported = registry
     .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
     .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) }));
-  const oldest = allWaitsKnown({ waiting, unreported })
-    ? home.owner_waits.find(wait => byRepo.has(wait.repository_id)) : undefined;
-  const seats = total(card => card.active_assignments);
-  // The aggregate schedule may belong to a repository that the registry filter removed.
-  const scoped = cards.length === home.repositories.length;
-  const next = scoped && home.next_check_at !== null ? format.time(home.next_check_at) : null;
   return {
     updated: null,
     ...(home.factory && {factory:{...home.factory,repositories:home.factory.repositories.filter(row=>registered.has(row.operator_repository_id))}}),
@@ -246,13 +195,7 @@ export function homeViewFromBbs(
     reading: false,
     waiting,
     running: null,
-    stats: [
-      { id: "waits", value: waiting, detail: oldest ? format.oldest(oldest.created_at) : null },
-      { id: "seats", value: seats, detail: null },
-    ],
     waits,
-    nextCheck: next === null ? null : { at: next, past: format.past(home.next_check_at), cadence: null, plan: null },
-    merges: [],
     repositories,
     unreported,
   };
