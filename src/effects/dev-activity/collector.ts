@@ -400,8 +400,8 @@ async function gitDefaultBranch(repo: RepoHarnessRegisteredRepo, ctx: Collection
 }
 
 async function collectRepository(repo: RepoHarnessRegisteredRepo, named: NamedRepository, runtime: DevActivitySourceHealth,
-  ctx: CollectionContext): Promise<DevActivityRawRepository> {
-  const github = await collectGitHub(repo, named, ctx);
+  ctx: CollectionContext, readGithub: (repo: RepoHarnessRegisteredRepo, named: NamedRepository) => Promise<GitHubRepositoryFacts>): Promise<DevActivityRawRepository> {
+  const github = await readGithub(repo, named);
   const defaultBranch = github.github !== null ? github.default_branch : await gitDefaultBranch(repo, ctx);
   const git = await collectGit(repo, defaultBranch, ctx);
   return {
@@ -458,7 +458,26 @@ Promise<DevActivitySnapshotV2> {
     options.on_named?.(repo.id, name.github);
     return { repo, name };
   });
-  const repositories = await boundedMap(named, concurrency, ({ repo, name }) => collectRepository(repo, name, runtime, ctx));
+  // Each checkout has just proved its own GitHub identity. The explicit --repo
+  // PR queries use the same owner account and collection environment. Observe
+  // that repository once in this cycle, not once per local clone. Never share
+  // the checkout's local worktrees or retain a result across cycles.
+  const observed = new Map<string, Promise<GitHubRepositoryFacts>>();
+  const readGithub = async (repo: RepoHarnessRegisteredRepo, name: NamedRepository): Promise<GitHubRepositoryFacts> => {
+    if (name.github === null) return name.facts;
+    const key = JSON.stringify([name.github, name.default_branch]);
+    const prior = observed.get(key);
+    if (prior !== undefined) {
+      const result = await prior;
+      // A failed command in one checkout must not erase another checkout's
+      // independently available facts. Keep its former read/failure behavior.
+      return result.github !== null ? result : collectGitHub(repo, name, ctx);
+    }
+    const read = collectGitHub(repo, name, ctx);
+    observed.set(key, read);
+    return read;
+  };
+  const repositories = await boundedMap(named, concurrency, ({ repo, name }) => collectRepository(repo, name, runtime, ctx, readGithub));
   return projectDevActivity({
     collected_at: new Date(now()).toISOString(),
     now_ms: now(),

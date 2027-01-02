@@ -38,7 +38,7 @@ export const pmChatPath = (repositoryId: string) => `/api/v1/repositories/${enco
 export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/direction/goal`;
 
 export const PM_CHAT_TOOLS = [
-  'read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift', 'read_feature_tree', 'propose_feature_tree',
+  'read_board', 'read_bbs', 'read_resources', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift', 'read_feature_tree', 'propose_feature_tree',
   'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request',
 ] as const;
 

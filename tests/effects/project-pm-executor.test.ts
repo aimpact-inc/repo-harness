@@ -107,7 +107,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
       operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
     const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
@@ -166,7 +166,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       return { ok: false, code: 'failed' };
     };
     const executor = (run_brain: (input: PmBrainInput) => Promise<PmBrainResult>, other = async (_input: PmBrainInput):Promise<PmBrainResult> => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' })) => createProjectPmExecutor({
-      env, run_process: run, run_brain: input => input.harness === 'pi' ? run_brain(input) : other(input), readPmBbs: readBbs,
+      env, run_process: run, read_resources: async () => { world.resourceReads++; return {scope:'owner_local_private',machines:null,allowances:[],dispatch:'local_only'}; }, run_brain: input => input.harness === 'pi' ? run_brain(input) : other(input), readPmBbs: readBbs,
       recordPmNativeCompletion(accepted) {
         world.nativeFacts++;
         return world.nativeFactWritable&&store.recordPmNativeCompletion(accepted);
@@ -225,6 +225,29 @@ test.skipIf(process.platform === 'win32')('actual PM attempt reads only current 
     } catch(error) { callbackError = error; throw error; } })(f.row,signal(),f.registration);
     if(callbackError) throw callbackError;
     expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  }finally{f.close();}
+});
+
+test.skipIf(process.platform === 'win32')('PM resource observation is on demand, scoped to the actual running attempt and read-only', async () => {
+  const f=await fixture();
+  try {
+    let callbackError:unknown;
+    const result=await f.executor(async brain=>{try {
+      expect(f.world.resourceReads).toBe(0);
+      expect(await call(brain,'read_resources')).toMatchObject({isError:true});
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'read_resources',{machine:'foreign'})).toMatchObject({isError:true});
+      expect(f.world.resourceReads).toBe(0);
+      expect(JSON.parse(await call(brain,'read_resources') as string)).toEqual({scope:'owner_local_private',machines:null,allowances:[],dispatch:'local_only'});
+      expect(f.world.resourceReads).toBe(1);
+      expect(f.world.commands).toEqual([]);
+      expect(f.world.comments).toEqual([]);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
+    if(callbackError)throw callbackError;
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(f.world.resourceReads).toBe(1);
   }finally{f.close();}
 });
 

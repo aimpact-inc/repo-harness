@@ -2,8 +2,10 @@ import { execFile } from 'node:child_process';
 import { readFile, statfs } from 'node:fs/promises';
 import { cpus, freemem, homedir, hostname, totalmem } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mailboxClientRequestAsync } from '../board/mailbox-client';
+import { readSupervisorKey } from '../board/supervisor-start';
 import {
-  MACHINE_LOAD_PROTOCOL, MACHINES_PROTOCOL,
+  decodeMachineLoadAnswer, decodeMachinesReport, MACHINE_LOAD_PROTOCOL, MACHINES_PROTOCOL,
   type HerdrMachines, type MachineLoadAnswer, type MachineReading, type MachinesReport,
 } from '../../core/operator/machines';
 import { memoryFromMeminfo, use, usedMemoryFromVmStat, type ResourceUse } from '../../core/terminal/machine-load';
@@ -128,5 +130,26 @@ export function createMachinesReader(env: NodeJS.ProcessEnv, platform: NodeJS.Pl
         .then(answer => { machine.load = answer.reading ?? machine.load; return answer; })
         .finally(() => { machine.running = null; });
     },
+  };
+}
+
+/** Operator is a different process from the PM Supervisor. Use its existing
+ * authenticated local socket so explicit load reads and PM reports share one
+ * observation. The standalone Machines page still works before Supervisor starts.
+ * Never repeat a remote read when an authenticated request has an unknown result. */
+export function createOperatorMachinesReader(env: NodeJS.ProcessEnv, standalone = createMachinesReader(env),
+  readKey = readSupervisorKey, request = mailboxClientRequestAsync): MachinesReader {
+  async function observe<T>(operation: Readonly<Record<string, unknown>>, fallback: () => Promise<T>, decode: (raw: unknown) => T): Promise<T> {
+    const key = readKey(env);
+    if (key === null) return fallback();
+    // Preserve the existing hc read budget (two attempts for each OS script).
+    const result = await request(env, key, operation, { timeoutMs: operation.op === 'machine_load' ? 85_000 : 10_000 });
+    if (result.ok) return decode(result.result);
+    if (result.error === 'mailbox_daemon_unavailable' || result.error === 'machines_observation_unavailable') return fallback();
+    throw new Error('machines_observation_unavailable');
+  }
+  return {
+    report: () => observe({ op: 'machine_report' }, standalone.report, decodeMachinesReport),
+    load: name => observe({ op: 'machine_load', name }, () => standalone.load(name), decodeMachineLoadAnswer),
   };
 }
