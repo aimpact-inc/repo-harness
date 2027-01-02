@@ -510,7 +510,7 @@ describe("Sidebar", () => {
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
   });
 
-  test("the sidebar groups the chats by project, opens the one in the title bar and asks for no conversation", async () => {
+  test("the Bot rail lists flat project entries and the right edge opens the selected PM directly", async () => {
     const seat = (address: string, label: string, more: object = {}) => ({
       address, name: null, agent: "codex", state: "live", status: "idle", status_kind: "idle", status_msg: null,
       status_ms: 1_000, turn: 1, where: null, branch: null, seat_status: "observed", seat: label, issue: null, pr: null,
@@ -531,37 +531,26 @@ describe("Sidebar", () => {
         ]),
       },
     });
-    await app.waitFor(`text:${zh("rail.chats.none")}`);
-    // A closed project shows its state in place of its chats, and opens without a change of the repository.
-    const project = (id: string) => `rail-project-${id}`;
-    await app.waitUntil(() => says(app, project(FIRST), zh("console.repo.waits", { count: 1 })));
-    expect(app.shows("id:rail-chat-t1")).toBe(false);
-    const before = breadcrumb(app);
-    await app.press(`id:${project(FIRST)}-toggle`);
-    await app.waitFor("id:rail-chat-t2");
-    expect(app.shows("id:rail-chat-t1")).toBe(false);
-    expect(breadcrumb(app)).toEqual(before);
-    expect(says(app, project(FIRST), zh("console.repo.waits", { count: 1 }))).toBe(false);
-    // The other project stays open until the owner closes it.
-    expect(app.shows(`text:${zh("rail.chats.none")}`)).toBe(true);
-    await app.press(`id:${project(SECOND)}-toggle`);
-    await app.waitUntil(() => !app.shows(`text:${zh("rail.chats.none")}`));
-    const top = (address: string) => app.layout(`id:rail-chat-${address}`)!.y;
-    expect(top("t4")).toBeLessThan(top("t2"));
-    expect(says(app, "rail-chat-t4", zh("conversation.state.stuck"))).toBe(true);
-    // Two seats on one issue show their terminals.
-    expect(app.texts()).toContain("t5");
-    expect(app.texts()).not.toContain("t2");
-    // A review seat has no thread in the conversation.
-    expect(app.shows("id:rail-chat-t3")).toBe(false);
+    const project = (id: string) => `id:rail-project-${id}-pm`;
+    await app.waitUntil(() => says(app, `rail-project-${FIRST}-pm`, zh("console.repo.waits", { count: 1 })));
+    // Live workers never create a nested Bot sidebar. The chevron is part of the row.
+    for (const address of ["t1", "t2", "t3", "t4", "t5"]) expect(app.shows(`id:rail-chat-${address}`)).toBe(false);
+    expect(app.shows(`id:rail-project-${FIRST}-toggle`)).toBe(false);
+    const first = app.layout(project(FIRST))!;
+    await app.press(project(FIRST), { position: { x: first.width - 9, y: first.height / 2 } });
+    await app.waitFor("id:project-pm-page");
+    expect(app.accessibility(project(FIRST))?.selected).toBe(true);
+    expect(app.accessibility(project(SECOND))?.selected).toBe(false);
     expect(app.shows("id:conversation-page")).toBe(false);
-    // A chat of another project opens in its own repository.
-    await app.press("id:rail-chat-t4");
-    await app.waitUntil(() => breadcrumb(app)[0] === "repo-harness");
-    expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.chat")]);
-    expect(app.accessibility("id:rail-chat-t4")?.selected).toBe(true);
+    await app.press("id:nav-item-home");
+    await app.press(project(SECOND));
+    await app.waitFor("id:project-pm-page");
+    expect(app.accessibility(project(SECOND))?.selected).toBe(true);
+    expect(app.accessibility(project(FIRST))?.selected).toBe(false);
+    expect(app.shows("id:conversation-page")).toBe(false);
+    expect(app.shows("id:rail-chat-t4")).toBe(false);
   });
-  test("project name opens logical PM and shares the selected scope with Whiteboard; arrow only changes workers",async()=>{
+  test("a project row opens logical PM and shares the selected scope with Whiteboard, never a Worker grant",async()=>{
     const writes:{path:string;body:Record<string,unknown>}[]=[];
     const grantCalls:string[]=[];
     const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:"00000000-0000-4000-8000-000000000001",nativeWrite:(path,body)=>{
@@ -595,8 +584,10 @@ describe("Sidebar", () => {
     await app.waitFor("id:project-pm-page");
     expect(app.value("id:pm-input")).toBe("Draft A");
     expect(reads()).toBe(before);
-    await app.press(`id:rail-project-${FIRST}-toggle`);
+    const sameProject = app.layout(`id:rail-project-${FIRST}-pm`)!;
+    await app.press(`id:rail-project-${FIRST}-pm`, {position:{x:sameProject.width-9,y:sameProject.height/2}});
     expect(app.shows("id:project-pm-page")).toBe(true);
+    expect(app.value("id:pm-input")).toBe("Draft A");
     await app.press(`id:rail-project-${SECOND}-pm`);
     await app.waitFor("id:project-pm-page");
     await app.waitUntil(()=>writes.some(row=>row.path.includes(SECOND)&&row.path.endsWith("/read")));

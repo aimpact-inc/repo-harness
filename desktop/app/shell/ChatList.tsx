@@ -1,8 +1,7 @@
 import { CodeDock } from "../features/conversation/code-dock";
-import { batch, computed, effect, signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
-import { PM_LOCATION } from "../api/location";
 import { registeredLabel } from "../api/reads";
 import type { ChatFacts } from "../features/conversation/thread-facts";
 import { chatRows, type ChatRow } from "../features/conversation/thread-list";
@@ -11,7 +10,6 @@ import type { HomeRepository, HomeRepositoryState } from "../features/home/home-
 import { t } from "../i18n";
 import { Button, Collapsible, Icon, ScrollArea, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarSeparator, Tooltip } from "../ui";
 import { NewProjectDialog } from "./NewProjectDialog";
-import { currentRepository } from "./repository";
 import { REPOSITORY_STATE, RepositoryOption, repositoryRows } from "./RepositoryList";
 
 const STATE_CLASS: Readonly<Record<ChatRow["state"], string>> = {
@@ -22,33 +20,8 @@ const STATE_CLASS: Readonly<Record<ChatRow["state"], string>> = {
   unknown: "text-muted-foreground",
 };
 
-/** A closed project hides its chats, so these states show beside its name. A quiet project has only its name. */
+/** Project status needs no Worker submenu. A quiet project has only its name. */
 const PROJECT_STATES: ReadonlySet<HomeRepositoryState> = new Set(["waits", "stuck", "running"]);
-
-export interface OpenProjects {
-  readonly ids: () => readonly string[];
-  readonly isOpen: (id: string) => boolean;
-  readonly set: (id: string, open: boolean) => void;
-}
-
-/** The projects that are open in the sidebar. The repository in the title bar opens when it changes; the owner can close it. */
-export function createOpenProjects(store: OperatorStore): OpenProjects {
-  const opened = signal<ReadonlySet<string>>(new Set());
-  const set = (id: string, open: boolean) =>
-    opened.update((all) => {
-      const next = new Set(all);
-      if (open) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  const current = computed(() => currentRepository(store));
-  effect(() => {
-    const id = current();
-    if (id !== null) set(id, true);
-  });
-  const ids = computed(() => store.repositories().map((repo) => repo.repository_id).filter((id) => opened().has(id)));
-  return { ids, isOpen: (id) => opened().has(id), set };
-}
 
 interface ProjectChatsProps {
   readonly store: OperatorStore;
@@ -77,17 +50,12 @@ function ProjectChats(props: ProjectChatsProps) {
   // Two seats can work on one issue; then only the terminal tells their chats apart.
   const terminal = (row: ChatRow) => (rows().some((other) => other !== row && other.name === row.name) ? row.address : null);
   const isOpen = (row: ChatRow) => {
-    if (props.store.code()) {
-      const found = panel(row);
-      return found !== null && found.current.focused() === found.id;
-    }
-    if (props.store.conversationRepoId() !== props.repositoryId) return false;
-    const thread = props.store.openThread();
-    return row.seat_ref === null ? thread === null : thread?.seat_ref === row.seat_ref;
+    const found = panel(row);
+    return found !== null && found.current.focused() === found.id;
   };
   /** In Code, a terminal without a pane is quiet. */
   const ink = (row: ChatRow) => {
-    const found = props.store.code() ? panel(row) : null;
+    const found = panel(row);
     return found && !found.current.visible(found.id) ? "text-muted-foreground" : "text-sidebar-foreground";
   };
   const note = () => {
@@ -108,16 +76,10 @@ function ProjectChats(props: ProjectChatsProps) {
           accessibilityLabel={[row().name, terminal(row()), row().host, t(`conversation.state.${row().state}`)].filter(Boolean).join(", ")}
           onPress={() => {
             const { seat_ref } = row();
-            if (props.store.code() && seat_ref) {
-              const found = panel(row());
-              if (found) found.current.show(found.id);
-              else props.store.setCode({ repositoryId: props.repositoryId, seatRef: seat_ref, binding: null });
-              return;
-            }
-            props.store.openConversation(
-              props.repositoryId,
-              seat_ref === null ? undefined : { thread_id: null, seat_ref },
-            );
+            if (!seat_ref) return;
+            const found = panel(row());
+            if (found) found.current.show(found.id);
+            else props.store.setCode({ repositoryId: props.repositoryId, seatRef: seat_ref, binding: null });
           }}
         >
           <If when={row().family}>
@@ -172,64 +134,48 @@ function ProjectChats(props: ProjectChatsProps) {
 
 export interface ChatListProps {
   readonly store: OperatorStore;
-  readonly projects: OpenProjects;
   /** The repositories that the Home read reported. */
   readonly reported: readonly HomeRepository[];
-  readonly chats: (repositoryId: string) => ChatFacts;
 }
 
-/** The sidebar's chats, by project. The projects keep the registry order, so a row does not move while the owner reads. */
+/** The flat Bot rail: one direct persistent PM conversation per registered project. */
 export function ChatList(props: ChatListProps) {
   const state = (id: string) => {
-    const report = props.projects.isOpen(id) ? undefined : props.reported.find((repo) => repo.id === id);
+    const report = props.reported.find((repo) => repo.id === id);
     const words = report && PROJECT_STATES.has(report.state) ? REPOSITORY_STATE[report.state] : undefined;
     return words ? { text: t(words.key, { count: report?.count ?? 0 }), class: words.class } : null;
   };
   const name = (repo: OperatorRepositoryV1) => registeredLabel(props.store.repositories(), repo.repository_id);
-
   return (
     <ScrollArea testID="rail-chats" class="flex-1 min-h-0 px-2" contentClass="pb-2">
-      <Each of={props.store.repositories()} key={(repo) => repo.repository_id}>
-        {(repo) => {
-          const id = repo().repository_id;
-          return (
-            <Collapsible
-              testID={`rail-project-${id}`}
-              open={props.projects.isOpen(id)}
-              trigger={
-                <View class="min-w-0 flex-row items-center gap-2 pr-2">
-                  <SidebarMenuButton testID={`rail-project-${id}-pm`} size="sm"
-                    isActive={props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
-                    class="min-w-0 flex-1" accessibilityLabel={name(repo())}
-                    onPress={()=>batch(()=>{
-                      if(!props.store.repositories().some(row=>row.repository_id===id))return;
-                      props.store.navigate(PM_LOCATION);
-                      props.store.selectRepo(id);
-                    })}>
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-muted-foreground">{name(repo())}</Text>
-                  </SidebarMenuButton>
-                  <Button testID={`rail-project-${id}-toggle`} variant="ghost" size="icon-sm"
-                    accessibilityLabel={t("rail.project.workers",{project:name(repo())})}
-                    onPress={()=>props.projects.set(id,!props.projects.isOpen(id))}>
-                    <Icon name={props.projects.isOpen(id)?"chevron-down":"chevron-right"} class="text-muted-foreground"/>
-                  </Button>
-                  <If when={state(id)}>
-                    {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
-                  </If>
-                </View>
-              }
-            >
-              <ProjectChats store={props.store} repositoryId={id} facts={props.chats(id)} />
-            </Collapsible>
-          );
-        }}
-      </Each>
+      <SidebarMenu>
+        <Each of={props.store.repositories()} key={repo => repo.repository_id}>
+          {(repo) => {
+            const id = repo().repository_id;
+            return <Tooltip content={name(repo())} placement="right">
+              <SidebarMenuButton
+                testID={`rail-project-${id}-pm`}
+                size="sm"
+                isActive={props.store.location().workspace === "pm" && props.store.selectedRepoId() === id}
+                accessibilityLabel={[name(repo()), state(id)?.text].filter(Boolean).join(", ")}
+                onPress={() => props.store.openProjectPm(id)}
+              >
+                <Text class="min-w-0 flex-1 line-clamp-1 text-sm text-sidebar-foreground">{name(repo())}</Text>
+                <If when={state(id)}>
+                  {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
+                </If>
+                <Icon name="chevron-right" class="shrink-0 text-muted-foreground" />
+              </SidebarMenuButton>
+            </Tooltip>;
+          }}
+        </Each>
+      </SidebarMenu>
     </ScrollArea>
   );
 }
 
 /** The sidebar of Code, in two halves that scroll on their own: every repository, then the live tasks of the shown one. */
-export function CodeRail(props: Omit<ChatListProps, "projects">) {
+export function CodeRail(props: ChatListProps & { readonly chats: (repositoryId: string) => ChatFacts }) {
   const shown = () => props.store.code()?.repositoryId ?? null;
   const open = (id: string) => {
     if (id !== shown()) props.store.setCode({ repositoryId: id, binding: null });
