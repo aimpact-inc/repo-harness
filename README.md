@@ -4,7 +4,7 @@
 
 # Repo Harness
 
-### One desktop app to direct AI agents across all your projects.
+### A harness that grows. Start with a rough idea, and let your users shape the rest.
 
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -13,28 +13,66 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
-[Quick start](#quick-start) · [The app](#the-app) · [How work gets done](#how-work-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
+[How it grows](#how-it-grows) · [Quick start](#quick-start) · [The app](#the-app) · [How one change gets done](#how-one-change-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
 ---
 
-Repo Harness is a desktop app for a person who runs coding agents on more than
-one project. Each project has its own PM, an agent that you talk to in the app.
-You say what you want. The PM keeps the plan, gives the work to other agents and
-tells you what came back.
+Repo Harness is a desktop app for people who build products with AI agents. Its
+aim is simple: move several pieces of work forward at the same time, and ask for as
+little of your attention as possible.
 
-The agents run on your computer, with the subscriptions that you already have.
-The work stays in your GitHub issues and pull requests, where other people can
-check it.
+You do not need a finished plan. Say what you think so far, and it goes onto a
+whiteboard that stays. Each project has a PM, an agent that you talk to in the app.
+The PM and the coding agents work from that whiteboard, so they know what you really
+want and you do not have to explain it again in each chat.
 
-- **See what needs you.** Home lists the questions and decisions that wait for
-  you in all your projects.
-- **Correct the direction, not the code.** The whiteboard shows the goal, what is
-  decided and what is still open. Press the part that is wrong and tell the PM.
-- **Know what is happening.** See which agent works on which task, and how far
-  each pull request is.
-- **Keep the last word.** The PM cannot merge, release or deploy. You decide.
+An idea that proves right becomes part of the feature tree. The agents build it, real
+people use it, and what they say changes the next idea. The product grows from two
+things: what you understand, and what the market tells you.
+
+## How it grows
+
+```mermaid
+flowchart LR
+  You(["What you understand"]) --> Board["Whiteboard<br/><sub>ideas · assumptions · open questions</sub>"]
+  Board -->|"proves right"| Tree["Feature tree<br/><sub>what the product does for its users</sub>"]
+  Tree --> Build["Agents build<br/><sub>several tasks at the same time</sub>"]
+  Build --> Users(["Real users"])
+  Users -->|"feedback"| Board
+```
+
+1. **Put the idea on the whiteboard.** Tell the PM what you have in mind, also when it
+   is half an idea. The PM writes it down as a decision, an assumption or an open
+   question. An assumption says what would prove it wrong. An open question says what
+   would settle it.
+2. **Let it prove itself.** When the evidence is there and you agree, the PM proposes
+   the change to the feature tree. An idea that turns out wrong is dropped, and the
+   reason stays.
+3. **Build it in parallel.** A feature says what a user can do and when it counts as
+   done. The PM turns it into tasks and gives them to coding agents. The tree shows
+   what is shipped, in work or not started, read from GitHub.
+4. **Bring back what users say.** Tell the PM, or put it in a GitHub issue. The PM
+   compares it with the goal and the tree, and proposes what to change. Then the next
+   round starts.
+
+The whiteboard is a GitHub issue and the feature tree is a file in your repository. A
+new chat, another model or another agent starts from the same place. Both are as
+public as the repository.
+
+> Step 4 needs you today. Repo Harness does not collect feedback from your users by
+> itself.
+
+### What it asks of you
+
+- **One place to look.** Home shows what waits for you in all projects. Many questions
+  take one press.
+- **Say it once.** Press the part of the whiteboard that is wrong and tell the PM. It
+  corrects the board and the tasks that depend on it, and tells you which agents have
+  confirmed the change.
+- **Decide, do not supervise.** The agents work and review each other's changes. You
+  get a recommendation with its evidence. The PM cannot merge, release or deploy.
 
 ## Quick start
 
@@ -89,49 +127,30 @@ details.
 
 | Page | What you do there |
 | --- | --- |
-| **Home** | See what waits for you in all projects, which agents are busy or stuck, and what was merged today. Answer a question with one press when it has choices. Replay the recorded work of a day. |
-| **Whiteboard** | See the goal, the decisions, the assumptions and the open questions of a project as one map. Change the goal, or quote a box to the PM. Switch to the **feature tree** to see what the product does for its users and how far each feature is. |
-| **Project PM** | Press a project in the sidebar. Talk with its PM at the left and follow the agents that work for it at the right. |
-| **Conversation** | Read the messages, tool steps and code changes of the agents that run in a terminal. |
-| **Progress** | Follow each plan and its tasks as a list, on a production line or as a live map of all your projects. |
-| **Architecture** | See the modules, layers, flows and history of the code, and which modules a pull request touches. |
-| **Docs** | Read the product spec and the architecture decisions of the project. |
-| **Environment** | See what is wrong with the agent setup on this computer and repair it. Choose the agents and models, and see the quota that is left and the load of your machines. |
-| **Tools** | See the skills, sub-agents, MCP servers and connectors that your agents have, for the computer and for one project. |
+| **Whiteboard** | See the goal, the decisions, the assumptions and the open questions as one map, and what changed since you last looked. Talk with the PM beside it. Switch to the **feature tree** to see what the product does and how far each feature is. |
+| **Home** | See what waits for you in all projects, what is stuck and what was merged today. |
+| **Project PM** | Press a project in the sidebar. Talk with its PM at the left and follow its agents at the right. |
+| **Progress** | Follow the work as a list, a production line or a live map of all projects. |
+| **Architecture** | See how the code is built, and which modules an idea or a pull request touches. |
+| **Conversation** and **Docs** | Read what the agents did in their terminals, and the specs and decisions of the project. |
+| **Environment** and **Tools** | Choose agents and models, see the quota that is left, and repair the setup of this computer. |
 
-Switch from **Bot** to **Code** at the top of the window to work in the terminals
-of your agents, side by side, without leaving the app. The app is in English and
-Chinese, in light and dark.
+Switch from **Bot** to **Code** to work in the terminals of your agents. The app is in
+English and Chinese, in light and dark. When it cannot read something, it shows that
+as unknown and not as zero or done.
 
-A new project has no whiteboard, feature tree or architecture model yet. Each page
-says how to add the one that it shows. When the app cannot read something, it shows
-that as unknown and not as zero or done.
+## How one change gets done
 
-## How work gets done
+1. The PM writes a GitHub issue with the goal, the limits and when it counts as done.
+2. A worker takes it. It works on its own branch, in its own copy of the repository, so
+   several workers can run at the same time. It opens a pull request.
+3. When the risk needs it, another agent reviews. The agent that wrote the code never
+   reviews it.
+4. The PM recommends what to do, and you merge or send it back.
 
-```mermaid
-flowchart LR
-  You["You<br/><sub>say what you want</sub>"] --> PM["Project PM<br/><sub>keeps the plan</sub>"]
-  PM --> Issue["GitHub issue<br/><sub>goal · limits · done when</sub>"]
-  Issue --> Worker["Worker<br/><sub>own branch and worktree</sub>"]
-  Worker --> PR["Pull request<br/><sub>changes · checks · risk</sub>"]
-  PR --> Review["Another agent reviews<br/><sub>when the risk needs it</sub>"]
-  Review --> Decide["You<br/><sub>merge or send back</sub>"]
-  Review -. result .-> PM
-  PM -. report or question .-> You
-```
-
-- **The PM coordinates.** It writes issues, starts workers and reviews, and keeps
-  the whiteboard up to date. It writes no code.
-- **A worker makes one change.** It works on its own branch, in its own copy of
-  the repository, and opens a pull request.
-- **Another agent reviews.** The agent that wrote the code never reviews it.
-- **You decide.** The PM recommends a merge with its evidence, and you make it.
-  Releases, production deployments, passwords and keys also stay with you.
-
-Work that you start in the app runs on this computer. GitHub keeps the issues and
-the pull requests, so a new session or another agent can continue without the old
-chat. Repo Harness has no hosted service of its own.
+Releases, production deployments, passwords and keys stay with you. The agents run on
+your computer, with the subscriptions that you already have. Repo Harness has no
+hosted service of its own.
 
 ## Supported hosts
 
