@@ -343,13 +343,15 @@ const messageWords = (message: ConversationSpokenMessageV1): string =>
   message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
 
 /** Shows over the message while the pointer or the keyboard focus is in it. */
-function MessageActions(props: { readonly id: string; readonly text: string; readonly onQuote: (text: string) => void }) {
+function MessageActions(props: { readonly id: string; readonly text: string; readonly onQuote?: (text: string) => void }) {
   return (
     <View class={`absolute right-0 top-0 flex-row rounded-md border border-border bg-popover opacity-0 group-hover:opacity-100 focus-within:opacity-100 ${motion.popup}`}>
-      <Button testID={`conversation-quote-${props.id}`} size="sm" variant="ghost" onPress={() => props.onQuote(props.text)}>
-        <Icon name="reply" />
-        {t("conversation.quote.reply")}
-      </Button>
+      <If when={props.onQuote !== undefined}>
+        <Button testID={`conversation-quote-${props.id}`} size="sm" variant="ghost" onPress={() => props.onQuote?.(props.text)}>
+          <Icon name="reply" />
+          {t("conversation.quote.reply")}
+        </Button>
+      </If>
       <CopyButton testID={`conversation-copy-${props.id}`} size="sm" variant="ghost" value={props.text} />
     </View>
   );
@@ -359,7 +361,7 @@ function Message(props: {
   readonly message: ConversationSpokenMessageV1;
   readonly opened: Readonly<Record<string, boolean>>;
   readonly onOpenChange: (key: string, open: boolean) => void;
-  readonly onQuote: (text: string) => void;
+  readonly onQuote?: (text: string) => void;
 }) {
   return (
     <View class={`group ${props.message.role === "user" ? "flex-row justify-end pl-10" : ""}`}>
@@ -441,7 +443,7 @@ interface TranscriptProps {
   readonly titles: ReadonlyMap<number, string>;
   readonly onOpenThread: (threadId: string) => void;
   /** Starts a message to the orchestrator that quotes this text. */
-  readonly onQuote: (text: string) => void;
+  readonly onQuote?: (text: string) => void;
 }
 
 /** A report hangs on the next row while that is the answer, or one more report. */
