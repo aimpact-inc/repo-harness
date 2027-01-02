@@ -70,6 +70,8 @@ export interface MoveOperation extends BaseOperation {
 export interface RemoveOperation extends BaseOperation {
   readonly kind: "remove";
   readonly path: string;
+  /** Exact observed file permissions for automatic disposable retirement. */
+  readonly expectedMode?: number;
 }
 
 export interface GitUntrackOperation extends BaseOperation {

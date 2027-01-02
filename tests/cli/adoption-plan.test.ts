@@ -332,7 +332,7 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("old tracked and untracked placeholders never authorize retirement during init", () => {
+  test("old exact tracked and untracked placeholders retire in the active checkout without touching others", () => {
     const repo = tempRepo();
     const home = tempDir();
     const linked = join(home, "clean-worktree");
@@ -353,23 +353,53 @@ describe("canonical adoption plan", () => {
       git("worktree", "add", "-q", "--detach", linked);
       writeTree(repo, { ".claude/.codegraph-state/x.used": "state\n", ...Object.fromEntries(placeholders.map((path) => [path, RELEASED_PROJECT[path]!])) });
 
-      expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
-      expect(planned(linked)).toEqual(planned(repo));
+      const expected = [["writeFile", ".ai/context/capabilities.json"],
+        ...placeholders.flatMap(path => [["gitUntrack", path], ["remove", path]])];
+      expect(planned(repo)).toEqual(expected);
+      expect(planned(linked)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
       const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home, packageRoot: ROOT, installOwnership: () => () => null }).items;
       for (const path of placeholders) expect(leftovers.find((item) => item.path === join(repo, path))?.action).toBe("remove");
 
       git("add", "-f", "--", ...placeholders);
-      expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
-      expect(planAdoption({ repoRoot: repo, mode: "standard", env }).warnings.some(warning => warning.code === "historical-content-review")).toBe(true);
+      expect(planned(repo)).toEqual(expected);
+      expect(planAdoption({ repoRoot: repo, mode: "standard", env }).warnings.some(warning => warning.code === "historical-content-review" && placeholders.some(path => warning.message.includes(path)))).toBe(false);
       // rh run from a Git hook inherits GIT_DIR; the plan still reads the index of its own repository.
       const other = tempRepo();
       const inherited = process.env.GIT_DIR;
       process.env.GIT_DIR = join(other, ".git");
-      try { expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]); }
+      try { expect(planned(repo)).toEqual(expected); }
       finally {
         if (inherited === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = inherited;
         cleanup(other);
       }
+      // Stage a customization, then put the exact obsolete bytes back in the worktree.
+      const staged = placeholders[1]!;
+      writeFileSync(join(repo, staged), "user staged note\n");
+      git("add", "-f", "--", staged);
+      writeFileSync(join(repo, staged), RELEASED_PROJECT[staged]!);
+      const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true, env });
+      const applied = applyAdoptionPlan(plan, { record: "ledger", env });
+      expect(applied.ok).toBe(true);
+      expect(existsSync(join(repo, placeholders[0]!))).toBe(false);
+      expect(existsSync(join(repo, staged))).toBe(true);
+      const index = spawnSync("git", ["show", `:${staged}`], { cwd: repo, env, encoding: "utf8" });
+      expect(index.stdout).toBe("user staged note\n");
+      expect(planAdoption({ repoRoot: repo, mode: "standard", env }).operations.some(op => op.path === placeholders[0])).toBe(false);
+      // A mode-only staged edit is also user data, even with matching bytes.
+      const modeOnly = ".ai/harness/security/.gitkeep";
+      writeTree(repo, { [modeOnly]: "" });
+      git("add", "-f", "--", modeOnly);
+      git("update-index", "--chmod=+x", "--", modeOnly);
+      const untracked = ".ai/harness/planning/.gitkeep";
+      writeTree(repo, { [untracked]: "" });
+      const next = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true, env }), { record: "ledger", env });
+      expect(next.ok).toBe(true);
+      expect(existsSync(join(repo, untracked))).toBe(false);
+      expect(existsSync(join(repo, modeOnly))).toBe(true);
+      const modeIndex = spawnSync("git", ["ls-files", "--stage", "--", modeOnly], { cwd: repo, env, encoding: "utf8" });
+      expect(modeIndex.stdout).toContain("100755 ");
+      expect(existsSync(join(repo, staged))).toBe(true);
+      expect(planAdoption({ repoRoot: repo, mode: "standard", env }).operations.some(op => op.path === untracked)).toBe(false);
     } finally {
       cleanup(repo);
       cleanup(home);
@@ -479,7 +509,7 @@ describe("canonical adoption plan", () => {
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);
       expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modified}: `);
-      expect(readFileSync(join(repo, retired), "utf8")).toBe(RELEASED_PROJECT[retired]!);
+      expect(existsSync(join(repo, retired))).toBe(false);
       for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(readdirSync(join(home, ".repo-harness/config/repos"))).toHaveLength(1);
 
@@ -500,7 +530,7 @@ describe("canonical adoption plan", () => {
 
       // Restore takes back only what init wrote; older files are unchanged.
       expect(existsSync(join(repo, ".ai/harness/policy.json"))).toBe(false);
-      expect(readFileSync(join(repo, retired), "utf8")).toBe(RELEASED_PROJECT[retired]!);
+      expect(existsSync(join(repo, retired))).toBe(false);
       for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(stagedBackupPaths(repo)).toEqual([]);
     } finally {
@@ -591,11 +621,11 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
 
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       const removed = () => plan.operations.filter((operation) => operation.kind === "remove").map((operation) => operation.path).sort();
-      expect(removed()).toEqual([]);
+      expect(removed()).toEqual([".ai/harness/runs/.gitkeep"]);
       expect(plan.warnings.some(warning => warning.code === "historical-content-review")).toBe(true);
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
       expect(readFileSync(join(repo, ".ai/context/context-map.json"), "utf8")).toBe(generatedMap);
-      expect(readFileSync(join(repo, ".ai/harness/runs/.gitkeep"), "utf8")).toBe("");
+      expect(existsSync(join(repo, ".ai/harness/runs/.gitkeep"))).toBe(false);
       expect(readFileSync(join(repo, "docs/reference-configs/design-options.md"), "utf8")).toBe(stub("design-options").replaceAll("\n", "\r\n"));
       for (const [path, content] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(content);
       expect(existsSync(join(repo, ".ai/context/capability-source-map.json"))).toBe(true);

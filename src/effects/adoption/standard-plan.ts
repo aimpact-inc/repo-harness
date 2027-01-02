@@ -211,9 +211,10 @@ export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObj
   };
 }
 
-function historicalReviewWarnings(repoRoot: string): AdoptionWarning[] {
+function historicalRetirement(repoRoot: string, autoRetire: boolean): { operations: AdoptionOperation[]; warnings: AdoptionWarning[] } {
   const plan = planLegacyLeftovers({ scope: "project", skipRootContext: true, cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
   const warnings: AdoptionWarning[] = [];
+  const operations: AdoptionOperation[] = [];
   for (const item of plan.items) {
     const path = relative(resolve(repoRoot), item.path).split(sep).join("/");
     if (item.action === "report") {
@@ -224,9 +225,27 @@ function historicalReviewWarnings(repoRoot: string): AdoptionWarning[] {
       continue;
     }
     if (item.action !== "remove") continue;
+    // Only exact historical fingerprints of disposable repository harness
+    // files can retire automatically. Shape-only proofs and all user-facing
+    // docs remain for the agent to curate. The current FS transaction rechecks
+    // bytes and protects a staged user edit before removing either entry.
+    if (autoRetire && path.startsWith(".ai/harness/") && item.surface === "file"
+      && item.ownership === "owned-clean" && item.proof === "historical-fingerprint"
+      && item.expectedContentHash !== undefined) {
+      const mode = lstatSync(safePath(repoRoot, path)).mode & 0o777;
+      if ((mode & 0o111) === 0) {
+        operations.push(
+          { id: makeOperationId("gitUntrack", path), kind: "gitUntrack", path,
+            expectedContentHash: item.expectedContentHash, reason: "Retire the exact old generated harness file from the index", risk: "low", status: "planned" },
+          { id: makeOperationId("remove", path), kind: "remove", path,
+            expectedContentHash: item.expectedContentHash, expectedMode: mode, reason: "Retire the exact old generated harness file", risk: "low", status: "planned" },
+        );
+        continue;
+      }
+    }
     warnings.push({ code: "historical-content-review", message: `Preserving ${path}: historical generation evidence does not authorize 0.46 cutover removal; PM review required`, risk: "medium" });
   }
-  return warnings;
+  return { operations, warnings };
 }
 
 export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
@@ -276,7 +295,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
     ? [{ code: "unknown-policy-keys", message: `Removed policy keys that no reader uses: ${unknownKeys.join(", ")}`, risk: "medium" }]
     : [];
   if (opts.mode === "minimal") {
-    return { operations, warnings: [...gitignoreWarnings, ...historicalReviewWarnings(opts.repoRoot), ...unknownKeyWarnings] };
+    return { operations, warnings: [...gitignoreWarnings, ...historicalRetirement(opts.repoRoot, false).warnings, ...unknownKeyWarnings] };
   }
 
   // Seeding an empty registry into an archcontext-authority repo would
@@ -285,11 +304,12 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   if (capabilitySourceOf(policy) === "registry") {
     operations.push(writeOperation(opts.repoRoot, ".ai/context/capabilities.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/capabilities.json") ?? { version: 1, capabilities: [] }), "Install canonical empty capability registry when absent", { ifMissing: true }));
   }
-  const reviewWarnings = historicalReviewWarnings(opts.repoRoot);
+  const retirement = historicalRetirement(opts.repoRoot, opts.mode === "standard");
+  operations.push(...retirement.operations);
 
   const warnings: AdoptionWarning[] = [
     ...gitignoreWarnings,
-    ...reviewWarnings,
+    ...retirement.warnings,
     ...unknownKeyWarnings,
     ...(opts.mode === "self-host"
       ? [{ code: "self-host-review", message: "Self-host adoption requires an explicit hook/runtime review and is intentionally not applied by the public command.", risk: "high" } as const]

@@ -94,6 +94,7 @@ export interface GoalDraft {
 }
 
 export interface PmChat {
+  readonly repositoryId: string | null;
   /** The last conversation that was read. */
   readonly view: Accessor<PmThreadView | null>;
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
@@ -146,7 +147,7 @@ const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => 
   return [];
 });
 
-export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void): PmChat {
+export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null): PmChat {
   const kept = drafts.get(key);
   const view = signal<PmThreadView | null>(null);
   const before = signal<number | null>(null);
@@ -263,7 +264,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
   const proveDisposition=(receipt:PmInputReceipt,own:PendingDisposition)=>receipt.repository_id===own.repository_id&&receipt.pm_id===own.pm_id&&matchesUnknownDecision(receipt,own.id,own.target);
   return {
-    view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;

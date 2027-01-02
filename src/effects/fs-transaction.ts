@@ -159,6 +159,9 @@ function checkExpectedFileState(repoRoot: string, operation: AdoptionOperation):
   if (operation.expectedAbsent === true && exists) {
     return `target was created after planning: ${operation.path}`;
   }
+  if (operation.kind === "remove" && operation.expectedMode !== undefined && (!exists || (lstatSync(target.path).mode & 0o777) !== operation.expectedMode)) {
+    return `target permissions changed after planning: ${operation.path}`;
+  }
   if (operation.expectedContentHash) {
     if (!exists || !lstatSync(target.path).isFile()) return `target changed after planning: ${operation.path}`;
     if (contentHash(readFileSync(target.path)) !== operation.expectedContentHash) {
@@ -649,7 +652,8 @@ function stagedUserRetirements(plan: AdoptionPlan): ReadonlyMap<string, string> 
     const indexed = readGitIndexEntry(plan.repoRoot, untrack.path!);
     if (indexed.kind !== "entry") continue;
     const remove = plan.operations.find((operation) => operation.kind === "remove" && operation.path === untrack.path);
-    const proved = remove !== undefined && checkExpectedFileState(plan.repoRoot, remove) === null
+    const proved = remove?.kind === "remove" && checkExpectedFileState(plan.repoRoot, remove) === null
+      && (remove.expectedMode === undefined || indexed.entry.mode === "100644")
       && indexGit(["-C", plan.repoRoot, "hash-object", "--no-filters", "--", untrack.path!]).stdout.trim() === indexed.entry.objectId;
     if (!proved) kept.set(untrack.path!, "the Git index holds other bytes than the retired rh file (a staged edit), so rh keeps the file and its index entry");
   }
