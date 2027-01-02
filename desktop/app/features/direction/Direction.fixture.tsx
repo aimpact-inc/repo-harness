@@ -36,6 +36,7 @@ const choices = signal<readonly DirectionChoiceV1[]>([
   { id: "8b0f1c1e-1c3e-4a7a-9a53-1b2c3d4e5f62", kind: "not_public", unit: "order", mine: { ...GOAL_HERE, text: "Ask someone@example.com first." }, theirs: null },
 ]);
 const UNANSWERED: DirectionChoiceV1 = { id: "8b0f1c1e-1c3e-4a7a-9a53-1b2c3d4e5f63", kind: "not_answered", unit: "goal", mine: GOAL_HERE, theirs: null };
+const BODY_UNANSWERED: DirectionChoiceV1 = { ...UNANSWERED, kind: "body_not_answered" };
 const unanswered = signal(true);
 const chosen = signal("");
 
@@ -55,7 +56,7 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
-const names = ["board", "choices", "waiting", "goal-accepted", "identity-mismatch", "new-mail", ...Object.keys(reads)];
+const names = ["board", "choices", "waiting", "body-waiting", "goal-accepted", "identity-mismatch", "new-mail", ...Object.keys(reads)];
 const pms = new Map(names.map(name=>[name,fixturePm(live,name==="goal-accepted",
   name==="identity-mismatch"?{state:"identity_mismatch"}
   :name==="new-mail"?{state:"logical_not_activated"}:undefined)]));
@@ -74,6 +75,7 @@ mount(() => (
           entry={entry()}
           onEntry={(id) => entry.set(id)}
           read={async (_origin, repositoryId) => repositoryId === "choices" ? board(live(), choices().length === 0 ? {} : { local: { waiting: 0, choices: choices() } })
+            : repositoryId === "body-waiting" ? board(live(), { local: { waiting: 1, choices: [BODY_UNANSWERED] } })
             : repositoryId === "waiting" ? board(live(), { local: { waiting: 1, choices: unanswered() ? [UNANSWERED] : [] } }) : reads[repositoryId] ?? board(live())}
           choose={async (_repositoryId, { choice, keep }) => {
             if (choice === UNANSWERED.id) unanswered.set(false);

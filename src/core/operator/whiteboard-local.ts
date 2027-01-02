@@ -34,6 +34,8 @@ export interface LocalChange {
   /** When the report was sent the last time; null before the first. */
   readonly posted_at: string | null;
   readonly report: string | null;
+  /** Before any body submission, persist its exact source, target and time. An unanswered submission cannot be replayed. */
+  readonly patch?: { readonly at: string; readonly issue: string; readonly before: string; readonly after: string } | null;
   /** GitHub did not say whether it has the report, and does not show it. Only the owner sends it again. */
   readonly unanswered: boolean;
   /** How often it went on the board again after another computer wrote over it. */
@@ -113,6 +115,13 @@ export function addChange(board: LocalBoardV1, change: LocalChange): LocalBoardV
   return { ...board, pending: [...board.pending, change], choices: board.choices.filter((each) => !keys.has(each.key)) };
 }
 
+/** Old pending records with an accepted report do not tell whether a body submission occurred. Preserve them conservatively. */
+export function unresolvedPatch(board: LocalBoardV1, change: LocalChange): NonNullable<LocalChange['patch']> | null {
+  return change.patch === undefined && change.report !== null
+    ? { at: change.at, issue: board.issue.url, before: boardLines(board.issue.body), after: change.after }
+    : change.patch ?? null;
+}
+
 /** The address of a report takes the place of the one that stood for it. */
 export function withReport(board: LocalBoardV1, changeId: string, report: string): LocalBoardV1 {
   const stand = reportToCome(board.issue.url, changeId);
@@ -137,6 +146,15 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
   const collected_at = now.toISOString();
   // GitHub can give an older text for a moment after a write.
   if (issue.number === board.issue.number && Date.parse(issue.updated_at) < Date.parse(board.issue.updated_at)) return board;
+  // An unanswered body write may still arrive after any local timeout. A changed or absent current body is not proof of refusal.
+  const first = board.pending[0];
+  const patch = first === undefined ? null : unresolvedPatch(board, first);
+  if (patch !== null && first !== undefined) {
+    const same = patch.issue === issue.url && boardLines(patch.after) === boardLines(issue.body);
+    if (!same) return { ...board, issue, etag, collected_at, gone: null, pending: [{ ...first, patch }, ...board.pending.slice(1)] };
+    // Exact submitted text includes its unique report. Only this observation settles the original operation.
+    board = { ...board, issue: { ...board.issue, body: patch.before }, pending: [{ ...first, after: patch.after, patch: null }, ...board.pending.slice(1)] };
+  }
   let old = boardLines(board.issue.body);
   let text = boardLines(issue.body);
   let choices: readonly LocalChoice[] = board.choices;
@@ -159,7 +177,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
       // Exactly the words before this change, directly after it: an older text went over it.
       try {
         const after = finishBoard(text, back.reduce(placeUnit, text), { pm: WHITEBOARD_PM, checked: now, report: change.report! });
-        pending.push({ ...change, after, again: change.again + 1 });
+        pending.push({ ...change, after, patch: null, again: change.again + 1 });
         text = after;
       } catch (error) {
         if (!(error instanceof BoardEditError)) throw error;
@@ -268,7 +286,11 @@ export function localSnapshot(board: LocalBoardV1, repositoryId: string): Direct
     };
   });
   const [first] = board.pending;
-  if (first?.unanswered) {
+  const patch = first === undefined ? null : unresolvedPatch(board, first);
+  if (patch !== null && first !== undefined) {
+    const [unit] = changedUnits(patch.before, patch.after);
+    choices.push({ id: first.id, kind: 'body_not_answered', unit: unit?.key.replace(/:.*$/u, '') ?? 'words', mine: unit?.mine == null ? null : unitWords(unit.key, unit.mine), theirs: null });
+  } else if (first?.unanswered) {
     const [unit] = changedUnits(boardLines(board.issue.body), first.after);
     if (unit !== undefined) choices.push({ id: first.id, kind: 'not_answered', unit: unit.key.replace(/:.*$/u, ''), mine: unit.mine === null ? null : unitWords(unit.key, unit.mine), theirs: null });
   }
@@ -287,7 +309,14 @@ const REPORT = /^https:\/\/github\.com\/[^\s#]+\/issues\/\d+#issuecomment-\d+$/u
 const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : fail(what));
 
 function decodeChange(value: unknown): void {
-  const change = obj(value, ['id', 'at', 'reason', 'after', 'marker', 'posted_at', 'report', 'unanswered', 'again', 'goal'], 'change');
+  const hasPatch = typeof value === 'object' && value !== null && 'patch' in value;
+  const change = obj(value, ['id', 'at', 'reason', 'after', 'marker', 'posted_at', 'report', 'unanswered', 'again', 'goal', ...(hasPatch ? ['patch'] : [])], 'change');
+  if (hasPatch) nullable(change.patch, (value) => {
+    const patch = obj(value, ['at', 'issue', 'before', 'after'], 'patch');
+    match(patch.at, TIME, 'patch at');
+    match(patch.issue, /^https:\/\/github\.com\/[^\s#]+\/issues\/\d+$/u, 'patch issue');
+    text(patch.before, 'patch before'); text(patch.after, 'patch after');
+  });
   match(change.id, UUID, 'change id');
   match(change.marker, UUID, 'marker');
   match(change.at, TIME, 'at');
