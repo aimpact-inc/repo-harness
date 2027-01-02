@@ -187,6 +187,13 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   expect(state.calls).toEqual([]);
 });
 
+test.each(['grant_conversation','conversation_roster','conversation_reports'] as const)('an offline Supervisor at %s is a service failure, not a revoked grant', async op => {
+  const { ports, post } = fixture();
+  const original=ports.request;
+  Object.assign(ports, { request: async (...args: Parameters<typeof original>) => args[2].op===op ? ({ ok: false, error: 'mailbox_daemon_unavailable' }) : original(...args) });
+  expect(await post('read', openRead)).toMatchObject({ status: 503, data: { error: { code: 'conversation_unavailable' } } });
+});
+
 test('the authenticated read projects only the pinned log and visible pane and holds one private grant', async () => {
   const { post, state, env, calls, ports } = fixture();
   state.targets = [worker, target];

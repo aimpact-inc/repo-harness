@@ -961,6 +961,15 @@ describe("Repository conversation", () => {
   });
 });
 
+test("Code shows local service failure instead of expired access", async () => {
+  const { app } = await openConsole({ read: () => refuse(503, "conversation_unavailable") });
+  await app.press("id:mode-code");
+  await app.waitFor(`text:${en("conversation.problem.refused")}`);
+  expect(app.texts()).not.toContain(en("code.ended"));
+  await app.press("id:code-back-to-bot");
+  await app.waitUntil(() => !app.shows("id:code-area"));
+});
+
 test("Code opens the selected repository and returns to Bot without navigation", async () => {
   const { app, bodies, clock } = await openConsole({ read: () => ok(CONVERSATION) });
   await app.press("id:mode-code");
@@ -1160,7 +1169,7 @@ test("a worker jump preserves the open conversation and its unsent message", asy
   await app.press("id:worker-to-code");
   await app.waitFor(`id:code-panel-${threadId("2")}`);
   expect(app.shows(`id:code-panel-${threadId("4")}`)).toBe(false);
-  await app.press("id:mode-bot");
+  await app.press("id:code-back-to-bot");
   await app.waitFor("id:worker-to-code");
   expect(app.value("id:conversation-input")).toBe("Keep this draft");
   expect(bodies("close")).toEqual([]);

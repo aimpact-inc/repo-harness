@@ -276,7 +276,7 @@ export function createOperatorConversation(options: {
     }
     if (!supervisor) throw unavailable();
     const response = await ports.request(env, supervisor, { op: 'grant_conversation', operator_repository_id: view.id });
-    if (!response.ok) throw noAccess();
+    if (!response.ok) throw response.error === 'mailbox_daemon_unavailable' ? unavailable() : noAccess();
     const key = isRecord(response.result) ? response.result.key : null;
     if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/u.test(key) || key === supervisor) throw unavailable();
     try {
@@ -300,7 +300,7 @@ export function createOperatorConversation(options: {
     check(view);
     const response = await ports.request(env, grant.key, { op: 'conversation_roster' });
     check(view);
-    if (!response.ok) throw noAccess();
+    if (!response.ok) throw response.error === 'mailbox_daemon_unavailable' ? unavailable() : noAccess();
     return decodeRoster(response.result, grant.repository_id);
   }
 
@@ -329,7 +329,7 @@ export function createOperatorConversation(options: {
       op: 'conversation_reports', expected_assignment_id: seat.assignment_id, expected_session_id: seat.session_id,
     });
     check(view);
-    if (!response.ok) throw noAccess();
+    if (!response.ok) throw response.error === 'mailbox_daemon_unavailable' ? unavailable() : noAccess();
     return decodeReports(response.result, view.id);
   }
 
