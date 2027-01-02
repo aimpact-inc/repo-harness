@@ -11,13 +11,8 @@ import { CLI_NAME } from "../../../core/skill-surface/cli-name";
 import type { GlobalRuntimeStep } from './types';
 
 export const VERIFY_SEATS_CONFIG_STEP = 'verify seats configuration';
-export const MIGRATE_SEATS_STEP = 'migrate seats configuration';
 
-/**
- * Decode the stored seats section with this release's strict schema after migrations run.
- * Never rewrites `~/.repo-harness/config.json`; refuses to commit an update whose seats
- * section this release will reject at launch, naming the refused key and repair command.
- */
+/** Validate current settings without rewriting them; known retired seats are reported, not an update blocker. */
 export function verifySeatsConfiguration(env: NodeJS.ProcessEnv): GlobalRuntimeStep {
   const step = VERIFY_SEATS_CONFIG_STEP;
   let config: Record<string, unknown>;
@@ -42,7 +37,7 @@ export function verifySeatsConfiguration(env: NodeJS.ProcessEnv): GlobalRuntimeS
       : ` Repair: ${failure.repair_command}, then rerun ${CLI_NAME} update.`;
     return {
       step,
-      status: 'failed',
+      status: failure.code === 'seats_config_migration_required' ? 'skipped' : 'failed',
       detail: `${failure.code}: ${failure.message}${repair}`,
     };
   }

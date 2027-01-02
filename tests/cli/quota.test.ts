@@ -1302,7 +1302,7 @@ process.exit(1);
       writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(config));
       const refused = launchSeat(seat, f.env);
       expect([refused.status, refused.stdout]).toEqual([1, '']);
-      expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seats_config_migration_required', message: expect.stringMatching(new RegExp(`${field.replaceAll('.', '\\.')} .* is retired\\. Run rh update\\.$`, 'u')) });
+      expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seats_config_migration_required', message: expect.stringMatching(new RegExp(`${field.replaceAll('.', '\\.')} .* is retired\\. Run rh install --clean-reinstall\\.$`, 'u')) });
       expect(existsSync(tab)).toBe(false);
     }
   });

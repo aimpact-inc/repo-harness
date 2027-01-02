@@ -3,7 +3,7 @@
 // in the single seat resolver without widening tool authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
-import { hasRetiredOverrideNote, isHistoricalControlSeat, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
+import { hasRetiredOverrideNote, isHistoricalControlSeat, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
   ROLE_SEAT_IDS,
@@ -291,6 +291,7 @@ function decodeOverrideModel(id: SeatId, runtime: SeatRuntime, raw: unknown, cod
     return raw;
   }
   if (raw === null) return null;
+  if (typeof raw === 'string' && (runtime === 'pi' || (runtime === 'codex' && isRetiredSeatModel(raw)))) requireCurrentRoute(raw, `${prefix}.model`);
   if (overrideModelShapeValid(runtime, raw)) return raw;
   invalid(code, `${prefix}.model`);
 }
@@ -338,7 +339,6 @@ export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_inval
   if (Object.hasOwn(value, 'advisor')) throw new SeatsConfigMigrationRequiredError('seat_overrides.advisor', 'the product has no advisor seat');
   const worker = Object.keys(value).find(id => id === 'worker' || isWorkerSeat(id));
   if (worker !== undefined) throw new SeatsConfigMigrationRequiredError(`seat_overrides.${worker}`, 'the id of a worker seat states its route');
-  migrateStoredOverrides(value, requireCurrentRoute);
   const overrides: { [seat in RoleSeatId]?: SeatRouteOverrideV1 } = {};
   for (const key of Object.keys(value)) {
     if (isHistoricalControlSeat(key)) continue;

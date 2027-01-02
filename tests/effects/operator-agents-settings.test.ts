@@ -28,7 +28,6 @@ import { setSeat } from '../../src/cli/commands/seats';
 import { agyEnvironment, agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seats-dispatch/seat-routing';
-import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { decodeMachineLoadAnswer, decodeMachinesReport, OPERATOR_MACHINES_PATH } from '../../src/core/operator/machines';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
@@ -1108,10 +1107,10 @@ describe('seat settings contract without transport', () => {
     }
   });
 
-  test('old stored sections require update and GET exposes all seats and routing ranges', async () => {
+  test('old stored sections require explicit clean reinstall and GET exposes all seats and routing ranges', async () => {
     const original = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER };
-    expect(() => decodeSeatsConfig(original)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required', next_action: 'rh update' }));
-    expect(SEATS_CONFIGURATION_FAILURES.seats_config_migration_required.next_action).toBe('rh update');
+    expect(() => decodeSeatsConfig(original)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required', next_action: 'rh install --clean-reinstall' }));
+    expect(SEATS_CONFIGURATION_FAILURES.seats_config_migration_required.next_action).toBe('rh install --clean-reinstall');
     expect(() => decodeSeatsConfig({ ...original, extra: {} })).toThrow('seats_config_invalid');
     expect(() => decodeSeatsConfig({ worker: original.worker })).toThrow(expect.objectContaining({ code: "seats_config_migration_required" }));
     const home = mkdtempSync(join(tmpdir(), 'seats-contract-'));
@@ -1144,20 +1143,11 @@ describe('seat settings contract without transport', () => {
     mkdirSync(join(home, '.repo-harness'));
     const path = join(home, '.repo-harness', 'config.json');
     const agents = { ...PANE_AGENTS, enabled: ['claude', 'codex'] };
-    const originalSeats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER, 'worker-light': RETIRED_LIGHT };
+    const STORED = workerSeatId(RETIRED_WORKER);
+    const originalSeats = { ...DEFAULT_SEATS_CONFIG, workers: { ...only(RETIRED_WORKER), [HELIUM]: RETIRED_LIGHT }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(STORED), fast: routeList(HELIUM, STORED) } };
     writeFileSync(path, JSON.stringify({ agents, security: { mode: 'strict' }, seats: originalSeats }));
     const env = { HOME: home };
-    await expect(readSeatsSettings(env)).rejects.toMatchObject({ code: 'seats_config_migration_required' });
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(true);
-    const migratedBytes = readFileSync(path, 'utf8');
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(migratedBytes);
-    const before = (await readSeatsSettings(env));
-    const decoded = decodeSeatsConfig(JSON.parse(migratedBytes).seats);
-    const STORED = workerSeatId(RETIRED_WORKER);
-    expect(decoded.orchestrator).toEqual(originalSeats.orchestrator);
-    expect(decoded.workers).toEqual({ ...only(RETIRED_WORKER), [HELIUM]: RETIRED_LIGHT });
-    expect(decoded.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(STORED), fast: routeList(HELIUM, STORED) });
+    const before = await readSeatsSettings(env);
     const routing: SeatRoutingV1 = { ...before.config.routing, claude_saving_below_remaining: 30, claude_hyper_at_or_above_remaining: 60, codex_credit_mode: 'review', codex_credit_floor: 2000,
       normal: routeList(OPUS_HIGH, STORED), fast: routeList(ASTRA_HIGH, STORED), frontend: routeList(OPUS_HIGH) };
     const { revision: _revision, ...storedSection } = before.config;
@@ -1174,23 +1164,7 @@ describe('seat settings contract without transport', () => {
       'seats.routing.codex_credit_mode', 'seats.routing.codex_credit_floor'] });
     const after = (await readSeatsSettings(env));
     expect(after.config).toEqual({ revision: sha256(path), ...section });
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, security: { mode: 'strict' }, seats: { ...section, orchestrator: decoded.orchestrator } });
-  });
-
-  test('the update migration refuses invalid sections without writing', () => {
-    const home = mkdtempSync(join(tmpdir(), 'seats-migration-'));
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-    mkdirSync(join(home, '.repo-harness'));
-    const path = join(home, '.repo-harness', 'config.json');
-    for (const seats of [
-      { orchestrator: {}, worker: { ...RETIRED_WORKER, runtime: 'unknown-active-runtime' } },
-      { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER, extra: {} },
-    ]) {
-      const original = JSON.stringify({ seats });
-      writeFileSync(path, original);
-      expect(() => migrateSeatsConfiguration({ HOME: home }, undefined, undefined, () => [])).toThrow('seats_config_invalid');
-      expect(readFileSync(path, 'utf8')).toBe(original);
-    }
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, security: { mode: 'strict' }, seats: { ...section, orchestrator: originalSeats.orchestrator, council: originalSeats.council } });
   });
 
   test('routing accepts percent thresholds and the credit mode range and rejects old stored fields on save', () => {
@@ -1288,31 +1262,6 @@ describe('seat settings routes', () => {
     expect(readSeatsConfiguration(env).seats.reviewer.model).toBe('gpt-6.3-astra');
   });
 
-  test.each([
-    ['codex', 'gpt-6.2-sol'], ['pi', 'magpie/codex/gpt-6.2-sol'],
-  ] as const)('upgrades a saved %s worker and removes gatekeeper-deep in one migration', async (runtime, model) => {
-    const worker = { ...RETIRED_WORKER, runtime, model };
-    const moved = { ...worker, model: runtime === 'pi' ? 'magpie/codex/gpt-6.3-astra' : 'gpt-6.3-astra' };
-    const id = workerSeatId(moved);
-    const { workers: _workers, routing: _routing, ...roles } = DEFAULT_SEATS_CONFIG;
-    const harness = await startHarness({ agents: ALL_PANE_AGENTS, seats: {
-      ...roles, worker,
-      'gatekeeper-deep': { ...DEFAULT_SEATS_CONFIG.gatekeeper, model: 'gpt-6.2-sol' },
-    } });
-    const env = { HOME: harness.home };
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(true);
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).seats).toEqual({
-      ...DEFAULT_SEATS_CONFIG, workers: { [id]: moved }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(id), fast: routeList(id) },
-    });
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(false);
-
-    const { revision, ...section } = (await seats(harness)).config;
-    expect(section.workers[id]).toEqual(moved);
-    const saved = await post(harness, { expected_revision: revision, seats: section }, 'seats');
-    expect(saved.status).toBe(200);
-    expect((await seats(harness)).config.workers[id]).toEqual(moved);
-  });
-
   test('saves agy on all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-helium', efforts: ['high', 'xhigh'] }]);
@@ -1384,16 +1333,14 @@ describe('seat settings routes', () => {
     expect(sha256(harness.configPath)).toBe(revision);
   });
 
-  test('read-only agy workers of the retired shape survive update without silent edits and allow unrelated saves and explicit edit opt-in', async () => {
+  test('current read-only agy workers retain tools through unrelated saves and explicit edit opt-in', async () => {
     const readOnly = ['net', 'read', 'shell'] as const;
     const neonSeat = { runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: readOnly } as const satisfies SeatConfigV1;
     const lightSeat = { ...neonSeat, model: 'gemini-helium-xhigh' } as const;
     const harness = await startHarness({
       agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] },
-      seats: { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, 'worker-neon': neonSeat, 'worker-light': lightSeat },
+      seats: { ...DEFAULT_SEATS_CONFIG, workers: { [NEON_AGY]: neonSeat, [HELIUM]: lightSeat }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(NEON_AGY), fast: routeList(HELIUM) } },
     });
-    // rh update must not fail or silently add edit/gh to read-only agy worker seats.
-    expect(migrateSeatsConfiguration({ HOME: harness.home }, undefined, undefined, () => [])).toBe(true);
 
     const read = await seats(harness);
     expect(read.config.workers).toEqual({ [NEON_AGY]: neonSeat, [HELIUM]: lightSeat });

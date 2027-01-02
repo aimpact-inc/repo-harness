@@ -9,6 +9,7 @@ import { repositoryLedgers } from '../../effects/host-config/store';
 import { requireHome } from '../../effects/repo-harness-home';
 import { syncDirectoryDurably } from '../../effects/atomic-append';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
+import { planRetiredSeats, retireSeats } from './retired-seats';
 import { planRetiredMailbox, withRetiredMailboxLock, type RetiredMailbox } from './retired-mailbox';
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -43,7 +44,8 @@ function oldInstall(raw: unknown): boolean {
  * replay, no whole user settings or project tree deletion. Old vaults remain
  * accessible in the private backup; external unknown effects are untouched. */
 export function planCleanReinstall(env: NodeJS.ProcessEnv): readonly string[] {
-  return planCleanReinstallWithMailbox(env, planRetiredMailbox(env));
+  const seats = planRetiredSeats(env);
+  return [...planCleanReinstallWithMailbox(env, planRetiredMailbox(env)), ...(seats === null ? [] : [seats])];
 }
 
 function planCleanReinstallWithMailbox(env: NodeJS.ProcessEnv, mailbox: RetiredMailbox | null): readonly string[] {
@@ -108,7 +110,8 @@ export function cleanReinstall(env: NodeJS.ProcessEnv): { readonly archived: str
     const archivePaths = () => {
       const currentMailbox = planRetiredMailbox(env);
       if (currentMailbox?.path !== mailbox?.path) throw new Error('Obsolete mailbox changed while preparing repair; retry.');
-      const paths = planCleanReinstallWithMailbox(env, currentMailbox);
+      const seats = planRetiredSeats(env);
+      const paths = [...planCleanReinstallWithMailbox(env, currentMailbox), ...(seats === null ? [] : [seats])];
       if (!paths.length) return { archived: null, paths: [] };
       const archives = new Map<string, string>();
       const archiveFor = (ownerRoot: string) => {
@@ -124,6 +127,10 @@ export function cleanReinstall(env: NodeJS.ProcessEnv): { readonly archived: str
       };
       for (const path of paths) {
         lock.assertOwned();
+        if (path === seats) {
+          retireSeats(env, lock, archiveFor(root));
+          continue;
+        }
         const isMailbox = mailbox?.path === path;
         const ownerRoot = isMailbox ? mailbox.root : root;
         if (isMailbox && planRetiredMailbox(env)?.path !== path)
