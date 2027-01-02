@@ -227,7 +227,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const first = stopWorker(startMs + WORKER_METER_ELAPSED_MS);
     expect(first).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -241,7 +241,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const piFirst = stopWorker(startMs + 65 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1');
     expect(piFirst).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(stopWorker(startMs + 70 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1')).toEqual({
@@ -266,7 +266,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(missingStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -292,7 +292,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(malformedStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -307,12 +307,12 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(skewed).toEqual({
       exitCode: 0,
-      stdout: `[WorkerMeter] seat=${customWorkerSeat} elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.`,
+      stdout: `[WorkerMeter] seat=${customWorkerSeat} elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or report the blocker if blocked.`,
       stderr: '',
     });
     expect(existsSync(join(workerMeterDirectory(customWorkerSeat, null), 'request.json'))).toBe(false);
 
-    // Codex stays handoff: false and emits no WorkerMeter stdout.
+    // Codex has no WorkerMeter delivery and emits no WorkerMeter stdout.
     expect(runStopHandler({
       repoRoot: cwd,
       identity: hookIdentity({ host: 'codex', sessionId: 'w-codex' }),
@@ -411,7 +411,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     }));
     expect(injected.injectSteps).toHaveLength(1);
     expect(injected.injectSteps[0].systemMessage.systemMessage).toMatch(
-      /^\[WorkerMeter\] seat=worker-neon-high elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked\.$/u,
+      /^\[WorkerMeter\] seat=worker-neon-high elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or report the blocker if blocked\.$/u,
     );
 
     // Subsequent PreInvocation and Stop in the same segment stay silent and never write request.json.

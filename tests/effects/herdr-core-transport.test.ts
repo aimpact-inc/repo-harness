@@ -20,7 +20,6 @@ import { createMachinesReader, createOperatorMachinesReader } from '../../src/ef
 import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
-import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });

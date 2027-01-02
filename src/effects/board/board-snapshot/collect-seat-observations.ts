@@ -19,15 +19,13 @@ export function seatBranch(cwd: string | null): string | null {
 }
 
 /**
- * The seat terminals of this repository and parent: the orchestrator by its
- * seat label with any parent label or none, because one serves the whole
- * repository (#1780); a terminal with
+ * The seat terminals of this repository and parent: a terminal with
  * an issue or pr label when that issue is an item of this board or that pull
  * request is a pull request of this board, because the sub-issue list owns
  * "this seat belongs to this parent" and a seat can start with no parent
- * label; and a terminal with neither label by this parent label. No such
- * terminal means the seat labels are not written, which the board does not
- * read as "no stuck seats".
+ * label; and a terminal with neither label by this parent label. No match
+ * means this board has no observed seat binding, not that the repository has
+ * no terminals.
  */
 export function execution(
   host: BoardHostPortsV1,
@@ -39,8 +37,7 @@ export function execution(
 ): { readonly execution: BoardExecutionV1 } {
   const read = host.seatTerminals(String(repositoryId));
   if (read.status === 'unavailable') return { execution: read };
-  const ofBoard = ({ seat, issue, pr, parent: label }: BoardSeatTerminalReadV1['labels']): boolean => {
-    if (seat === 'orchestrator') return true;
+  const ofBoard = ({ issue, pr, parent: label }: BoardSeatTerminalReadV1['labels']): boolean => {
     if (issue === undefined && pr === undefined) return label === parent;
     return (issue !== undefined && items.has(issue)) || (pr !== undefined && pullRequests.has(pr));
   };
