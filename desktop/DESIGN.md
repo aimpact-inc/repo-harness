@@ -330,7 +330,7 @@ One sentence on top says what the day came to and how many things wait. The day 
 - **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
 - **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
 - **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
-- **Waits** are answered in place. An ordinary question shows its choices. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A narrow window shows the oldest wait and the number of the others.
+- **Waits** are answered in place. An ordinary question shows its choices. An authorization names the decision and opens its registered project’s Progress and Questions view: Home does not approve it or guess a native session. A narrow window shows the oldest wait and the number of the others.
 
 What the page may say:
 

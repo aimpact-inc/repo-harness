@@ -40,11 +40,10 @@ export interface HomeQuestionWait extends WaitBase {
   readonly answer: string | null;
 }
 
-/** An item that needs the owner's own words in the orchestrator pane. The screen shows the words, never an approve button. */
+/** An item that needs the owner's decision. Home opens the actual project without granting or submitting it. */
 export interface HomeAuthorizationWait extends WaitBase {
   readonly kind: "authorization";
   readonly words: string;
-  readonly logical_question?:true;
 }
 
 /** A plan or page to read before the owner decides. */
@@ -115,7 +114,7 @@ export interface HomeViewFormat {
   readonly age: (iso: string) => string;
   readonly waitTitle: (wait: BbsWaitV1) => string;
   readonly waitContext: (wait: BbsWaitV1, repository: string) => string;
-  readonly paneWords: (wait: BbsWaitV1) => string;
+  readonly decisionWords: (wait: BbsWaitV1) => string;
 }
 
 const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh", stale: "stale", unknown: "unobserved" };
@@ -152,7 +151,7 @@ export function homeViewFromBbs(
       const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
       return [{ ...base, kind: "question", question_id: card?.question_id ?? null, ...(card?.delivery==='pm_inbox'&&{expected_sha256:questionFingerprint(card)}), choices: card?.choices ?? [], answer }];
     }
-    return [{ ...base, kind: "authorization", words: card?.delivery==='pm_inbox'?t('questions.ownerDecision'):format.paneWords(wait), ...(card?.delivery==='pm_inbox'&&{logical_question:true as const}) }];
+    return [{ ...base, kind: "authorization", words: card?.delivery==='pm_inbox'?t('questions.ownerDecision'):format.decisionWords(wait) }];
   });
   const repositories: HomeRepository[] = cards.map(card => {
     const waiting = card.owner_waits;

@@ -14,7 +14,7 @@ import { PixelArt } from "../features/board/PixelArt";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { CodeShell } from "../features/conversation/code-dock";
-import { openShell, useConversation } from "../features/conversation/conversation-api";
+import { openDeveloperToolShell } from "../features/conversation/conversation-api";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { ProjectPmPage } from "../features/conversation/ProjectPmPage";
 import { opening } from "../features/conversation/conversation-state";
@@ -300,7 +300,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             launchDeveloperAction={async (repositoryId,action)=>{
               const origin=props.origin;
               if(!origin||selectedRepository()?.id!==repositoryId||props.store.code()!==null)return false;
-              const reply=await useConversation<Awaited<ReturnType<typeof openShell>>|null>(repositoryId,read=>read.state==="ok"?openShell(repositoryId,action):Promise.resolve(null));
+              const reply=await openDeveloperToolShell(repositoryId,action);
               if(!reply?.threadId||props.origin!==origin||selectedRepository()?.id!==repositoryId||workspace()!=="tools"||props.store.code()!==null)return false;
               openedShell?.set({repositoryId,threadId:reply.threadId});
               props.store.setCode({repositoryId,binding:null});

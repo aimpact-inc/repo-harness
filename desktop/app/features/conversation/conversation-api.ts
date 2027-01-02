@@ -1,7 +1,6 @@
 import { OperatorHost } from "repo-harness-native";
 import type { RepositoryOnboardingToolAction } from "@rh/core/operator/repository-onboarding";
 import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
-import { t } from "../../i18n";
 
 /** The page has its own words for a code. The text of the service names parts that the owner does not know. */
 export interface ConversationRefusal {
@@ -81,7 +80,7 @@ function inOrder(repositoryId: string, run: () => Promise<Reply>): Promise<Reply
 
 export type ConversationReadMode = "open" | "refresh";
 
-/** How many times each repository's conversation was opened. A close by an earlier opener must not end a later one. */
+/** A newer opener owns the lease; a temporary tool launch must never close it. */
 const opened = new Map<string, number>();
 
 export async function readConversation(repositoryId: string, mode: ConversationReadMode): Promise<ConversationRead> {
@@ -110,20 +109,6 @@ export async function closeConversation(repositoryId: string): Promise<void> {
   await inOrder(repositoryId, () => post("close", { repository_id: repositoryId }));
 }
 
-/**
- * Opens one repository's conversation for a single use and ends the access after it. Only a user action may call this.
- * When something opened the conversation again in the meantime, the access belongs to that opener and stays.
- */
-export async function useConversation<T>(repositoryId: string, use: (read: ConversationRead) => T | Promise<T>): Promise<T> {
-  const read = readConversation(repositoryId, "open");
-  const mine = opened.get(repositoryId);
-  try {
-    return await use(await read);
-  } finally {
-    if (opened.get(repositoryId) === mine) void closeConversation(repositoryId);
-  }
-}
-
 async function act(route: "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
   const { status, value } = await post(route, body);
   if (status === 200 && isRecord(value) && Object.keys(value).length === 1 && value.status === done) {
@@ -145,6 +130,17 @@ export async function openShell(repositoryId: string, toolAction?: RepositoryOnb
   return { threadId, refusal: threadId === null ? refusalOf(value) : null };
 }
 
+/** A user-selected Connector action opens its fixed native tool shell under a short-lived project lease. */
+export async function openDeveloperToolShell(repositoryId: string, action: RepositoryOnboardingToolAction): Promise<Awaited<ReturnType<typeof openShell>> | null> {
+  const read = readConversation(repositoryId, "open");
+  const mine = opened.get(repositoryId);
+  try {
+    return (await read).state === "ok" ? await openShell(repositoryId, action) : null;
+  } finally {
+    if (opened.get(repositoryId) === mine) void closeConversation(repositoryId);
+  }
+}
+
 /** Ends the shell and every program in it. */
 export function endShell(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("shell-end", { ...target, request_id: OperatorHost.randomUuid() }, "ended");
@@ -152,19 +148,4 @@ export function endShell(target: ConversationTarget): Promise<ConversationAction
 
 export function focusPane(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("focus", { ...target, request_id: OperatorHost.randomUuid() }, "focused");
-}
-
-/**
- * Opens the orchestrator's Herdr window. The focus call needs a binding, and only a conversation read gives one.
- * Returns why the window did not open, or null.
- */
-export function openOrchestrator(repositoryId: string, repository: string): Promise<string | null> {
-  return useConversation(repositoryId, async (read) => {
-    if (read.state !== "ok") return t("home.open.failed", { repository });
-    const { orchestrator } = read.conversation;
-    if (orchestrator === null) return t("home.open.none", { repository });
-    const result = await focusPane({ repository_id: repositoryId, binding: orchestrator.binding });
-    if (result.state === "done") return null;
-    return result.state === "refused" ? t("home.open.failed", { repository }) : t("home.open.unknown");
-  });
 }
