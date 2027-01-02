@@ -49,6 +49,17 @@ test("a project without a PM gets the one of this computer without a question",a
   expect(own.calls.some(call=>call.path.startsWith(DEFAULTS))).toBe(false);
 });
 
+test("a slow look at the agents writes nothing for a project that the reader has left",async()=>{
+  let release=()=>{},looking=false;
+  const own=service({read:body=>body.discover_brains?new Promise(resolve=>{looking=true;release=()=>resolve(ok({settings:initial,choices:[brain],default_brain:{harness:brain.harness,model:brain.model}}));}):undefined});
+  const app=await page(own.modules);
+  await app.waitUntil(()=>looking);
+  await app.press("id:pm-leave");
+  release();await app.wait(50);
+  expect(own.applies()).toEqual([]);
+  expect(app.texts("id:pm-connected-count")).toEqual(["0"]);
+});
+
 test("the PM that a project has is never replaced, and no agent is looked for",async()=>{
   const own=service({stored:true});
   const app=await page(own.modules);
