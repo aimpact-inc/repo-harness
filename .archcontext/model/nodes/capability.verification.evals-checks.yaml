@@ -36,7 +36,6 @@ source:
     - src/cli/commands/verify.ts
   exclude:
     - tests/cli/adoption-plan.test.ts
-    - tests/fixtures/adoption/**
     - tests/architecture-projection-provider.test.ts
     - tests/cli/global-runtime-init.test.ts
     - tests/cli/global-runtime.test.ts

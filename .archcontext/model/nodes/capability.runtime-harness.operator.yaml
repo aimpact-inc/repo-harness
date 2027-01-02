@@ -30,6 +30,7 @@ source:
     - desktop/scripts/macos-minimum.mjs
     - desktop/scripts/package.mjs
     - desktop/scripts/smoke-cli.mjs
+    - desktop/scripts/windows-setup.mjs
   entrypoints:
     - id: "entrypoint.operator.primary"
       path: "src/effects/operator/architecture.ts"

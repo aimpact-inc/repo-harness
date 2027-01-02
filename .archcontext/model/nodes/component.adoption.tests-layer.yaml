@@ -11,4 +11,3 @@ responsibilities:
 source:
   include:
     - tests/cli/adoption-plan.test.ts
-    - tests/fixtures/adoption/**
