@@ -79,7 +79,8 @@ export interface RuntimeCapability {
 
 export interface ToolingTool {
   version?: string | null;
-  path_copy?: { relation: 'managed' | 'unrelated'; fix_command: string | null; fix_note: string | null } | null;
+  path_copy?: { relation: 'managed' | 'unrelated' } | null;
+  managed?: { status: string };
   name?: string;
   required?: boolean;
   status?: string;
@@ -675,8 +676,9 @@ function toolingChecks(
   const checks: InitHookCheck[] = [];
   for (const [toolName, tool] of Object.entries(report.tools ?? {})) {
     const required = tool.required !== false;
-    const foreignCopy = tool.path_copy?.relation === 'unrelated';
-    const readinessStatus = foreignCopy ? 'fail' : required ? toolCheckStatus(tool.status) : 'ok';
+    const managedArchctxUnavailable = toolName === 'archctx' && tool.managed?.status === 'invalid';
+    const declaredReadiness = required ? toolCheckStatus(tool.status) : 'ok';
+    const readinessStatus = managedArchctxUnavailable && declaredReadiness === 'ok' ? 'warn' : declaredReadiness;
     const hasUpdateAction = required && checkUpdates && updateNeedsAgent(tool.update_status);
     const status: InitHookCheckStatus = hasUpdateAction && readinessStatus === 'ok'
       ? 'needs_agent'
@@ -695,14 +697,6 @@ function toolingChecks(
         : `${tool.status ?? 'unknown'}${update}; ${requirement}${tool.reason ?? 'no detail'}`,
     });
 
-    if (foreignCopy && tool.path_copy) {
-      addAction(actions, {
-        id: `tooling.${toolName}.path-copy`, status: 'needs_agent',
-        reason: `The PATH copy is unrelated to the managed runtime.${tool.path_copy.fix_note ? ` ${tool.path_copy.fix_note}` : ''}`, requires_agent: true,
-        risk: 'The owner must remove the unrelated copy.', ...(tool.path_copy.fix_command ? { command: tool.path_copy.fix_command } : {}),
-        verification: verificationCommand(target, checkUpdates),
-      }, [`tooling.${toolName}`]);
-    }
     if (required && readinessStatus === 'needs_agent') {
       const command = commandForToolGap(tool, target);
       addAction(actions, {

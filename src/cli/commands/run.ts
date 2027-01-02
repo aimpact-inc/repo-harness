@@ -52,7 +52,7 @@ const RETIRED_HELPERS: ReadonlyMap<string, string> = new Map([
 
 // Internal helper ids (`helpers.internal`) fail with the public command that runs them. They never run.
 export const INTERNAL_HELPER_COMMANDS: ReadonlyMap<string, string> = new Map([
-  ['contract-worktree', 'rh worktrees start|cleanup|notify-merged|sweep|status'],
+  ['contract-worktree', 'rh worktrees start|cleanup|sweep|status'],
   ['contract-worktree-runtime', 'rh worktrees runtime'],
   ['ship-worktrees', 'rh worktrees ship'],
   ['verification-plan', 'rh verify plan'],

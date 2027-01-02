@@ -157,6 +157,22 @@ describe('rh board day', () => {
     expect(runtimeConflict.events.some(event=>event.kind==='work_started')).toBe(false);
   });
 
+  test('a later verified PR link attributes the original issue start, not placement or the link time', async () => {
+    const start=launch(at(8),{kind:'worker',issues:[7]});
+    const link={...start,phase:'linked',at:at(10),pr:1};
+    const merged=pull(1,{mergedAt:at(13),closedAt:at(13),commits:connection([commit(A,at(9),[run(1,'SUCCESS',at(9),at(10))])])});
+    const good=await read([merged],{launches:[start,link],merged:[1,[1]]});
+    expect(good.events.filter(event=>event.kind==='work_started')).toMatchObject([{at:at(8),pull_request:1}]);
+    expect(good.coverage).toMatchObject({work_start:1,complete:1});
+    for(const launches of [[link],[start],[{...start,phase:'launch',start_receipt:undefined},link],
+      [start,{...link,pr:2}],[start,link,{...link,pr:2}],[start,{...link,at:at(14)}],[start,{...link,at:at(7)}],
+      [start,{...link,issues:[8]}]]) {
+      const day=await read([merged],{launches,merged:[1,[1]]});
+      expect(day.events.filter(event=>event.kind==='work_started')).toEqual([]);
+      expect(day.coverage).toMatchObject({work_start:0,complete:0});
+    }
+  });
+
   test('coverage counts the separate list of merges and needs a recorded start', async () => {
     const done = (number: number, issue: number, oid: string) => pull(number, {
       mergedAt: at(13), closedAt: at(13), closingIssuesReferences: { nodes: [{ number: issue }] },
@@ -217,6 +233,26 @@ describe('rh board day', () => {
     const { decodeBoardDay } = await import('../src/core/operator/board-day');
     expect(decodeBoardDay(JSON.parse(JSON.stringify(result)))).toEqual(result);
     expect(() => decodeBoardDay({ ...result, coverage: { ...result.coverage, complete: 0 } })).toThrow('board day invalid');
+  });
+
+  test('post-merge checks and commits stay visible but are not pre-merge manufacturing evidence', async () => {
+    const done = (number: number, issue: number, observed: string, started: string, completed: string, result: string) => pull(number, {
+      mergedAt: at(13), closedAt: at(13), closingIssuesReferences: { nodes: [{ number: issue }] },
+      commits: connection([commit(A, observed, [run(number, result, started, completed)])]),
+    });
+    const pulls = [
+      done(1, 7, at(9), at(14), at(15), 'SUCCESS'),
+      done(2, 8, at(9), at(12), at(14), 'SUCCESS'),
+      done(3, 9, at(14), at(14), at(15), 'SUCCESS'),
+      done(4, 10, at(9), at(10), at(12), 'FAILURE'),
+    ];
+    const starts = pulls.map((_, index) => launch(at(8),{kind:'worker',issues:[7+index],pr:1+index,receipt:'sha256:'+String(index+1).repeat(64)}));
+    const day=await read(pulls,{launches:starts,merged:[4,[1,2,3,4]]});
+    // The metric measures actual trace coverage, not success: an observed pre-merge failure still counts.
+    expect(day.coverage).toEqual({status:'measured',merged:4,github_facts:1,work_start:4,complete:1});
+    expect(day.events.filter(event=>event.pull_request===1&&event.kind==='check_passed')).toMatchObject([{at:at(15)}]);
+    expect(card(day,1,at(12))?.stage).toBe('build');
+    expect(card(day,1,at(16))).toMatchObject({stage:'merged',since:at(13)});
   });
 
   test('two records with the same time and commit stay two events', async () => {

@@ -626,11 +626,11 @@ provider process. `rh arch projection status --json` adds the
 exact package capability handshake, model authority and code-facts readiness.
 `projectionProvider.command` is the managed invocation `[nodePath, binaryPath]`.
 Guidance runs archctx only as `rh arch <command>`, which starts the pinned
-package-local archctx. Update installs the pinned CLI entry at
-`<BUN_INSTALL>/bin/archctx`. Setup check fails when PATH resolves to an unrelated
-copy and reports the owner-specific uninstall command. For an npm global copy,
-the command uses the owning prefix's Node and npm with `--prefix <prefix> -g
-uninstall archctx`. When the repository has no complete ArchContext model,
+package-local archctx. The standalone CLI updater maintains its Bun-managed
+`<BUN_INSTALL>/bin/archctx` entry; Desktop uses its bundled dependency tree and
+does not change independent PATH copies. Setup check reports unrelated copies
+as informational, without requesting removal. When the repository has no complete
+ArchContext model,
 `next` names the adoption flow in the `repo-harness-architecture` worker
 reference. The running
 repo-harness package owns the `archctx` executable and exact dependency version;

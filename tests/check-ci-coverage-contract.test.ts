@@ -266,7 +266,7 @@ describe('single affected verification and daily fallback (extended)', () => {
     expect(jobs.required.steps[0].env.STATIC_RESULT).toBe('${{ needs.static-checks.result }}');
     expect(statics.steps.some((step: any) => step.with?.path === '.git/repo-harness/cache/arch-debt')).toBe(false);
     const warn = statics.steps.find((step: any) => step.name === 'PR architecture constraint and evidence');
-    expect(warn.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
+    expect(warn.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}', CI_SKIP_INSTALL: '1' });
     expect(statics.steps.find((step: any) => step.uses === 'actions/checkout@v4').with['fetch-depth']).toBe(0);
   });
 });

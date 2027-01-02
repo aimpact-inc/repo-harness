@@ -105,7 +105,7 @@ describe("run command", () => {
         cwd: tmp, encoding: "utf-8", env: packageRuntimeEnv(),
       });
       expect(res.status).toBe(2);
-      expect(res.stderr).toContain('rh run: helper "contract-worktree" is internal. Use `rh worktrees start|cleanup|notify-merged|sweep|status`.');
+      expect(res.stderr).toContain('rh run: helper "contract-worktree" is internal. Use `rh worktrees start|cleanup|sweep|status`.');
       expect(res.stderr).not.toContain("known helpers:");
       expect(spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: tmp, encoding: "utf-8" }).stdout.match(/^worktree /gm)).toHaveLength(1);
       expect(existsSync(join(tmp, ".ai"))).toBe(false);

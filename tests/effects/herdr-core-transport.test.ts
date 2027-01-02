@@ -807,7 +807,8 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
   expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, repoX).id).toBe('sp-a');
   expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, worktreeX).id).toBe('sp-a');
 
-  // AC 1b: Space A has generic $HOME folder and live Repo X orchestrator seat; beats Space C with Repo X workers and refuses Space B.
+  // AC 1b: A retired native orchestrator label proves ownership but grants no placement priority.
+  // The verified current Worker space at the primary checkout wins; foreign Space B remains refused.
   const spaceAOrchestrator = mkSpace('sp-a-orch', 'x-home', nonGit, ['t1']);
   const spaceCWorkers = mkSpace('sp-c-wrk', 'x-workers', repoX, ['t4'], true);
   const termsWithSeats = [
@@ -816,7 +817,8 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t4', { cwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
   ];
-  expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAOrchestrator], termsWithSeats, worktreeX).id).toBe('sp-a-orch');
+  expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAOrchestrator], termsWithSeats, worktreeX).id).toBe('sp-c-wrk');
+  expect(resolveLive([spaceAOrchestrator, spaceBConflict, spaceCWorkers], termsWithSeats, repoX, { repositoryId: '100' }).id).toBe('sp-c-wrk');
 
   // Explicit repositoryId selects a generic $HOME space when its matching seat has a target Git launch cwd, refuses
   // Space B even when Space B's foreign seat has a non-Git cwd, and never lets a non-Git-launched seat establish a match.
