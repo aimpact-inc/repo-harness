@@ -23,7 +23,7 @@ export type AskQuestionErrorCode =
   | 'ask_question_invalid'
   | 'ask_card_out_of_scope'
   | 'ask_card_choice_invalid'
-  | 'ask_orchestrator_pane_required'
+  | 'ask_owner_decision_required'
   | 'ask_store_invalid'
   | 'ask_store_failed'
   | 'ask_mailbox_failed';
@@ -297,7 +297,7 @@ function answeredQuestion(
   });
 }
 
-/** Only an ordinary question settles in a worker pane; owner-only boundaries use the orchestrator pane. */
+/** Only an ordinary question settles in the asking worker pane; restricted questions use the logical PM owner decision. */
 export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
   return question.boundary === 'ordinary';
 }
@@ -335,7 +335,7 @@ export function answerQuestionFromCard(
   if (question.boundary !== 'ordinary') {
     throw new AskQuestionError(
       'ask_card_out_of_scope',
-      `question ${question.question_id} requires the owner answer in the orchestrator pane (${question.boundary})`,
+      `question ${question.question_id} requires an explicit owner decision (${question.boundary}). ${question.delivery === 'pm_inbox' ? 'Record it in Questions.' : 'Raise this historical question again in the project PM.'}`,
     );
   }
   if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });

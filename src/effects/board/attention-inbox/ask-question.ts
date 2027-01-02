@@ -69,7 +69,6 @@ export type AskCallerThreadResultV1 =
 export interface AskQuestionMailboxPortV1 {
   send(input: { readonly question: AskQuestionV1; readonly message_id: string; readonly body: string }): AskMailboxCallResultV1;
   voidRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
-  acknowledgeRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
   inspect(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
   callerThread(): AskCallerThreadResultV1;
 }
@@ -456,7 +455,6 @@ function executeMailboxAction(
   env: NodeJS.ProcessEnv,
   effect: Exclude<AskQuestionRecoveryEffectV1, { kind: 'recheck_wake' }>,
   mailbox: AskQuestionMailboxPortV1,
-  closeAs: 'sender' | 'recipient' = 'sender',
 ): AskQuestionV1 | null {
   const { question_id: questionId, action_id: actionId, message_id: messageId, kind } = effect;
   const running = withQuestionStore(env, store => {
@@ -473,7 +471,7 @@ function executeMailboxAction(
   const request = { question: running, message_id: messageId };
   const result = safeMailboxCall(() => {
     if (kind === 'send_question') return mailbox.send({ ...request, body: renderAskQuestionMailBody(running) });
-    return closeAs === 'recipient' ? mailbox.acknowledgeRequest(request) : mailbox.voidRequest(request);
+    return mailbox.voidRequest(request);
   });
   return updateQuestionById(env, questionId, question => {
     // Another recovery can settle this delivery or advance to its successor during the call.
@@ -505,7 +503,6 @@ function closeAnsweredQuestion(
   env: NodeJS.ProcessEnv,
   question: AskQuestionV1,
   mailbox: AskQuestionMailboxPortV1,
-  closeAs: 'sender' | 'recipient',
 ): AskQuestionV1 {
   const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
   if (action?.state !== 'pending') return question;
@@ -514,7 +511,7 @@ function closeAnsweredQuestion(
     question_id: question.question_id,
     message_id: question.layers.message.message_id,
     action_id: action.action_id,
-  }, mailbox, closeAs) ?? readQuestion(env, question.question_id);
+  }, mailbox) ?? readQuestion(env, question.question_id);
 }
 
 export interface AskQuestionAnswerOutcomeV1 {
@@ -614,9 +611,8 @@ export interface AnswerAskQuestionInPaneInputV1 {
 }
 
 /**
- * Answer an open question from the worker pane or the orchestrator pane.
- * A worker pane settles only an ordinary question on its own thread and voids the sender request.
- * The orchestrator pane settles any open question of its repository and acknowledges the recipient request.
+ * Answer an ordinary question in its own asking worker pane. Restricted or retired native roles
+ * cannot impersonate an Owner. The current logical PM owner decision is handled separately.
  * The first answer wins through the store lock; later answers keep the recorded answer.
  */
 export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): AskQuestionAnswerOutcomeV1 {
@@ -624,14 +620,15 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
   const now = input.now ?? (() => new Date().toISOString());
   const transition = withQuestionStore(env, (store) => {
     const current = findQuestion(store, input.question_id);
-    if (current.delivery === 'pm_inbox' && input.seat_role === 'orchestrator') {
-      throw new AskQuestionError('ask_orchestrator_pane_required', 'logical PM questions require an authenticated owner decision; an orchestrator seat is not the owner');
+    if (input.seat_role !== 'worker') {
+      throw new AskQuestionError('ask_owner_decision_required', 'Only the current asking Worker can answer an ordinary question in a pane. The retired native seat is not the Owner.');
     }
-    if (input.seat_role === 'worker' && current.thread_id !== input.thread_id) {
+    if (current.thread_id !== input.thread_id) {
       throw new AskQuestionError('ask_question_not_found', `question ${input.question_id} belongs to another seat`);
     }
-    if (input.seat_role === 'worker' && !workerPaneMayAnswer(current)) {
-      throw new AskQuestionError('ask_orchestrator_pane_required', `question ${input.question_id} requires the owner answer in the orchestrator pane (${current.boundary})`);
+    if (!workerPaneMayAnswer(current)) {
+      const next = current.delivery === 'pm_inbox' ? 'Record the explicit owner decision in Questions.' : 'This historical question must be raised again in the project PM.';
+      throw new AskQuestionError('ask_owner_decision_required', `question ${input.question_id} requires an owner decision (${current.boundary}). ${next}`);
     }
     const answered: AskQuestionAnswerResultV1 = answerQuestionInPane(current, {
       answer: input.answer,
@@ -644,7 +641,7 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
   });
   const afterClose = transition.outcome !== 'answered'
     ? transition.question
-    : closeAnsweredQuestion(env, transition.question, input.mailbox, input.seat_role === 'orchestrator' ? 'recipient' : 'sender');
+    : closeAnsweredQuestion(env, transition.question, input.mailbox);
   const voidAction = afterClose.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -680,7 +677,7 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
   if (input.mailbox === null) return Object.freeze({ ...transition, voided: false });
   const afterVoid = transition.outcome !== 'answered'
     ? transition.question
-    : closeAnsweredQuestion(env, transition.question, input.mailbox, 'sender');
+    : closeAnsweredQuestion(env, transition.question, input.mailbox);
   const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -911,12 +908,6 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       if (question.delivery === 'pm_inbox') return { status: 'explicit_failure', error: 'mail_scope_denied' };
       if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
       return call({ op: 'supersede_message', message_id });
-    },
-    acknowledgeRequest({ question, message_id }) {
-      if (question.delivery === 'pm_inbox') return { status: 'explicit_failure', error: 'mail_scope_denied' };
-      if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
-      const read = call({ op: 'read', message_id });
-      return read.status === 'ok' && read.message_state === 'queued' ? call({ op: 'acknowledge', message_id }) : read;
     },
     callerThread() {
       if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };

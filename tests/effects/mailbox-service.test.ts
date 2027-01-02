@@ -3718,7 +3718,7 @@ describe('persistent project PM input queue', () => {
       expect(JSON.parse(restrictedResult.output).card.answerable_by_card).toBe(false);
       expect(() => answerAskQuestionFromCard({env:daemon.env,question_id:restricted.question_id,choice_id:'yes',mailbox:null})).toThrow();
       const unavailable = {send() { throw new Error('must not send'); },voidRequest() { throw new Error('must not void'); },
-        acknowledgeRequest() { throw new Error('must not acknowledge'); }, inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
+        inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
       for (const seat_role of ['worker','orchestrator'] as const) {
         expect(() => answerAskQuestionInPane({env:daemon.env,question_id:restricted.question_id,answer:'yes',seat_role,
           thread_id:'issue:1',mailbox:unavailable})).toThrow();

@@ -559,7 +559,7 @@ describe('worker pane questions through the inbox route', () => {
     }
   });
 
-  test('a restricted question stays open in the worker pane and the orchestrator pane settles it and acknowledges the request', async () => {
+  test('a historical restricted question stays open in the worker and retired native pane without acknowledging the request', async () => {
     const { daemon, env, workerEnv } = await setup();
     try {
       const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
@@ -577,7 +577,7 @@ describe('worker pane questions through the inbox route', () => {
         mailbox: port,
       });
       const workerResult = runMailboxInbox(questionHookContext(own, { prompt: 'q-release yes' }));
-      expect(workerResult.additionalContext).toContain('orchestrator pane');
+      expect(workerResult.additionalContext).toContain('historical question must be raised again in the project PM');
       expect(workerResult.additionalContext?.split('\n')).toHaveLength(1);
       expect(readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-release')?.state).toBe('open');
 
@@ -585,12 +585,11 @@ describe('worker pane questions through the inbox route', () => {
       takeSeatMailboxKey({ ...orchestratorEnv, [SEAT_MAILBOX_KEY_ENV]: orchestrator.key });
       const orchestratorResult = runMailboxInbox(questionHookContext(orchestratorEnv, { prompt: 'q-release yes' }));
       expect(orchestratorResult.exitCode).toBe(0);
-      expect(orchestratorResult.additionalContext).toContain('yes');
-      expect(orchestratorResult.additionalContext).toContain('issue:1');
+      expect(orchestratorResult.additionalContext ?? '').not.toContain('question q-release answered');
       const stored = readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-release');
-      expect(stored?.state).toBe('answered');
-      expect(stored?.answer?.value).toBe('yes');
-      expect(port.inspect({ question, message_id: 'ask:q-release' })).toEqual({ status: 'observed', state: 'acknowledged' });
+      expect(stored?.state).toBe('open');
+      expect(stored?.answer).toBeNull();
+      expect(port.inspect({ question, message_id: 'ask:q-release' })).toEqual({ status: 'observed', state: 'queued' });
     } finally {
       await daemon.stop();
     }
@@ -679,7 +678,6 @@ describe('worker pane questions through the inbox route', () => {
       const unconfirmed: AskQuestionMailboxPortV1 = {
         send() { throw new Error('unused'); },
         voidRequest() { return { status: 'unknown', error: 'mailbox_client_timeout' }; },
-        acknowledgeRequest() { return { status: 'unknown', error: 'mailbox_client_timeout' }; },
         inspect() { return { status: 'unknown' }; },
         callerThread() { return { status: 'ok', repository_id: 'repo-1', thread_id: 'issue:1' }; },
       };
