@@ -1,6 +1,6 @@
-import { isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { isReviewSeat, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { SEAT_CONTEXT_ENV, SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV } from './seat-reset';
-import { brief, type RoleName } from './seat-launch-brief';
+import { brief } from './seat-launch-brief';
 import { NOTIFY_SECRET_KEYS } from '../../decision/notify-secret-keys';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
@@ -95,15 +95,15 @@ function mailboxMcpConfig(cliArgv: readonly string[]): string {
 }
 
 /**
- * Clear inherited seat context, Pi role directories, agy's auto-update switch,
+ * Clear inherited seat context, agy's auto-update switch,
  * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
  * Only an `agy` launch sets the auto-update switch back, so a `claude`, `codex` or `pi` seat never inherits it.
  */
-export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = [], unsetMailboxKey = true): string[] {
+export function seatEnv(assignments: readonly string[], extraUnset: readonly string[] = [], unsetMailboxKey = true): string[] {
   const unsets = [
     SEAT_ENV, SEAT_REPOSITORY_ENV, ...(unsetMailboxKey ? [SEAT_MAILBOX_KEY_ENV] : []), SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV, SEAT_ROUTE_ENV,
     SEAT_TOOLS_ENV, SEAT_HARNESS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', 'REPO_HARNESS_SEAT_SANDBOX', 'REPO_HARNESS_SEAT_SANDBOX_POLICY',
-    piExtraAgentDirsEnv, AGY_DISABLE_AUTO_UPDATE_ENV,
+    AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
     ...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN',
   ];
@@ -116,36 +116,26 @@ export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: str
 export function claudeLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
-  agentTypes: readonly string[],
   name: string | undefined,
   repositoryId: string | undefined,
   claudeSaving: boolean,
-  piExtraAgentDirsEnv: string,
   extraUnsetEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
   mailboxCliArgv?: readonly string[],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
-  // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
-  // tool and denies every other known type by name.
-  const tools = [
-    ...config.tools.flatMap(group => CLAUDE_GROUP_TOOLS[group]),
-    ...(config.fleet.length > 0 ? ['Agent'] : []),
-  ];
-  const denied = [
-    ...(on('shell') && !on('gh') ? GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`) : []),
-    ...(config.fleet.length > 0 ? [...new Set(agentTypes)].filter(type => !config.fleet.includes(type)).sort().map(type => `Agent(${type})`) : []),
-  ];
+  // Keep the harness's native Agent tool; RH no longer owns a child-agent catalog.
+  const tools = [...config.tools.flatMap(group => CLAUDE_GROUP_TOOLS[group]), 'Agent'];
+  const denied = on('shell') && !on('gh') ? GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`) : [];
   const limits: SeatLimitV1[] = [
     // A shell can schedule jobs (crontab, launchctl) and an MCP tool may, so the Cron tools are not the only path to this group.
     ...OFF_GROUPS(config).map(group => ({
       subject: group,
       level: group === 'schedule' && (on('shell') || on('mcp')) ? 'instructions_only' : pathLevel(group, 'enforced', on('shell') || on('mcp')),
     })),
-    { subject: 'fleet', level: config.fleet.length === 0 ? 'enforced' : 'named_types_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits, undefined, repositoryId);
+  const text = brief(seat, config, limits, repositoryId);
   // The Stop hook resets only a session whose env names its seat and repository (#1972). The launch model lets a
   // tier-2 reset see a mode change (#2633).
   const env = [
@@ -157,7 +147,7 @@ export function claudeLaunch(
   ];
   return {
     argv: [
-      ...seatEnv(env, piExtraAgentDirsEnv, extraUnsetEnv, unsetMailboxKey),
+      ...seatEnv(env, extraUnsetEnv, unsetMailboxKey),
       'claude',
       ...(name === undefined ? [] : ['-n', name]),
       ...(config.model === null ? [] : ['--model', config.model]),
@@ -177,7 +167,6 @@ export function claudeLaunch(
 export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
-  piExtraAgentDirsEnv: string,
   options: { readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
@@ -189,12 +178,11 @@ export function codexLaunch(
   );
   const limits: SeatLimitV1[] = [
     ...off.map(group => ({ subject: group, level: pathLevel(group, direct(group), true) })),
-    { subject: 'fleet', level: 'instructions_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId);
+  const text = brief(seat, config, limits, options.repositoryId);
   return {
     argv: [
-      ...seatEnv(reviewSeatEnv(seat), piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
+      ...seatEnv(reviewSeatEnv(seat), [], options.unsetMailboxKey !== false),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -222,45 +210,38 @@ export function usesExplicitPiExtensions(seat: LaunchSeatId): boolean {
 export function piLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
-  roleDirectory: string | undefined,
   hookExtension: string | undefined,
   repositoryId: string | undefined,
-  piExtraAgentDirsEnv: string,
-  roleName: RoleName,
   providerExtension?: string,
-  subagentsExtension?: string,
   startedAtMs?: number,
   unsetMailboxKey = true,
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const explicitExtensions = usesExplicitPiExtensions(seat);
   const disableMcp = explicitExtensions && !config.tools.includes('mcp');
-  const fleetExtension = config.fleet.length > 0 && roleDirectory !== undefined ? subagentsExtension : undefined;
   const excludeEdits = review;
   const excludedTools = excludeEdits ? ['edit', 'write'] : [];
-  // Pi's denylist blocks the edit/write tools; shell paths stay open. pi-subagents does not refuse a role outside the fleet.
+  // Pi's denylist blocks the edit/write tools; shell paths stay open.
   const limits: SeatLimitV1[] = [
     ...OFF_GROUPS(config).map((group): SeatLimitV1 => {
       if (group === 'mcp' && disableMcp) return { subject: group, level: 'enforced' };
       return { subject: group, level: excludeEdits && group === 'edit' ? pathLevel(group, 'enforced', true) : 'instructions_only' };
     }),
-    ...(seatTakesFleet(config) ? [{ subject: 'fleet' as const, level: 'instructions_only' as const }] : []),
     ...(explicitExtensions && hookExtension !== undefined ? [{ subject: 'hook' as const, level: 'enforced' as const }] : []),
   ];
-  const text = brief(seat, config, config.fleet, limits, roleName, repositoryId);
+  const text = brief(seat, config, limits, repositoryId);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
-    ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
   ];
   return {
-    argv: [...seatEnv(env, piExtraAgentDirsEnv, [], unsetMailboxKey), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
+    argv: [...seatEnv(env, [], unsetMailboxKey), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
       ...(config.effort === null ? [] : ['--thinking', config.effort]),
       ...(excludedTools.length > 0 ? ['--exclude-tools', excludedTools.join(',')] : []),
       ...(explicitExtensions ? [
         '--no-extensions',
-        ...[hookExtension, providerExtension, fleetExtension].flatMap(extension => extension === undefined ? [] : ['-e', extension]),
+        ...[hookExtension, providerExtension].flatMap(extension => extension === undefined ? [] : ['-e', extension]),
         ...(review ? ['--no-skills'] : []),
         '--no-prompt-templates',
         ...(review ? ['--no-context-files'] : []),

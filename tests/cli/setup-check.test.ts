@@ -139,7 +139,6 @@ function baseToolingReport(tools: ToolingReport['tools'] = {}): ToolingReport {
     generated_at: '2026-06-13T00:00:00.000Z',
     repo_root: '/tmp/repo',
     hosts: ['codex'],
-    check_updates: false,
     tools,
   };
 }
@@ -187,14 +186,14 @@ describe('setup check command', () => {
           },
           spawn: (command, args, opts) => {
             expect(command).toBe(platform === 'win32' ? files[1]! : 'bash');
-            expect(args).toEqual([join(ROOT, 'scripts', 'check-agent-tooling.sh'), '--json', '--host', 'codex', '--check-updates']);
+            expect(args).toEqual([join(ROOT, 'scripts', 'check-agent-tooling.sh'), '--json', '--host', 'codex']);
             expect(opts.env?.HOME).toBe(home);
-            const stdout = JSON.stringify(baseToolingReport({ agent_fleet: { status: 'present' } }));
+            const stdout = JSON.stringify(baseToolingReport({ herdr_skill: { status: 'present' } }));
             return { pid: 1, status: 0, signal: null, stdout, stderr: '', output: [null, stdout, ''] };
           },
         },
       });
-      expect(result.report.checks).toContainEqual(expect.objectContaining({ id: 'tooling.agent_fleet', status: 'ok' }));
+      expect(result.report.checks).toContainEqual(expect.objectContaining({ id: 'tooling.herdr_skill', status: 'ok' }));
       expect(existsSync(join(home, '.repo-harness', 'config.json'))).toBe(false);
     });
   });
@@ -983,7 +982,7 @@ describe('setup check builder', () => {
           { id: 'repo-hook-scripts', describe: 'Repository hook scripts', status: 'warn', detail: 'stale; remediation=rh init' },
         ]),
         toolingReport: baseToolingReport({
-          agent_fleet: { name: 'agent_fleet', status: 'missing', reason: 'none', install_command: 'rh run install-agent-fleet' },
+          herdr_skill: { name: 'herdr_skill', status: 'missing', reason: 'none', install_command: 'rh update --target both' },
         }),
       };
       const build = buildSetupCheck(CLI_PORTS.doctor, options);
@@ -993,7 +992,7 @@ describe('setup check builder', () => {
       expect(commandFor('status.adapter.codex')).toBe('rh install --target codex --location global');
       expect(build.check_actions.has('status.adapter.claude')).toBe(false);
       expect(commandFor('doctor.repo-hook-scripts')).toBe('rh init');
-      expect(commandFor('tooling.agent_fleet')).toBe('rh run install-agent-fleet');
+      expect(commandFor('tooling.herdr_skill')).toBe('rh update --target both');
       expect(build.check_actions.get('global-rules.codex')?.id).toBe('global-rules.insert');
       expect(build.check_actions.get('global-rules.claude')?.id).toBe('global-rules.insert');
       for (const [checkId, action] of build.check_actions) {

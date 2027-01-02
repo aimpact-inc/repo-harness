@@ -1,5 +1,5 @@
 import { unavailableSetupSnapshot } from '../../core/setup/decode';
-import type { SetupSnapshotV3 } from '../../core/setup/types';
+import type { SetupSnapshotV4 } from '../../core/setup/types';
 import type { BotAccessCacheV1 } from './bot-access';
 import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
@@ -30,7 +30,7 @@ function refuseSeatRead({ request, response, headOnly }: OperatorRead, error: un
 
 export function createEnvironmentRead(
   options: Pick<OperatorServerOptions, 'read_quota' | 'env' | 'language_settings'>,
-  readSetupCache: () => SetupSnapshotV3,
+  readSetupCache: () => SetupSnapshotV4,
   readAgentRuntimes: () => AgentRuntimesCacheV1,
   readBotAccess: () => BotAccessCacheV1,
   environmentChatHost: () => EnvironmentChatHost,
@@ -43,7 +43,7 @@ export function createEnvironmentRead(
     const { pathname } = url;
     if (pathname === OPERATOR_SETUP_PATH) {
       if (rejectQuery(read, 'Setup accepts no query selectors.')) return true;
-      let setupSnapshot: SetupSnapshotV3;
+      let setupSnapshot: SetupSnapshotV4;
       try {
         setupSnapshot = readSetupCache();
       } catch {

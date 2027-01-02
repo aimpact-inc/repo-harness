@@ -41,7 +41,7 @@ export const RUN_HELP_GROUPS = [
   },
   {
     label: 'Host',
-    helpers: ['install-agent-fleet', 'install-huacnlee-cargo'],
+    helpers: ['install-huacnlee-cargo'],
   },
 ] as const;
 

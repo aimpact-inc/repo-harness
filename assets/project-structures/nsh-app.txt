@@ -1,4 +1,4 @@
-# NSH Native App Structure (Rust core + TSX UI)
+# NSH + TSX Native App Structure (Rust core + TSX UI)
 
 {{PROJECT_NAME}}/
 ├── app/
@@ -32,4 +32,6 @@
 Rules:
 - Pin the NSH version. NSH is pre-1.0; plan one migration for each minor release.
 - Package with `nsh package --target <macos|windows|linux|ios|android>`.
+- Share compatible native control crates rather than duplicating them in TSX.
+- Signed static TSX OTA is valid only for a matching installed native shell. Native code, API or feature changes require a rebuilt binary.
 - Do not add a WebView shell or Expo/React Native.

@@ -16,7 +16,6 @@ import {
   DEFAULT_SEATS_CONFIG,
   ROUTING_CLASSES,
   ROUTING_KEYS,
-  SEAT_SCAFFOLD_SUB_AGENTS,
   agyEffortValid,
   agySeatTools,
   allSeatIds,
@@ -26,7 +25,6 @@ import {
   getSeatConfig,
   isAgyToolsValid,
   isWorkerSeat,
-  seatTakesFleet,
   withSeatConfig,
   withWorkerHarness,
   type OptionalSeatId,
@@ -35,10 +33,8 @@ import {
   type RoutingClass,
   type SeatConfigV1,
   type CurrentSeatId,
-  type SeatModelV1,
   type SeatRoutingV1,
   type SeatRuntime,
-  type SeatScaffoldSubAgent,
   type SeatTool,
   type CurrentSeatsConfigV1,
   type SeatsSettingsRequestV1,
@@ -282,9 +278,6 @@ export function seatsDraftOf(config: SeatsSettingsV1["config"]): CurrentSeatsCon
 const changedSectionFields = (base: CurrentSeatsConfigV1, draft: CurrentSeatsConfigV1): number =>
   ROUTING_KEYS.filter(
     (field) => JSON.stringify(base.routing[field]) !== JSON.stringify(draft.routing[field]),
-  ).length +
-  SEAT_SCAFFOLD_SUB_AGENTS.filter(
-    (role) => base.pi_sub_agent_models?.[role] !== draft.pi_sub_agent_models?.[role],
   ).length;
 
 /** The seats of both sections, so a worker seat that only one side has counts as a change. */
@@ -362,7 +355,6 @@ export function setSeatRuntime(
       ...agySeatStarter(seat),
       advisor_model: null,
       effort: null,
-      fleet: [],
       tools: agySeatTools(seat),
     });
   }
@@ -376,9 +368,6 @@ export function setSeatRuntime(
     model,
     advisor_model: runtime === "claude" ? current.advisor_model : null,
     effort: range.effort ? current.effort : null,
-    fleet: range.fleet
-      ? current.fleet.filter((role) => ranges.seats[seat].fleet.includes(role))
-      : [],
     tools: runtime === "codex" ? toggled(current.tools, "shell", true) : current.tools,
   });
 }
@@ -447,25 +436,6 @@ export function agyToolLocked(
   return !isAgyToolsValid(seat, toggled(tools, tool, !tools.includes(tool)));
 }
 
-export const setSeatRole = (
-  draft: CurrentSeatsConfigV1,
-  seat: CurrentSeatId,
-  role: string,
-  on: boolean,
-): CurrentSeatsConfigV1 => patch(draft, seat, { fleet: toggled(getSeatConfig(draft, seat)!.fleet, role, on) });
-
-export function setPiSubAgentModel(
-  draft: CurrentSeatsConfigV1,
-  role: SeatScaffoldSubAgent,
-  model: string,
-): CurrentSeatsConfigV1 {
-  const { pi_sub_agent_models, ...seats } = draft;
-  const models = { ...pi_sub_agent_models };
-  if (model === "") delete models[role];
-  else models[role] = model;
-  return Object.keys(models).length === 0 ? seats : { ...seats, pi_sub_agent_models: models };
-}
-
 export const GATEKEEPER_FALLBACK_STARTER: SeatConfigV1 = DEFAULT_SEATS_CONFIG["gatekeeper-light"];
 
 /** Turn an optional role seat or a worker seat on or off. A worker seat that is off leaves each list. */
@@ -516,15 +486,4 @@ export const setRoutingValue = <Field extends RoutingValueField>(
 ): CurrentSeatsConfigV1 => ({
   ...draft,
   routing: { ...draft.routing, [field]: value },
-});
-
-export const setExplorer = (
-  draft: CurrentSeatsConfigV1,
-  change: Partial<SeatModelV1>,
-): CurrentSeatsConfigV1 => ({
-  ...draft,
-  routing: {
-    ...draft.routing,
-    low_quota_explorer: { ...draft.routing.low_quota_explorer, ...change },
-  },
 });

@@ -117,6 +117,7 @@ export interface PmChat {
   /** The saved goal and the PM admission are separate facts. */
   readonly goalFollowUp: Accessor<boolean | null>;
   readonly setDraft: (text: string) => void;
+  readonly offerDraft: (text: string) => boolean;
   /** An empty message points at the last pressed box. A begun message collects every pressed box. */
   readonly quote: (id: string) => void;
   readonly unquote: (id: string) => void;
@@ -265,6 +266,11 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   return {
     view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
+    offerDraft: (text) => {
+      if (ended || !text.trim() || untracked(() => pending() || busy() || draft().trim() || quotes().length || goalDraft() || pendingDisposition())) return false;
+      set(() => draft.set(text));
+      return true;
+    },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
       const [now, text] = untracked(() => [quotes(), draft()] as const);

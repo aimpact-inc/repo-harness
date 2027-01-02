@@ -1,8 +1,7 @@
 import type { ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { decodeArchitectureMap, OPERATOR_ARCHITECTURE_MAP_ROUTE, type ArchitectureMapRefusalV1 } from '../../core/operator/architecture-map';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions } from '../../core/operator/architecture';
-import type { ArchitectureStewardHost } from './architecture-steward-host';
-import { ARCHITECTURE_STEWARD_REFUSALS, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE } from './architecture-steward-route';
+import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE } from '../../core/operator/architecture-steward';
 import type { ArchitectureDocsHost, ArchitectureDocsHostOptions } from './architecture-docs-host';
 import type { ArchitectureDocsStatusV2 } from '../../core/operator/architecture-docs-action';
 import { ARCHITECTURE_DOCS_REFUSALS, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
@@ -15,9 +14,8 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly handleBoundedTaskRead: ReturnType<typeof createBoundedTaskReadHandler>;
   readonly activeTaskReadCancellers: Set<() => void>;
   readonly activeTaskReadCompletions: Set<Promise<void>>;
-  readonly injectedDriftRead?: NonNullable<OperatorServerOptions['architecture_steward']>['read_drift'];
+  readonly injectedDriftRead?: OperatorServerOptions['read_architecture_drift'];
   readonly resolveRegisteredRepoPath: (repositoryId: string) => string | null;
-  readonly architectureStewardHost: () => ArchitectureStewardHost;
   readonly architectureDocsHost: () => ArchitectureDocsHost;
   readonly docsEnv?: NodeJS.ProcessEnv;
   readonly readDocsStatus?: ArchitectureDocsHostOptions['read_status'];
@@ -26,7 +24,7 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
 }): boolean {
   const { request, response, headOnly, url } = read;
   const { pathname } = url;
-  const { handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost } = sources;
+  const { handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath } = sources;
   let input;
   try { input = parseArchitectureRequest(url); }
   catch { sendJson(response, 400, { code: 'invalid_request' }, headOnly); return true; }
@@ -65,24 +63,6 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
         return injectedDriftRead(repoPath, read.verify_green);
       },
       architectureStatus, request, ARCHITECTURE_VIEW_TIMEOUT_MS);
-    return true;
-  }
-
-  const architectureRepairMatch = OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.exec(pathname);
-  if (architectureRepairMatch !== null) {
-    if (rejectQuery(read, 'Architecture repair view accepts no query selectors.', 'Remove query parameters.')) return true;
-    if (sources.isClosed()) {
-      const refusal = ARCHITECTURE_STEWARD_REFUSALS.runtime_unavailable;
-      sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
-      return true;
-    }
-    const view = architectureStewardHost().view(architectureRepairMatch[1]!);
-    if (view === null) {
-      const refusal = ARCHITECTURE_STEWARD_REFUSALS.repair_not_found;
-      sendRefusal(request, response, refusal.status, errorBody('repair_not_found', refusal.message, refusal.next_action), headOnly);
-      return true;
-    }
-    sendJson(response, 200, view, headOnly);
     return true;
   }
 

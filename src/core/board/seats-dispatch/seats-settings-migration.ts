@@ -71,18 +71,9 @@ export const requireCurrentRoute: ReplaceRoute = (model, field) => {
   return model;
 };
 
-export const RETIRED_SEAT_FLEET_ROLES = Object.freeze(['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover'] as const);
 
 export const isWorkerKey = (id: string): boolean => id === 'worker' || id.startsWith('worker-');
 export const isHistoricalControlSeat = (id: string): boolean => id === 'orchestrator' || id === 'council' || id === 'planner';
-const isReviewKey = (id: string): boolean => id === 'reviewer' || id.startsWith('gatekeeper');
-
-/** A sub-agent that a stored seat can still name and that its seat can no longer call. */
-export function isRetiredFleetRole(id: string, role: unknown): boolean {
-  return RETIRED_SEAT_FLEET_ROLES.some(retired => retired === role)
-    || (role === 'harness-evaluator' && isWorkerKey(id))
-    || (role === 'deep-reasoner' && !isReviewKey(id));
-}
 
 const TOKEN = /^[a-z0-9][a-z0-9.-]{0,63}$/u;
 const RETIRED_WORKER_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
@@ -134,20 +125,8 @@ function replaceSeatRoute(seat: Record<string, unknown>, field: string, replace:
   return model === seat.model ? seat : { ...seat, model };
 }
 
-function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, defaults: SeatsConfigV1): Record<string, unknown> {
+function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute): Record<string, unknown> {
   let next = mapSectionSeats(section, (seat, id, field) => isHistoricalControlSeat(id) ? seat : replaceSeatRoute(seat, field, replace));
-  if (isRecord(next.pi_sub_agent_models)) {
-    const entries = Object.entries(next.pi_sub_agent_models);
-    const mapped = entries.map(([role, model]) => [role, typeof model !== 'string' || model === RETIRED_AGY_PI_PROVIDER ? model
-      : replace(model, `seats.pi_sub_agent_models.${role}`)] as const);
-    if (mapped.some(([, model], index) => model !== entries[index]![1])) next = { ...next, pi_sub_agent_models: Object.fromEntries(mapped) };
-  }
-  const explorer = isRecord(next.routing) ? next.routing.low_quota_explorer : undefined;
-  if (isRecord(explorer) && typeof explorer.model === 'string' && RETIRED_SEAT_MODELS.has(explorer.model)) {
-    // The explorer is a Claude sub-agent, so it gets its default model.
-    const model = replace(explorer.model, 'seats.routing.low_quota_explorer.model', defaults.routing.low_quota_explorer.model);
-    next = { ...next, routing: { ...next.routing as Record<string, unknown>, low_quota_explorer: { ...explorer, model } } };
-  }
   const routing = next.routing;
   if (isRecord(routing) && Array.isArray(routing.unavailable_pi_providers) && routing.unavailable_pi_providers.some(isRetiredGeminiPiProvider)) {
     const field = 'seats.routing.unavailable_pi_providers';
@@ -184,9 +163,9 @@ function checkRetiredHyper(routing: Record<string, unknown>): void {
 }
 
 function migrateRoutingLimits(section: Record<string, unknown>, defaults: SeatsConfigV1): Record<string, unknown> {
-  const { deep: _deep, normal: _normal, fast: _fast, frontend: _frontend, low_quota_explorer, claude_saving_below_remaining, ...introduced } = defaults.routing;
+  const { deep: _deep, normal: _normal, fast: _fast, frontend: _frontend, claude_saving_below_remaining, ...introduced } = defaults.routing;
   const stored = section.routing;
-  if (stored === undefined) return { ...section, routing: { ...introduced, low_quota_explorer, claude_saving_below_remaining } };
+  if (stored === undefined) return { ...section, routing: { ...introduced, claude_saving_below_remaining } };
   if (!isRecord(stored)) return refuse('seats.routing');
   let routing = stored;
   if ('mode' in routing || 'hyper' in routing) {
@@ -214,7 +193,7 @@ function withWorkerOverride(seat: Record<string, unknown>, override: unknown): R
   if (!isRecord(override) || override.active === false) return seat;
   const agy = override.runtime === 'agy';
   return { ...seat, runtime: override.runtime, model: override.model, effort: override.effort, advisor_model: override.runtime === 'claude' ? seat.advisor_model ?? null : null,
-    tools: agy && Array.isArray(seat.tools) ? seat.tools.filter(tool => ['edit', 'gh', 'net', 'read', 'shell'].includes(tool)) : seat.tools, fleet: agy ? [] : seat.fleet };
+    tools: agy && Array.isArray(seat.tools) ? seat.tools.filter(tool => ['edit', 'gh', 'net', 'read', 'shell'].includes(tool)) : seat.tools };
 }
 
 const seatContent = (seat: Record<string, unknown>): string =>
@@ -272,7 +251,7 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
     delete workers[id];
     const same = workers[next];
     if (same === undefined) workers[next] = seat;
-    else if (seatContent(same as Record<string, unknown>) !== seatContent(seat)) note(`Worker seat ${id} had other settings than ${next}. ${next} keeps its own tools and sub-agents.`);
+    else if (seatContent(same as Record<string, unknown>) !== seatContent(seat)) note(`Worker seat ${id} had other settings than ${next}. ${next} keeps its own tools.`);
   }
   if (ids.size === 0) return { section, renames: [] };
   const routing = isRecord(section.routing) ? Object.fromEntries(Object.entries(section.routing).map(([key, list]) => {
@@ -292,10 +271,22 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
  * caller must decode it before use. A role seat that the section does not name gets its default.
  */
 export function migrateStoredSeats(stored: Record<string, unknown>, overrides: Record<string, unknown>, defaults: SeatsConfigV1, replace: ReplaceRoute, note: NoteChange = () => {}): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
-  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, defaults), stored, note);
-  const routed = renameRetiredSeats(renamed);
-  const cleaned = mapSectionSeats(routed, (seat, id) => !isHistoricalControlSeat(id) && Array.isArray(seat.fleet) && seat.fleet.some(role => isRetiredFleetRole(id, role))
-    ? { ...seat, fleet: seat.fleet.filter(role => !isRetiredFleetRole(id, role)) } : seat);
+  // Retire only known child-agent fields. Historical control-seat raw records are not active settings.
+  let clean = mapSectionSeats(stored, (seat, id) => {
+    if (isHistoricalControlSeat(id) || !Object.hasOwn(seat, 'fleet')) return seat;
+    const { fleet: _retired, ...current } = seat;
+    return current;
+  });
+  if (Object.hasOwn(clean, 'pi_sub_agent_models')) {
+    const { pi_sub_agent_models: _retired, ...current } = clean;
+    clean = current;
+  }
+  if (isRecord(clean.routing) && Object.hasOwn(clean.routing, 'low_quota_explorer')) {
+    const { low_quota_explorer: _retired, ...routing } = clean.routing;
+    clean = { ...clean, routing };
+  }
+  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(clean, replace), clean, note);
+  const cleaned = renameRetiredSeats(renamed);
   const { workers: _workers, routing: _routing, orchestrator: _orchestrator, council: _council, ...currentRoles } = defaults;
   const roles = currentRoles;
   const complete = Object.keys(roles).every(id => Object.hasOwn(cleaned, id)) ? cleaned : { ...roles, ...cleaned };

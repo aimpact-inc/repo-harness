@@ -13,9 +13,7 @@ import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-dispatch/seats-settings-migration';
-import { piUltraSeatRestriction } from '../../src/core/board/seats-dispatch/seat-pool';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
-import { writePiFleetRoles } from '../../src/effects/board/seats-dispatch/pi-fleet-roles';
 import { applySeatsSettings, readSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { runCli } from '../../src/cli/index';
 import { registerArchitecturePlugin, resolveOptionalRuntimeDeps, runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
@@ -295,7 +293,7 @@ test('update removes stored routing mode and hyper values once and fills a null 
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('update renames retired seats, remaps routing, strips disallowed fleet roles, and preserves stored runtimes', () => {
+test('update renames retired seats, remaps routing, retires fixed child-agent fields, and preserves stored runtimes', () => {
   const home = mkdtempSync(join(tmpdir(), 'council-migration-'));
   try {
     const directory = join(home, '.repo-harness');
@@ -333,15 +331,15 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     for (const retired of ['worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
     expect(parsed.seats.council).toBeUndefined();
     expect(parsed.seats.planner).toEqual(legacySeats.planner);
-    // A stored seat keeps its allowed sub-agent, also the Google AI Ultra seat, which gets none when it is new.
+    // Active seats retain their actual runtime and tools, without managed child-agent roles.
     expect(parsed.seats.workers).toEqual({ ...workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_GLM_FLASH),
-      'worker-pi-neon-high': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } });
+      'worker-pi-neon-high': newWorkerSeat(PI_NEON_HIGH) });
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
       deep: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-xhigh', 'worker-astra-medium', 'worker-glm-flash-high'),
       normal: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-medium', 'worker-glm-flash-high'),
       fast: routeList('worker-astra-medium', 'worker-glm-flash-high'),
       frontend: routeList('worker-opus-high', 'worker-pi-neon-high') });
-    expect(parsed.seats.pi_sub_agent_models).toEqual({ explorer: 'custom/model' });
+    expect(parsed.seats).not.toHaveProperty('pi_sub_agent_models');
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(migrated);
 
@@ -387,18 +385,19 @@ test('update replaces each retired seat model with the current one at the same e
     const changes: string[] = [];
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
     const migrated = JSON.parse(readFileSync(path, 'utf8'));
-    expect(migrated.seats).toEqual({ ...seats,
+    const { pi_sub_agent_models: _oldModels, ...keptSeats } = seats;
+    const { low_quota_explorer: _oldExplorer, ...keptRouting } = seats.routing;
+    expect(migrated.seats).toEqual({ ...keptSeats,
       gatekeeper: { ...seats.gatekeeper, model: 'magpie/codex/gpt-6.3-astra' },
       // The Astra worker that the user already had keeps its own tools, and takes the routes of its Sol twin.
       workers: { ...workerSeats(custom), 'worker-astra-high': { ...newWorkerSeat(sol), model: 'gpt-6.3-astra', tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools },
         'worker-pi-astra-medium': { ...newWorkerSeat(solPi), model: 'magpie/codex/gpt-6.3-astra' } },
-      pi_sub_agent_models: { explorer: 'magpie/codex/gpt-6.3-astra' },
-      routing: { ...seats.routing, low_quota_explorer: { model: 'haiku', effort: 'low' }, deep: routeList('worker-astra-high', customId),
+      routing: { ...keptRouting, deep: routeList('worker-astra-high', customId),
         normal: [{ seat: 'worker-astra-medium', priority: 1 }, { seat: 'worker-pi-astra-medium', priority: 3 }], fast: routeList('worker-astra-medium'),
         frontend: [{ seat: customId, priority: 2 }, { seat: 'worker-astra-medium', priority: 1 }] } });
     expect(migrated.seat_overrides).toEqual({ 'gatekeeper-light': { ...override, model: 'gpt-6.3-astra' }, orchestrator: override });
     expect(changes).toContain('seats.gatekeeper.model: magpie/codex/gpt-6.2-sol is now magpie/codex/gpt-6.3-astra.');
-    expect(changes).toContain(`Worker seat ${solTwinId} had other settings than worker-astra-medium. worker-astra-medium keeps its own tools and sub-agents.`);
+    expect(changes).toContain(`Worker seat ${solTwinId} had other settings than worker-astra-medium. worker-astra-medium keeps its own tools.`);
     expect(changes.some(change => change.includes('orchestrator'))).toBe(false);
     expect(changes).toContain('seat_overrides.gatekeeper-light.model: gpt-6.1-terra is now gpt-6.3-astra.');
     expect(changes).toContain(`Worker seat ${solTwinId} is now worker-astra-medium, also in its routes.`);
@@ -417,7 +416,7 @@ test('update names each retired worker whose settings the merged worker does not
     const changes: string[] = [];
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
     expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers).toEqual({ 'worker-astra-high': { ...newWorkerSeat({ ...sol, model: 'gpt-6.3-astra' }), tools: ['read', 'shell'] } });
-    expect(changes).toContain(`Worker seat ${second} had other settings than worker-astra-high. worker-astra-high keeps its own tools and sub-agents.`);
+    expect(changes).toContain(`Worker seat ${second} had other settings than worker-astra-high. worker-astra-high keeps its own tools.`);
   });
 });
 
@@ -479,7 +478,7 @@ test('update removes retired Codex hyper and agy saving thresholds once, preserv
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('update strips retired fleet roles once and leaves the saved seats ready for all three launchers', async () => {
+test('update retires fixed child-agent fields once and leaves saved seats ready for all three native launchers', async () => {
   const home = mkdtempSync(join(tmpdir(), 'seat-fleet-migration-'));
   try {
     const directory = join(home, '.repo-harness');
@@ -523,7 +522,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const piId = workerSeatId(PI_NEON_HIGH);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...ROLE_SEATS,
       orchestrator: seats.orchestrator,
-      workers: { ...workerSeats(codex, claude, movedPi), [piId]: { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } },
+      workers: { ...workerSeats(codex, claude, movedPi), [piId]: newWorkerSeat(PI_NEON_HIGH) },
       routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, deep: routeList(claudeId), normal: routeList(codexId, piId),
         fast: routeList(solId, codexId), frontend: routeList(piId, claudeId) },
     } });
@@ -533,22 +532,25 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     expect((await applySeatsSettings({ expected_revision: migrated.revision, seats: saved }, env)).changed_keys).toEqual([`seats.workers.${codexId}.tools`]);
     const current = readSeatsConfiguration(env).seats;
     expect(current).toEqual(saved);
-    const codexLaunch = buildSeatLaunch(codexId, current.workers[codexId]!, 'seats', []);
+    const codexLaunch = buildSeatLaunch(codexId, current.workers[codexId]!, 'seats');
     expect(codexLaunch.argv).toEqual(expect.arrayContaining(['codex', 'custom-codex-model']));
-    expect(codexLaunch.brief).toContain('`explorer`');
-    const claudeLaunch = buildSeatLaunch(claudeId, current.workers[claudeId]!, 'seats', legacyFleet);
-    expect(claudeLaunch.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model', '--disallowedTools', 'Agent(deep-reasoner)']));
-    expect(claudeLaunch.brief).toContain('`explorer`');
+    expect(codexLaunch.brief).not.toContain('`explorer`');
+    const claudeLaunch = buildSeatLaunch(claudeId, current.workers[claudeId]!, 'seats');
+    expect(claudeLaunch.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model']));
+    expect(claudeLaunch.argv).not.toContain('Agent(deep-reasoner)');
+    expect(claudeLaunch.brief).not.toContain('`explorer`');
     const piSeat = current.workers[piId]!;
-    const roles = writePiFleetRoles(piSeat.fleet, env);
-    const pi = buildSeatLaunch(piId, piSeat, 'seats', [], { piRoleDirectory: roles });
-    expect(pi.argv).toEqual(expect.arrayContaining(['pi', `PI_SUBAGENT_EXTRA_AGENT_DIRS=${roles}`]));
-    expect(readdirSync(roles).sort()).toEqual(['rh-explorer.md']);
+    const pi = buildSeatLaunch(piId, piSeat, 'seats');
+    expect(pi.argv).toContain('pi');
+    expect(pi.argv.some(arg=>arg.startsWith('PI_SUBAGENT_EXTRA_AGENT_DIRS='))).toBe(false);
+    expect(existsSync(join(directory,'seats','pi-fleet'))).toBe(false);
 
-    const malformed = JSON.stringify({ seats: { ...seats, worker: { ...seats.worker, fleet: ['fast-worker', 'unknown-role'] } } });
-    writeFileSync(path, malformed);
-    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(`seats_config_invalid: seats.workers.${codexId}.fleet`);
-    expect(readFileSync(path, 'utf8')).toBe(malformed);
+    // Retired role strings, including ones RH never recognized, no longer
+    // gate migration: the known obsolete field is discarded, not interpreted.
+    const legacyUnknown = JSON.stringify({ seats: { ...seats, worker: { ...seats.worker, fleet: ['fast-worker', 'unknown-role'] } } });
+    writeFileSync(path, legacyUnknown);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers[codexId]).not.toHaveProperty('fleet');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -778,10 +780,7 @@ function setupFakeSource(root: string): void {
     join(root, 'scripts', 'sync-codex-installed-copies.sh'),
     '#!/bin/bash\nset -euo pipefail\necho "sync runtime link=${REPO_HARNESS_LINK_INSTALLED_COPIES:-unset} profile=${REPO_HARNESS_HOST_PROFILE:-unset}"\n',
   );
-  writeExecutable(root,
-    join(root, 'scripts', 'install-agent-fleet.sh'),
-    '#!/bin/bash\nset -euo pipefail\necho "fleet installed"\n',
-  );
+
 }
 
 function seedAntigravityStagedMermaid(home: string): void {
@@ -1184,7 +1183,6 @@ describe('install command global runtime bootstrap', () => {
     const upgradedMarker = join(tmp, 'upgraded');
     try {
       mkdirSync(home, { recursive: true });
-      // Core always runs the agent fleet helper; the stub keeps the fake Bun log to the runtime floor calls.
       setupFakeSource(source);
       mkdirSync(repo, { recursive: true });
       mkdirSync(fakeBin, { recursive: true });
@@ -1337,7 +1335,7 @@ describe('install command global runtime bootstrap', () => {
     }
   }, 30_000);
 
-  test('the agent fleet helper runs on the validated Bun when that executable is not named bun', () => {
+  test('runtime setup accepts the validated Bun executable without generating retired Fleet agents', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-global-init-fleet-bun-'));
     const home = join(tmp, 'home');
@@ -1380,13 +1378,8 @@ describe('install command global runtime bootstrap', () => {
         status: 'skipped',
         command: [validatedBun, '--version'],
       });
-      const fleet = result.steps.find((step) => step.step === 'install agent fleet');
-      expect(fleet?.status, `${fleet?.stderr ?? ''}${fleet?.stdout ?? ''}`).toBe('ok');
-      for (const [host, ext] of [['claude', 'md'], ['codex', 'toml']]) {
-        expect(readdirSync(join(home, `.${host}`, 'agents')).sort()).toEqual(
-          ['deep-reasoner', 'explorer', 'harness-evaluator'].map(role => `${role}.${ext}`),
-        );
-      }
+      expect(result.steps.some(step => step.step === 'install agent fleet')).toBe(false);
+      for (const host of ['claude', 'codex']) expect(existsSync(join(home, `.${host}`, 'agents', host === 'claude' ? 'explorer.md' : 'explorer.toml'))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -2748,71 +2741,6 @@ exit 0
     }
   }, 30_000);
 
-  test('candidate reconciliation failure text includes refused fleet path detail and rolls back adopted fleet writes', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-fleet-drift-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFakeHc(fakeBin);
-      mkdirSync(join(home, '.repo-harness'), { recursive: true });
-      setupManagedRuntimeReadback(tmp, home, fakeBin);
-      const candidateVersion = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8')).version as string;
-      const candidateRoot = installCandidateRuntimeFixture(home, candidateVersion);
-      const candidateExplorer = join(candidateRoot, "agents/fleet/explorer.md");
-      writeFileSync(candidateExplorer, readFileSync(candidateExplorer, "utf8").trimEnd() + "\nUpdated role instruction.\n");
-      writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
-        protocol: 5, selection: [], ...versions([]), transaction_id: 'before-fleet-drift',
-        applied_at: '2026-07-14T00:00:00.000Z', previous: null,
-      })}\n`);
-      writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nif [[ "\${1:-}" == "pm" && "\${2:-}" == "view" ]]; then printf '%s\\n' '${JSON.stringify(candidateVersion)}'; exit 0; fi\nif [[ "\${1:-}" == *.ts || "\${1:-}" == - ]]; then exec "${process.execPath}" "$@"; fi\nexit 0\n`);
-
-      const claudeDir = join(home, '.claude', 'agents');
-      const codexDir = join(home, '.codex', 'agents');
-      mkdirSync(claudeDir, { recursive: true });
-      mkdirSync(codexDir, { recursive: true });
-      const upToDateClaude = join(claudeDir, 'deep-reasoner.md');
-      writeFileSync(upToDateClaude, readFileSync(join(ROOT, 'agents', 'fleet', 'deep-reasoner.md')));
-      const editedExplorer = join(claudeDir, 'explorer.md');
-      const editedBytes = '# locally edited explorer\n';
-      writeFileSync(editedExplorer, editedBytes);
-      const releasedCodexExplorer = spawnSync('git', ['cat-file', 'blob', 'v0.46.0:.codex/agents/explorer.toml'], { cwd: ROOT }).stdout;
-      const codexExplorer = join(codexDir, 'explorer.toml');
-      writeFileSync(codexExplorer, releasedCodexExplorer);
-
-      const env = {
-        ...sanitizedChildEnv(home),
-        HOME: home,
-        REPO_HARNESS_HOME: join(home, '.repo-harness'),
-        BUN_INSTALL: join(home, '.bun'),
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-        REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
-        REPO_HARNESS_CLAUDE_EXECUTABLE: join(fakeBin, 'claude'),
-      };
-      const res = spawnSync(process.execPath, [
-        CLI, 'update', '--no-sync-skill', '--no-hooks', '--no-external-skills', '--json',
-      ], { cwd: repo, encoding: 'utf-8', env });
-
-      expect(res.status).toBe(1);
-      const parsed = JSON.parse(res.stdout) as { lines: string[]; steps: Array<{ step: string; status: string; detail?: string; stderr?: string }> };
-      const reconcile = parsed.steps.find(step => step.step === 'reconcile installed candidate runtime');
-      expect(reconcile).toMatchObject({ status: 'failed' });
-      const operatorOutput = `${reconcile?.stderr ?? ''}\n${parsed.lines.join('\n')}`;
-      expect(operatorOutput).toContain(`[runtime] failed: install agent fleet - ${editedExplorer}: drift`);
-      expect(operatorOutput).toContain(`${codexExplorer}: installed`);
-      expect(operatorOutput).not.toContain(upToDateClaude);
-      expect(operatorOutput).toContain('rh run install-agent-fleet --force');
-      expect(operatorOutput).toContain('rh run install-agent-fleet --accept-user-managed');
-      expect(readFileSync(editedExplorer, 'utf-8')).toBe(editedBytes);
-      expect(readFileSync(codexExplorer)).toEqual(releasedCodexExplorer);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 60_000);
-
   test.each(['moved SKILL.md', 'dangling link'])('a complete update commits sibling skills when the gate keeps the edited sole peer-runtime skill (%s)', edit => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-refused-skill-'));
     const home = join(tmp, 'home');
@@ -3293,7 +3221,7 @@ describe('resolveOptionalRuntimeDeps (interactive optional-dep prompts)', () => 
   });
 });
 
-test('a fleet failure after the CLI install restores the predecessor hoisted archctx packages', () => {
+test('a managed runtime failure after CLI install restores the predecessor hoisted archctx packages', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-update-archctx-rollback-'));
   try {
     const home = join(tmp, 'home');
@@ -3317,7 +3245,7 @@ test('a fleet failure after the CLI install restores the predecessor hoisted arc
         exitCode: 1,
         steps: [
           { step: 'install repo-harness CLI', status: 'ok', detail: 'spec=repo-harness@9.9.9' },
-          { step: 'install agent fleet', status: 'failed', detail: 'user-edited fleet file' },
+          { step: 'refresh global working rules', status: 'failed', detail: 'fixture host refresh failed' },
         ],
         lines: [], stdout: '', stderr: '',
       };

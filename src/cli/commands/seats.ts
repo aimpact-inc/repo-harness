@@ -12,7 +12,6 @@ import {
   WORKER_TOOLS,
   agyEffortValid,
   agySeatTools,
-  allowedSeatFleetRoles,
   getSeatConfig,
   isReviewSeat,
   isRoleSeatId,
@@ -100,7 +99,6 @@ export interface SeatSetOptions {
   readonly model?: string;
   readonly effort?: string;
   readonly tools?: string;
-  readonly fleet?: string;
   readonly advisorModel?: string;
   readonly harness?: string;
   readonly expectedRevision?: string;
@@ -143,7 +141,6 @@ export function formatSeatLine(id: SeatId, seat: SeatConfigV1 | null): string {
     ...(seat.advisor_model === null ? [] : [`advisor=${seat.advisor_model}`]),
     ...(isWorkerSeat(id) ? [`harness=${seat.harness ?? 'none'}`] : []),
     `tools=${seat.tools.join(',')}`,
-    ...(seat.fleet.length === 0 ? [] : [`fleet=${seat.fleet.join(',')}`]),
   ];
   return `${id}: ${parts.join(' ')}`;
 }
@@ -177,10 +174,6 @@ function defaultToolsForSeat(id: SeatId, runtime: SeatRuntime): readonly SeatToo
   if (runtime === 'agy') return agySeatTools(id);
   if (isReviewSeat(id)) return REVIEW_TOOLS;
   return WORKER_TOOLS;
-}
-
-function defaultFleetForSeat(id: SeatId, runtime: SeatRuntime): readonly string[] {
-  return runtime === 'agy' ? [] : allowedSeatFleetRoles(id);
 }
 
 /** Read the worker lists, or replace them with the lists of a file through the range-checked settings writer. */
@@ -220,9 +213,9 @@ export async function setSeat(
     throw new SeatsConfigurationError('seat_not_found', 'Unknown seat. Use a role seat, or a worker seat that rh seats tiers prints.');
   }
   const hasChange = options.runtime !== undefined || options.model !== undefined || options.effort !== undefined
-    || options.tools !== undefined || options.fleet !== undefined || options.advisorModel !== undefined || options.harness !== undefined;
+    || options.tools !== undefined || options.advisorModel !== undefined || options.harness !== undefined;
   if (!hasChange) {
-    throw new SeatsConfigurationError('config_invalid', 'Specify at least one field to update (--runtime, --model, --effort, --tools, --fleet, --advisor-model, or --harness).');
+    throw new SeatsConfigurationError('config_invalid', 'Specify at least one field to update (--runtime, --model, --effort, --tools, --advisor-model, or --harness).');
   }
   const harness = options.harness === 'none' ? null : options.harness;
   if (harness !== undefined && (!isWorkerSeat(rawId) || (harness !== null && !isWorkerHarness(harness)))) {
@@ -251,9 +244,6 @@ export async function setSeat(
       tools: (options.tools === undefined
         ? defaultToolsForSeat(rawId, runtime)
         : parseCsvOption(options.tools, false, 'seat_tool_not_allowed', 'tools')) as readonly SeatTool[],
-      fleet: options.fleet === undefined
-        ? defaultFleetForSeat(rawId, runtime)
-        : parseCsvOption(options.fleet, true, 'seat_fleet_not_allowed', 'fleet'),
     };
   } else {
     const runtime = options.runtime === undefined ? before.runtime : parseSeatRuntime(options.runtime);
@@ -269,17 +259,12 @@ export async function setSeat(
       : runtimeChanged && runtime === 'agy'
         ? agySeatTools(rawId)
         : before.tools) as readonly SeatTool[];
-    const fleet = options.fleet !== undefined
-      ? parseCsvOption(options.fleet, true, 'seat_fleet_not_allowed', 'fleet')
-      : runtimeChanged && runtime === 'agy'
-        ? []
-        : before.fleet;
     const advisorModel = options.advisorModel !== undefined
       ? parseNullableOption(options.advisorModel)
       : runtimeChanged && runtime !== 'claude'
         ? null
         : before.advisor_model;
-    candidate = { ...before, runtime, model, advisor_model: advisorModel, effort, tools, fleet };
+    candidate = { ...before, runtime, model, advisor_model: advisorModel, effort, tools };
     if (harness !== undefined) candidate = withWorkerHarness(candidate, harness);
   }
   const dryRun = options.dryRun === true;
@@ -335,7 +320,7 @@ export function buildSeatsCommand(): Command {
     });
   withSeatLabelOptions(seats
     .command('argv')
-    .description('Print the argv that starts a seat from ~/.repo-harness/config.json; prepares Pi fleet role files when needed'))
+    .description('Print the argv that starts a seat from ~/.repo-harness/config.json'))
     .option('--json', 'Print the argv, the seat brief, the source, the limits, the labels, the pane name and the tab name as JSON')
     .action(async (seat: string, options: SeatLabelInput & { json?: boolean }) => {
       let launch: Awaited<ReturnType<typeof seatLaunch>>;
@@ -388,13 +373,12 @@ export function buildSeatsCommand(): Command {
       }
     });
   seats.command('set')
-    .description('Update a role seat, or the tools, sub-agents, advisor model and harness of a worker seat, in ~/.repo-harness/config.json')
+    .description('Update a role seat, or the tools, advisor model and harness of a worker seat, in ~/.repo-harness/config.json')
     .argument('<id>', 'Role seat id or the id of a worker seat')
     .option('--runtime <runtime>', `Seat runtime (${SEAT_RUNTIMES.join('|')})`)
     .option('--model <model>', 'Catalog model id for the seat runtime')
     .option('--effort <effort>', 'Reasoning effort (low|medium|high|xhigh|max|default)')
     .option('--tools <list>', 'Comma-separated tool groups (read,edit,shell,net,tasks,schedule,mcp,gh)')
-    .option('--fleet <list>', 'Comma-separated sub-agent roles, or none')
     .option('--advisor-model <model>', 'Optional Claude advisor tool model, or none')
     .option('--harness <mode>', 'Worker guidance (lean|guided|none). Use none to remove the choice and run guided.')
     .option('--expected-revision <revision>', 'Expected ~/.repo-harness/config.json revision for optimistic concurrency')

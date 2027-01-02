@@ -80,7 +80,7 @@ same profile selection and ownership rules as the other hosts. Uninstall removes
 only owned package entries and unchanged owned skills. Package commands use Pi's
 CLI; repo-harness does not write Pi settings, credentials or trust files.
 Pi covers session context, agent notices, edit/write, bash and Stop hooks.
-It has no fleet roles or subagent hooks. PowerShell, `!`/`!!` user shell,
+It has no subagent hooks. PowerShell, `!`/`!!` user shell,
 other extensions' file writes and third-party MCP writes are outside this coverage.
 
 On Windows, keep Git for Windows on the install/update `PATH`. That explicit
@@ -940,9 +940,7 @@ with `core`; `repo-harness-architecture` installs with `architecture`. Both host
 prohibit implicit invocation, so a model runs an explicit-only skill only when
 the operator names it.
 `mermaid` is an external skill for diagram review. rh stages it, records its
-copies and projects its host links, and does not edit its content. The three
-fleet roles (`explorer`, `deep-reasoner`, `harness-evaluator`) remain separate
-from skills.
+copies and projects its host links, and does not edit its content.
 Ordinary tasks use a scoped brief and PR description. PRD/Sprint/Goal are optional
 product workflows. `merge-gate` is a CLI judge and has no packaged SKILL.md.
 

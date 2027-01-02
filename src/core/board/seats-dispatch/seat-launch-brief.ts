@@ -13,9 +13,6 @@ const GROUP_TEXT: Readonly<Record<SeatGroup, string>> = {
   gh: 'Do not write to GitHub.',
 };
 
-export type RoleName = (role: string) => string;
-const roleList = (fleet: readonly string[], name: RoleName) => fleet.map(role => `\`${name(role)}\``).join(', ');
-
 export type SeatReportPurpose = 'report' | 'review_result';
 
 function shellQuote(value: string): string {
@@ -31,7 +28,7 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
   return `rh mail send-pm --repository-id ${repository} --purpose ${purpose} --body '<message>' --message-id '<stable-id>'`;
 }
 
-function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
+function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string): string[] {
   if (isReviewSeat(seat)) {
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
     const pointerRule = config.tools.includes('shell')
@@ -40,7 +37,6 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
     return [
       `You are the ${seat} seat. Perform a read-only review of the assigned PR. Do not edit files, commit, push, or write to GitHub. Report the verdict first, then the findings and evidence. Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line.${pointerRule}`,
       'Review the assigned worktree and reuse passing CI evidence for this head.',
-      fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ];
   }
   const lean = workerHarness(config) === 'lean';
@@ -62,7 +58,6 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   return [
     `You are a worker seat. ${lean ? '' : 'You deliver one issue or PR. '}${workerReport}`,
     verifyRule,
-    fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     'You own your assigned worktree, branch and PR. Commit, push and open the PR when your configured native capabilities permit; report the exact blocker if native permission or credentials refuse. Do not write on another writer’s branch without an explicit handoff.',
   ];
 }
@@ -82,16 +77,13 @@ const KEEP_YOURSELF = {
   instructions_only: 'These limits are instructions only; the host does not enforce them. Keep them yourself.',
 } as const;
 
-/**
- * `fleet` is the list that the brief names.
- */
-export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
+export function brief(seat: LaunchSeatId, config: SeatConfigV1, limits: readonly SeatLimitV1[], repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
-    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook' ? [GROUP_TEXT[limit.subject]] : []));
+    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'hook' ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
-    ...roleParagraphs(seat, config, fleet, name, repositoryId),
+    ...roleParagraphs(seat, config, repositoryId),
     ...(isWorkerSeat(seat) ? [workerHarness(config) === 'guided' ? GUIDED_STEPS : LEAN_STEPS] : []),
     ...(isWorkerSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),

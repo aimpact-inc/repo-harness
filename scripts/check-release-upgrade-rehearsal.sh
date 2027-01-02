@@ -221,7 +221,8 @@ import type { DoctorReport } from "./src/src/cli/commands/doctor";
 import { markedBlockLayout } from "./src/src/core/host-config/marked-block";
 import { hostConfigPaths, readLedger, writeLedger } from "./src/src/effects/host-config/store";
 import { observeEntryIdentity, observePathEntry } from "./src/src/effects/host-config/whole-path";
-import { pathRecordIsCurrent } from "./src/src/effects/host-config/path-records";
+import { pathRecordIsCurrent, pathRecordKey } from "./src/src/effects/host-config/path-records";
+import { retiredAgentFleetTargets, retiredAgentRecordCheck } from "./src/src/cli/installer/install-profile";
 import { isRetiredPluginId } from "./src/src/core/skill-surface/plugin-manifest";
 
 const home = realpathSync(process.env.HOME!);
@@ -236,6 +237,7 @@ const userAgent = Buffer.from("---\nname: rehearsal-user\ndescription: Keep my n
 const watched = join(import.meta.dir, "watched.json");
 const baseline = join(import.meta.dir, "baseline.json");
 const retiring = join(import.meta.dir, "retiring.json");
+const retainedFleet = join(import.meta.dir, "retained-fleet.json");
 const installState = join(home, ".repo-harness/install-state.json");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const pluginIds = (): string[] => json(installState).plugins.map((plugin: { id: string }) => {
@@ -267,15 +269,16 @@ function age() {
   const entries = (root: string, type: string) => Object.keys(records).sort().filter(path =>
     !retiredNames.has(basename(path)) && dirname(path) === root && records[path].host === "claude" && records[path].kind === "created" && records[path].committed.type === type);
   const [unrecorded, restored] = entries(join(claude, "skills"), "symlink");
-  const [fleet, recordedFleet] = entries(agents, "file");
+  const isRetiredFleet = retiredAgentRecordCheck(process.env);
+  const [fleet, recordedFleet, editedFleet] = entries(agents, "file").filter(path => isRetiredFleet(path, records[path]));
   assert(unrecorded && restored, `need two recorded Claude skill links in ${layout.ledger}`);
-  assert(fleet && recordedFleet, `need two recorded Claude fleet files in ${layout.ledger}`);
-  for (const path of [unrecorded, restored, fleet, recordedFleet]) {
+  assert(fleet && recordedFleet && editedFleet, `need three recorded Claude fleet files in ${layout.ledger}`);
+  for (const path of [unrecorded, restored, fleet, recordedFleet, editedFleet]) {
     assert(pathRecordIsCurrent(path, records[path]), `missing or stale parent entry: ${path}`);
   }
   for (const path of [unrecorded, restored]) assert(statSync(path).isDirectory(), `missing skill target: ${path}`);
   for (const path of [settings, rules]) assert(lstatSync(path).isFile(), `expected regular file: ${path}`);
-  const paths = new Set([settings, rules, agent, layout.ledger, unrecorded, restored, fleet]);
+  const paths = new Set([settings, rules, agent, layout.ledger, unrecorded, restored, fleet, recordedFleet, editedFleet]);
   const config: { hooks: HooksByEvent } = json(settings);
   let count = 0;
   const reverseMembers = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).reverse()) as T;
@@ -297,6 +300,8 @@ function age() {
 
   delete records[unrecorded];
   delete records[fleet];
+  appendFileSync(editedFleet, "\nUser edit to former fleet role.\n");
+  writeFileSync(retainedFleet, JSON.stringify(Object.fromEntries([fleet, editedFleet].map(path => [path, snapshot(path)]))));
   // Create the replacement first so the filesystem cannot reuse the old inode.
   const target = readlinkSync(restored);
   symlinkSync(target, restored + ".new");
@@ -306,11 +311,12 @@ function age() {
   state(`restored skill link: ${restored}`);
 
   // Each one is unchanged here, so the update must remove the entry and its record.
-  const unchanged = Object.keys(records).filter(path => retiredNames.has(basename(path)) && pathRecordIsCurrent(path, records[path]));
+  const unchanged = Object.keys(records).filter(path => (retiredNames.has(basename(path)) || isRetiredFleet(path, records[path])) && pathRecordIsCurrent(path, records[path]));
+  assert(unchanged.includes(recordedFleet), `need unchanged recorded fleet proof: ${recordedFleet}`);
   writeFileSync(retiring, JSON.stringify(unchanged));
   const retiredPlugins = pluginIds().filter(isRetiredPluginId);
   state(`retired plugins that the update must drop: ${retiredPlugins.join(", ") || "none"}`);
-  state(`retired skills that the update must remove: ${unchanged.join(", ") || "none"}`);
+  state(`retired skills and fleet files that the update must remove: ${unchanged.join(", ") || "none"}`);
 
   if (process.platform === "darwin") {
     let changed = 0;
@@ -350,7 +356,17 @@ function checkRetired(paths: string[]) {
   const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   const records = readLedger(hostConfigPaths(process.env)).paths;
   const stay = expected.filter(path => present(path) || records[path]);
-  assert(!stay.length, `unchanged retired skills or their records stay: ${stay.join(", ")}`);
+  assert(!stay.length, `unchanged retired skills or fleet records stay: ${stay.join(", ")}`);
+  const preserved = json(retainedFleet);
+  for (const [path, before] of Object.entries(preserved)) {
+    assert(isDeepStrictEqual(snapshot(path), before), `update changed unrecorded or edited fleet file: ${path}`);
+    assert(!records[path], `update retained a retired fleet ownership claim: ${path}`);
+  }
+  for (const { path } of retiredAgentFleetTargets(process.env)) {
+    const key = pathRecordKey(process.env, path);
+    assert(!records[key], `update recorded a retired fleet role: ${key}`);
+    assert(!present(path) || Object.hasOwn(preserved, key), `update generated or retained an unexpected fleet file: ${path}`);
+  }
   const plugins = pluginIds();
   assert(plugins.length > 0 && !plugins.some(isRetiredPluginId), `retired plugins stay: ${plugins.join(", ")}`);
   const lost = paths.filter(path => !present(path) && !expected.includes(path));

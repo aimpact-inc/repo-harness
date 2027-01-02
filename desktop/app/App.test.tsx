@@ -392,7 +392,9 @@ describe("New project dialog", () => {
     expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
     expect(initProjectCommand("Bad Name", "C")).toBeNull();
-    expect(initProjectCommand("my-app", "L")).toBeNull();
+    expect(initProjectCommand("my-app", "L")).toBe("rh run init-project my-app L");
+    expect(initProjectCommand("my-app", "M")).toBe("rh run init-project my-app M");
+    expect(initProjectCommand("my-app", "N")).toBeNull();
     for (const plan of STACK_PLANS) {
       expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
     }
@@ -412,6 +414,14 @@ describe("New project dialog", () => {
     await app.press("id:new-project-plan-F");
     expect(app.shows("id:new-project-structure-only")).toBe(false);
     expect(app.texts()).toContain("rh run init-project my-app F");
+
+    await app.press("id:new-project-plan-L");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app L");
+
+    await app.press("id:new-project-plan-M");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app M");
 
     await app.type("id:new-project-name", "Bad Name");
     expect(app.texts()).toContain(translate("en", "newProject.nameInvalid"));
@@ -475,19 +485,18 @@ describe("Batch 3B pure helpers", () => {
   test("setSeatRuntime updates runtime and resets unsupported options safely", () => {
     const ranges: SeatsSettingsV1["ranges"] = {
       runtimes: [
-        { id: "claude", enabled: true, effort: true, fleet: true },
-        { id: "codex", enabled: true, effort: true, fleet: true },
+        { id: "claude", enabled: true, effort: true },
+        { id: "codex", enabled: true, effort: true },
       ],
       efforts: ["low", "high"],
       agy_models: null,
-      roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
         CURRENT_ROLE_SEAT_IDS.map((id) => [
           id,
-          { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+          { models: [], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
-      worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+      worker: { models: [], tools: ["read", "shell"] },
     };
     const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
@@ -527,6 +536,11 @@ describe("Batch 3B pure helpers", () => {
 
   test("itemStage derives the stage accurately", () => {
     const minBoard = {
+      repository: "example/repo",
+      parent: { number: 1 },
+      plan: { status: "absent", truncated: false },
+      merge_hold: { status: "none" },
+      items: [],
       pull_requests: [
         {
           number: 99,
@@ -535,6 +549,7 @@ describe("Batch 3B pure helpers", () => {
           closes: [10],
           refs: [],
           merge_readiness: { ready: true },
+          merge_hold: { status: "none" },
         },
       ],
     } as unknown as BoardV1;
@@ -542,6 +557,7 @@ describe("Batch 3B pure helpers", () => {
       number: 10,
       state: "open" as const,
       pull_requests: [99],
+      merge_hold: { status: "none" },
     } as unknown as BoardV1["items"][number];
     expect(itemStage(minBoard, item)).toBe("ready");
 

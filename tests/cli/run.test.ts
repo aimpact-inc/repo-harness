@@ -7,6 +7,7 @@ import { listHelpers, listInternalHelperIds, protectedChildEnv, resolveHelper, r
 import { selectCompatibleNode } from "../../src/effects/runtime/node-runtime";
 import { INTERNAL_HELPER_COMMANDS, RUN_HELP_GROUPS, RUN_HELP_MAX_HELPERS, RUN_HELP_MAX_LINES } from "../../src/cli/commands/run";
 import { engines } from "../../package.json";
+import { cargoInstallerCommand } from "../../scripts/install-huacnlee-cargo";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const CLI = join(ROOT, "src/cli/index.ts");
@@ -30,6 +31,17 @@ function writeSourceHelper(tmp: string, fileName: string, content: string, inter
 }
 
 describe("run command", () => {
+  test("the verified Cargo installer uses only a process-scoped Windows policy", () => {
+    const script = "C:/Temp/rh cargo/install.ps1";
+    expect(cargoInstallerCommand(true, script, "0.103.0-6")).toEqual({
+      command: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script, "-Version", "0.103.0-6"],
+    });
+    expect(cargoInstallerCommand(false, "/tmp/rh cargo/install.sh", "0.103.0-6")).toEqual({
+      command: "/bin/sh", args: ["/tmp/rh cargo/install.sh", "--version", "0.103.0-6"],
+    });
+  });
+
   test("the Cargo installer rejects unverified upstream bytes before running them", () => {
     const script = resolveHelper("install-huacnlee-cargo", ROOT, packageRuntimeEnv());
     expect(script).not.toBeNull();
@@ -438,7 +450,7 @@ describe("run command", () => {
 
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("Helpers:");
-    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code A-K from assets\/plan-map\.json/);
+    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code from assets\/plan-map\.json/);
     expect(res.stdout).toContain("Planning & execution:");
     expect(res.stdout).not.toMatch(/new-spec|cutover-closure|decision-trail|evidence-gc/);
     expect(res.stdout).toContain("Verification & maintenance:");
