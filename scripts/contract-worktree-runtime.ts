@@ -112,8 +112,8 @@ try {
       task_id: args.includes('--task') ? value('--task') : null,
       pull_request: args.includes('--pr') ? Number(value('--pr')) : null,
     })));
-  } else if (action === 'register' || action === 'notify-merged' || action === 'cleanup') {
-    const { cleanupTaskWorktree, notifyTaskWorktreeMerged, registerTaskWorktree } = await import(pathToFileURL(join(packageRoot, 'src/effects/terminal/runtime-closeout.ts')).href) as typeof import('../src/effects/terminal/runtime-closeout');
+  } else if (action === 'register' || action === 'cleanup') {
+    const { cleanupTaskWorktree, registerTaskWorktree } = await import(pathToFileURL(join(packageRoot, 'src/effects/terminal/runtime-closeout.ts')).href) as typeof import('../src/effects/terminal/runtime-closeout');
     const { classicRecordRetired } = await import(pathToFileURL(join(packageRoot, 'src/effects/terminal/task-session-record.ts')).href) as typeof import('../src/effects/terminal/task-session-record');
     const { readSessionArtifact } = await import(pathToFileURL(join(packageRoot, 'src/effects/terminal/task-session-io.ts')).href) as typeof import('../src/effects/terminal/task-session-io');
     if (action === 'register') {
@@ -121,12 +121,6 @@ try {
       // The address file holds the endpoint only; a parent pane or terminal field is a retired shape.
       if (Object.keys(input).join() !== 'endpoint') classicRecordRetired(value('--endpoint'));
       console.log(JSON.stringify(await registerTaskWorktree(value('--worktree'), input.endpoint)));
-    } else if (action === 'notify-merged') {
-      const result = await notifyTaskWorktreeMerged(value('--repo'), value('--owner'), {
-        pr: Number(value('--pr')), merge_sha: value('--merge'), worktree: value('--worktree'), branch: value('--branch'),
-      });
-      console.log(JSON.stringify(result));
-      if (result.status === 'retained') process.exitCode = 1;
     } else if (action === 'cleanup') {
       const { releaseClosedWorktreeMarker } = await import(pathToFileURL(join(packageRoot, 'src/effects/state/coordination-worktree-topology.ts')).href) as typeof import('../src/effects/state/coordination-worktree-topology');
       const result = await cleanupTaskWorktree(value('--repo'), value('--worktree'), args.includes('--dry-run'), undefined, releaseClosedWorktreeMarker);

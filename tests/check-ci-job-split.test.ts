@@ -740,6 +740,24 @@ describe('single affected verification and daily fallback', () => {
       // ADR and feature-tree contracts run on each PR, including documentation-only PRs.
       ['ADR and feature tree', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh contracts --base "$BASE_SHA"'],
     ]);
+    // The two shell lanes consume the same successful install, not a second or third one.
+    const installation = statics.steps.find((step: any) => step.id === 'install');
+    expect(installation.run).toBe('bun install --frozen-lockfile');
+    const reused = checks.filter((step: any) => step.env?.CI_SKIP_INSTALL === '1');
+    expect(reused.map((step: any) => step.name)).toEqual(['PR architecture constraint and evidence', 'ADR and feature tree']);
+    for (const step of reused) {
+      expect(step.if).toContain(afterInstall);
+      expect(statics.steps.indexOf(installation)).toBeLessThan(statics.steps.indexOf(step));
+    }
+    // Other jobs own their installs; daily governance must retain its actual static checks.
+    for (const job of Object.values(jobs) as any[]) {
+      expect(job.env?.CI_SKIP_INSTALL).toBeUndefined();
+      expect(job.env?.CI_SKIP_STATIC_DUPLICATES).toBeUndefined();
+      for (const step of job.steps ?? []) {
+        if (!reused.includes(step)) expect(step.env?.CI_SKIP_INSTALL).toBeUndefined();
+        expect(step.env?.CI_SKIP_STATIC_DUPLICATES).toBeUndefined();
+      }
+    }
     for (const step of checks) expect(step['continue-on-error']).toBeUndefined();
     // A ready code PR runs 7 jobs, each on Linux: every other job is daily.
     const prJobs = Object.entries(jobs).filter(([, job]: [string, any]) => job.if !== "needs.selection.outputs.mode == 'daily'");

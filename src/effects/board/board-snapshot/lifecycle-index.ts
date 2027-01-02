@@ -17,7 +17,7 @@ import { canonicalize } from '../../../core/evidence/canonical-json';
 
 export const LIFECYCLE_EVENT_PROTOCOL = 'repo-harness.lifecycle-event/v1' as const;
 
-export type SeatLifecyclePhase = 'launch' | 'reset' | 'close' | 'started';
+export type SeatLifecyclePhase = 'launch' | 'reset' | 'close' | 'started' | 'linked';
 export type FrictionCommand = 'publication_merge' | 'board_dispatch' | 'board_review';
 
 export interface SeatLifecycleEvent {
@@ -77,11 +77,12 @@ function transcriptPath(value: string | null): boolean {
 export function sanitized(event: LifecycleEvent): boolean {
   switch (event.kind) {
     case 'seat.lifecycle':
-      if (event.phase === 'started') return event.start_receipt !== undefined
+      if (event.phase === 'started' || event.phase === 'linked') return event.start_receipt !== undefined
         && /^sha256:[0-9a-f]{64}$/u.test(event.start_receipt.id) && SEAT_RUNTIMES.includes(event.start_receipt.runtime)
         && isWorkerSeat(event.seat) && event.terminal === null && event.model === null
         && event.duration_ms === null && event.transcript_path === null && event.issues.length <= 1
         && event.issues.every(issue => id(issue) && issue !== null) && id(event.pr) && (event.issues.length === 1 || event.pr !== null)
+        && (event.phase !== 'linked' || (event.issues.length === 1 && event.pr !== null))
         && Object.keys(event.start_receipt).sort().join() === 'id,runtime'
         && Object.keys(event).every(key=>['kind','phase','seat','terminal','issues','pr','model','duration_ms','transcript_path','start_receipt','protocol','repository_id','at'].includes(key));
       return event.start_receipt === undefined && ['launch', 'reset', 'close'].includes(event.phase) && TOKEN.test(event.seat) && token(event.terminal) && event.issues.every(id) && id(event.pr)
@@ -145,6 +146,34 @@ export function recordVerifiedWorkerStart(repositoryId: number, event: SeatLifec
     appendLineDurably(path,JSON.stringify({protocol:LIFECYCLE_EVENT_PROTOCOL,at:now.toISOString(),repository_id:repositoryId,...event}),0o600);
     const after = matches();
     return after.length === 1 && after[0]!.at === now.toISOString() && same(after[0]!) ? 'recorded' : 'unknown';
+  } catch { return 'unknown'; }
+}
+
+/** Attach a subsequently observed PR to a real earlier issue start. The
+ * original start is immutable. The caller already proved the current worker,
+ * native binding, issue, writer completion and PR branch/head from the Board.
+ * Linking is best-effort telemetry, never a new dispatch or acceptance result. */
+export function recordVerifiedWorkerPrLink(repositoryId: number, receiptId: string, seat: string, issue: number, pr: number,
+  env: NodeJS.ProcessEnv, observedAt: Date): 'recorded' | 'existing' | 'unknown' {
+  if (!Number.isSafeInteger(repositoryId) || repositoryId < 1 || !Number.isFinite(+observedAt)) return 'unknown';
+  try {
+    const matching = (readLifecycleIndex(repositoryId, env) ?? []).filter((event): event is IndexedEvent & SeatLifecycleEvent =>
+      event.kind === 'seat.lifecycle' && event.start_receipt?.id === receiptId);
+    const starts = matching.filter(event => event.phase === 'started');
+    const start = starts[0];
+    if (starts.length !== 1 || !start || start.seat !== seat || start.issues[0] !== issue
+      || start.issues.length !== 1 || Date.parse(start.at) > +observedAt) return 'unknown';
+    if (start.pr !== null) return start.pr === pr ? 'existing' : 'unknown';
+    const link: SeatLifecycleEvent = {kind:'seat.lifecycle',phase:'linked',seat,terminal:null,issues:[issue],pr,
+      model:null,duration_ms:null,transcript_path:null,start_receipt:start.start_receipt};
+    if (!sanitized(link)) return 'unknown';
+    const prior = matching.filter(event => event.phase === 'linked');
+    if (prior.length) return prior.length === 1 && prior[0]!.pr === pr && prior[0]!.seat === seat
+      && prior[0]!.issues[0] === issue && prior[0]!.start_receipt?.runtime === start.start_receipt?.runtime ? 'existing' : 'unknown';
+    appendLineDurably(lifecycleIndexPath(repositoryId, env), JSON.stringify({
+      protocol:LIFECYCLE_EVENT_PROTOCOL, at:observedAt.toISOString(), repository_id:repositoryId, ...link,
+    }),0o600);
+    return 'recorded';
   } catch { return 'unknown'; }
 }
 

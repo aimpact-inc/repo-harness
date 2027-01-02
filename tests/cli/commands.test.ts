@@ -448,7 +448,7 @@ describe("rh commands", () => {
     expect(environments.get("review collect")).toBe("local");
     expect(environments.get("review publish")).toBe("both");
     expect(environments.get("worktrees runtime")).toBe("local");
-    expect(environments.get("worktrees notify-merged")).toBe("local");
+    expect(environments.has("worktrees notify-merged")).toBe(false);
     expect(environments.get("worktrees start")).toBe("both");
     expect(environments.get("operator serve")).toBe("local");
     expect(environments.has("operator cleanup-investigation-job")).toBe(false);
@@ -491,7 +491,6 @@ describe("rh commands", () => {
       "review collect",
       "seats",
       "security review",
-      "worktrees notify-merged",
       "worktrees runtime",
     ]);
 

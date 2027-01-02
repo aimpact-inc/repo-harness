@@ -585,8 +585,10 @@ describe("check-agent-tooling", () => {
       expect(archctx.warnings[0]).toContain(`PATH archctx 0.5.13 at ${join(envRoot.fakeBin, "archctx")} is unrelated to the managed archctx ${packaged.version}`);
       expect(archctx.reason).toContain(archctx.warnings[0]);
       expect(archctx.status).toBe("present");
-      expect(archctx.path_copy.fix_command).toContain(`--prefix '${envRoot.root}' -g uninstall archctx`);
-      expect(archctx.readiness).toBe('blocked');
+      expect(archctx.path_copy.fix_command).toBeUndefined();
+      expect(archctx.path_copy.fix_note).toBeUndefined();
+      expect(archctx.readiness).toBe('advisory');
+      expect(archctx.warnings[0]).toContain('independent PATH copy is left unchanged');
       rmSync(join(envRoot.fakeBin, 'archctx'));
       symlinkSync(archctx.managed.bin_path, join(envRoot.fakeBin, 'archctx'));
       const managed = spawnSync("bash", [SCRIPT, "--json", "--host", "claude"], {
@@ -640,13 +642,13 @@ describe("check-agent-tooling", () => {
         const archctx = JSON.parse(res.stdout).tools.archctx;
         expect(archctx.managed.status).toBe(nestedOnPin ? "present" : "invalid");
         if (globalOnPin && layout !== "ancestor only") {
-          expect(archctx.path_copy).toMatchObject({ relation: "managed", fix_command: null, fix_note: null });
+          expect(archctx.path_copy).toMatchObject({ relation: "managed" });
           expect(archctx.warnings).toEqual(nestedOnPin ? [] : [expect.stringContaining("Managed archctx is not usable")]);
         } else {
           expect(archctx.path_copy.relation).toBe("unrelated");
-          expect(archctx.warnings).toEqual([expect.stringMatching(/is unrelated to the managed archctx .*Remove /)]);
+          expect(archctx.warnings).toEqual([expect.stringMatching(/is unrelated to the managed archctx .*left unchanged/)]);
         }
-        if (nestedOnPin && globalOnPin && layout !== "ancestor only") expect(archctx.readiness).toBe("advisory");
+        expect(archctx.readiness).toBe(nestedOnPin ? "advisory" : "blocked");
       } finally {
         rmSync(envRoot.root, { recursive: true, force: true });
       }
@@ -683,8 +685,9 @@ describe("check-agent-tooling", () => {
       expect(archctx.warnings).toContain(`Managed archctx is not usable: ${archctx.managed.reason}. Run rh update.`);
       // Capability status and PATH ownership are reported independently.
       expect(archctx.status).toBe("present");
-      expect(archctx.path_copy).toMatchObject({ relation: "unrelated", fix_command: null });
-      expect(archctx.path_copy.fix_note).toContain("package manager that owns it");
+      expect(archctx.path_copy).toMatchObject({ relation: "unrelated" });
+      expect(archctx.readiness).toBe("blocked");
+      expect(archctx.path_copy.fix_command).toBeUndefined();
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
