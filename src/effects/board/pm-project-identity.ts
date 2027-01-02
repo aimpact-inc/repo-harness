@@ -56,12 +56,13 @@ async function displayCommon(checkout: string, env: NodeJS.ProcessEnv, signal: A
 
 /** Exact named GitHub identity, even before the owner has configured its PM. */
 export async function verifiedPmProject(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  beforeProvider?: (project: PmLocalProject) => boolean, displayRead?: PmProviderRead): Promise<VerifiedPmProject | null> {
+  beforeProvider?: (project: PmLocalProject) => boolean, displayRead?: PmProviderRead,
+  access: 'write' | 'display' = 'write'): Promise<VerifiedPmProject | null> {
   const clean = withoutRepositorySelectingGitEnv(env);
   delete clean.GH_REPO;
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
   const entry = registry.repos.find(row => row.id === registrationId);
-  if (!entry || entry.accessMode !== 'read_write' || !registeredRootReadable(entry) || (displayRead === undefined && repoHarnessCheckoutRejection(entry.path, clean) !== null)) return null;
+  if (!entry || (access === 'write' && entry.accessMode !== 'read_write') || !registeredRootReadable(entry) || (displayRead === undefined && repoHarnessCheckoutRejection(entry.path, clean) !== null)) return null;
   const configHome = realpathSync(repoHarnessHome(env));
   const checkout = directoryIdentity(entry.path);
   const homeIdentity = directoryIdentity(configHome);
@@ -88,7 +89,7 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
   signal.throwIfAborted();
   const registryMatches = (current: ReturnType<typeof readRepoHarnessRegistryStrictSnapshot>) =>
     !signal.aborted && current.authorizationRevision === registry.authorizationRevision
-    && current.repos.some(row => row.id === entry.id && row.path === entry.path && row.accessMode === 'read_write')
+    && current.repos.some(row => row.id === entry.id && row.path === entry.path && row.accessMode === entry.accessMode)
     && registeredRootReadable(entry) && displayDirectoriesMatch();
   return {
     ...local, repository_database_id: found.database_id, default_branch: found.default_branch,
@@ -106,6 +107,9 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
         registryMatches(current) ? read() : null);
     },
     withCurrent(action) {
+      // An observation can never become an admission capability, even if the
+      // project happens to have write access at the time of display.
+      if (access !== 'write') return null;
       return withRepoHarnessRegistryAuthorizationLock({ env }, current => {
         const stillCurrent = () => {
           if (signal.aborted || current.authorizationRevision !== registry.authorizationRevision

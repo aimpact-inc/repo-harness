@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { verifiedPmProject } from '../../src/effects/board/pm-project-identity';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
@@ -52,6 +53,23 @@ test.skipIf(process.platform === 'win32')('verified project scope retains exact 
     const changed = await verifiedPmInputScope(registration_id, env, signal);
     expect(changed?.brains).toEqual([...brains].reverse());
     expect(changed?.scope.config_revision).not.toBe(accepted?.scope.config_revision);
+    const observation = () => verifiedPmProject(registration_id, env, signal, undefined,
+      (_project, _revision, _generation, read) => read(), 'display');
+    const writableDisplay = await observation();
+    expect(await writableDisplay?.readObservationCurrent(() => true)).toBe(true);
+    expect(writableDisplay?.withCurrent(() => { throw Error('display admitted action'); })).toBeNull();
+    expect(setRepoHarnessAccessMode(path, 'read_only', { env }).registered).toBe(true);
+    expect(await writableDisplay?.readObservationCurrent(() => true)).toBeNull();
+    const readOnlyDisplay = await observation();
+    expect(await readOnlyDisplay?.readObservationCurrent(() => true)).toBe(true);
+    expect(readOnlyDisplay?.withCurrent(() => { throw Error('display admitted action'); })).toBeNull();
+    const before = readFileSync(config, 'utf8');
+    const projected = await createPmDisplayScopeReader(env)(registration_id, signal, (_scope, metadata) => Object.keys(metadata).sort());
+    expect(projected).toEqual(['checkout','github','registration_id']);
+    expect(await verifiedPmInputScope(registration_id, env, signal)).toBeNull();
+    expect(readFileSync(config, 'utf8')).toBe(before);
+    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+
     gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/other.git'], { env });
     expect(changed?.withCurrent(() => 'old')).toBeNull();
     expect(await verifiedPmInputScope(registration_id, env, signal)).toBeNull();
@@ -236,13 +254,21 @@ process.exit(r.status??1);
     expect(await read(a.id,signal())).toBeNull();
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
 
-    // Registry revocation and repurposed origins refuse before another provider call.
+    // A configured, read-only registration can still display the verified PM
+    // thread. Neither a previous grant nor a fresh read authorizes admission.
     expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
-    expect(await read(a.id,signal())).toBeNull();
+    const readonly = await read(a.id,signal());
+    expect(readonly?.thread.repository_id).toBe('101');
+    expect(readonly?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
+    expect(readonly?.approvals).toEqual([]);
+    expect(authority?.withCurrent(()=>true)).toBeNull();
+    expect(await verifiedPmInputScope(a.id,env,signal())).toBeNull();
+    const readOnlyWake=createPmWakeScopeReader(env);
+    expect(await readOnlyWake(a.id,signal(),()=>true)).toBeNull();
     expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/beta/same-name.git'],{env});
     expect(await read(a.id,signal())).toBeNull();
-    expect(calls().length).toBe(11);
+    expect(calls().length).toBe(12);
 
     // Actual Board wake helper now uses the same read-only observation, not
     // the independently verified write scope. Seed through real admission.
@@ -265,9 +291,17 @@ process.exit(r.status??1);
         ...row,seat_status:'observed',seat:'worker-a',issue:1475,pr:pr.number,branch:pr.head_ref,state:'live'}:row)}};
     const claims=(repositoryId='101',root=a.path)=>readPmWorkWakeClaims(store,display,a.id,repositoryId,root,observedBoard,signal(),()=>false);
     expect(await claims()).toEqual([claim]);
+    // Production wake path still requires write access for this exact live claim.
+    const wakeReader = createPmWakeScopeReader(env);
+    expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
+    const beforeBlockedWake = calls().length;
+    expect(await readPmWorkWakeClaims(store,wakeReader,a.id,'101',a.path,observedBoard,signal(),()=>false)).toEqual([]);
+    expect(calls().length).toBe(beforeBlockedWake);
+    expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
     expect(await claims('202')).toEqual([]);
     expect(await claims('101',b.path)).toEqual([]);
-    expect(admitted?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+    const resumed = await verifiedPmInputScope(a.id,env,signal());
+    expect(resumed?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
 
     // Hold actual Board wake verification after the provider read. While its
     // Git process is still awaiting release, mutate the other project.
