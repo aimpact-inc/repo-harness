@@ -12,7 +12,7 @@ import type { BoardV1 } from "@rh/core/board/board-contract";
 import {
   DEFAULT_SEATS_CONFIG,
   CURRENT_ROLE_SEAT_IDS,
-  currentSeatsConfig,
+
   newWorkerSeat,
   type SeatsConfigV1,
   type SeatsSettingsV1,
@@ -519,7 +519,7 @@ describe("Batch 3B pure helpers", () => {
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
       worker: { models: [], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
+    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
     expect(next.reviewer.tools).toContain("shell");
     expect(Object.hasOwn(next, "orchestrator")).toBe(false);

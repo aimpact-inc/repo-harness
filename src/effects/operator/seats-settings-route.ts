@@ -12,7 +12,7 @@ import { resolveDefaultSeatsFromPool } from '../../core/board/seats-dispatch/sea
 import {
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
-  currentSeatsConfig,
+
   isCurrentRoleSeatId,
   decodeSeatsSettings,
   decodeSeatsSettingsRequest,
@@ -77,8 +77,8 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
     ? DEFAULT_SEATS_CONFIG
     : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes }).seats;
   const displayedSeats = has_stored_seats ? base_seats : defaults;
-  const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...currentSeatsConfig(displayedSeats) },
-    defaults: currentSeatsConfig(defaults), ranges: seatsRanges(enabled_runtimes, agyModels) });
+  const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...displayedSeats },
+    defaults: defaults, ranges: seatsRanges(enabled_runtimes, agyModels) });
   return pool === null ? settings : { ...settings, model_pool: pool };
 }
 
