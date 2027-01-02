@@ -71,7 +71,7 @@ const health = (kind: 'git' | 'github', reason: string | null = null) => ({ kind
 function activity(id: string, github: string | null = null): DevActivitySnapshotV2 {
   const pull = (number: number, title: string, state: 'open' | 'merged'): DevActivityPullRequest => ({
     number, title, url: `https://github.com/owner/repo/pull/${number}`, state, is_draft: false, base_branch: 'main', merge_state: 'BLOCKED',
-    ci: state === 'open' ? 'failure' : null, review: state === 'open' ? 'changes_requested' : 'none', updated_at: '2026-12-31T00:00:00Z',
+    ci: state === 'open' ? 'failure' : null, ci_at: null, review: state === 'open' ? 'changes_requested' : 'none', updated_at: '2026-12-31T00:00:00Z',
     merged_at: state === 'merged' ? '2026-12-30T10:00:00Z' : null, closed_at: null, head_sha: null, changed_files: null,
   });
   const item = (branch: string, pull_request: DevActivityPullRequest | null) => ({

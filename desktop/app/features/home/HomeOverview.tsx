@@ -5,7 +5,7 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { PageHeader } from "../../components/PageHeader";
 import { campus as colors } from "../../theme/campus";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, Icon, SegmentedControl, Separator, Skeleton, type BadgeVariant } from "../../ui";
-import { dayName, dayProjects, daySentence, type HomeDayProject, type HomeDayRead } from "./home-day";
+import { dayName, dayProjects, dayReadAt, daySentence, type HomeDayProject, type HomeDayRead } from "./home-day";
 import { HomeFactory, MAX_BUILDINGS, type FactoryProject } from "./HomeFactory";
 import type { HomeFreshness, HomeGap, HomeView, HomeWait } from "./home-view";
 
@@ -266,10 +266,11 @@ export function HomeOverview(props: {
   const empty = () => projects().length === 0;
   const stopped = () => props.day.read.state === "ok" && props.day.read.stopped;
   const end = () => (stopped() ? "stopped" : day() !== null && dayName(day()!.date, props.now).key === "today" ? "now" : "day");
+  const readAt = () => (end() === "now" && !empty() ? dayReadAt(day()!) : null);
   /** The header, the time line and, in a narrow window, the oldest wait stay in view with the picture. */
   const height = () => {
     const width = wide() && side() ? props.width - SIDE - 16 : props.width;
-    const words = wide() || !side() ? 240 : problem() === null ? 274 : empty() ? 250 : 380;
+    const words = (wide() || !side() ? 240 : problem() === null ? 274 : empty() ? 250 : 380) + (wide() || readAt() === null ? 0 : 20);
     return Math.round(Math.min(620, width * 0.66, Math.max(wide() ? 300 : 200, props.height - words)));
   };
   return (
@@ -277,7 +278,11 @@ export function HomeOverview(props: {
       <PageHeader
         title={homeHeadline(props.view, props.day, props.now)}
         titleID="home-summary"
-        actions={<View class="flex-row flex-wrap items-center gap-2">
+        // In a narrow window the time stands under the days, so the sentence keeps its one line.
+        actions={<View class={wide() ? "flex-row items-center gap-3" : "flex-col-reverse items-end gap-1"}>
+          <If when={readAt()}>{at => (
+            <Text testID="home-day-read" class="shrink-0 text-xs tabular-nums text-muted-foreground">{t("home.day.readAt", { time: localTimeWords(at(), props.now) })}</Text>
+          )}</If>
           <If when={empty() ? null : props.day.earlier}>{earlier => (
             <SegmentedControl
               testID="home-day" accessibilityLabel={t("home.day.pick")}

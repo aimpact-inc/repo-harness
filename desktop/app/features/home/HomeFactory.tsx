@@ -101,10 +101,10 @@ export function HomeFactory(props: {
   const waits = (): number[] => props.projects.flatMap((row, i) =>
     (row.waits.length > 0 && props.end === "now" && player.atEnd() ? [i] : []));
   /** A state without a time of its own is in its place at once. Only a record with a time moves. */
-  const untimed = computed(() => new Set(props.day.repositories.flatMap(repo =>
-    repo.events.filter(event => !event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
+  const timed = computed(() => new Set(props.day.repositories.flatMap(repo =>
+    repo.events.filter(event => event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
   const age = (since: number, repo: string, pull: number | null): number =>
-    (player.atEnd() || since < from() || untimed().has(`${repo}:${pull}:${since}`) ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
+    (player.atEnd() || since < from() || (pull !== null && !timed().has(`${repo}:${pull}:${since}`)) ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
 
   const captions = computed(() => dayCaptions(visible(), name).map(caption => ({ ...caption, place: reel().positionOf(caption.time) })));
   /** The newest record while the picture rests; the record of the moment while it plays. */

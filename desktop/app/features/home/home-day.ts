@@ -19,7 +19,7 @@ export interface HomeDayProject {
   readonly complete: boolean;
 }
 
-export type MomentKind = "merged" | "failed" | "returned";
+export type MomentKind = "merged" | "failed";
 export interface HomeMoment {
   readonly id: string;
   readonly time: number;
@@ -29,7 +29,7 @@ export interface HomeMoment {
   readonly title: string;
 }
 
-const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged: "merged", check_failed: "failed", review_returned: "returned" };
+const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged: "merged", check_failed: "failed" };
 
 /** The records with a time of their own on this day. */
 export const dayEvents = (day: FactoryDayV1, repo: FactoryDayRepositoryV1): readonly FactoryDayEventV1[] =>
@@ -75,7 +75,7 @@ export interface HomeCaption {
   readonly title: string;
 }
 
-const PLAIN: ReadonlySet<FactoryDayEventV1["kind"]> = new Set(["opened", "check_passed", "review_passed", "review_started"]);
+const PLAIN: ReadonlySet<FactoryDayEventV1["kind"]> = new Set(["opened", "check_passed", "review_started"]);
 
 export function dayCaptions(day: FactoryDayV1, name: (id: string) => string): readonly HomeCaption[] {
   return day.repositories.flatMap((repo) => {
@@ -109,6 +109,12 @@ export function dayName(date: string, now: number): { readonly key: "today" | "y
   return { key: "date", words: t("home.day.date", { month: month!, day: day! }) };
 }
 
+/** The oldest answer of GitHub that the count of a running day rests on. */
+export const dayReadAt = (day: FactoryDayV1): number | null => {
+  const times = day.repositories.flatMap(repo => (repo.merges_read_at === null ? [] : [Date.parse(repo.merges_read_at)]));
+  return times.length ? Math.min(...times) : null;
+};
+
 /** What the day came to, in one sentence: what this app saw of the owner's own work. Without each merge, the count is a lower bound. */
 export function daySentence(day: FactoryDayV1, now: number): string {
   const projects = dayProjects(day);
@@ -116,7 +122,7 @@ export function daySentence(day: FactoryDayV1, now: number): string {
   const moved = projects.reduce((sum, project) => sum + project.moved, 0);
   const complete = projects.every(project => project.complete);
   const name = dayName(day.date, now).words;
-  if (merged > 0) return t(complete ? "home.day.merged" : "home.day.mergedAtLeast", { day: name, count: merged });
+  if (merged > 0) return t(complete ? (dayReadAt(day) === null ? "home.day.merged" : "home.day.mergedObserved") : "home.day.mergedAtLeast", { day: name, count: merged });
   if (moved > 0) return t("home.day.moved", { day: name, count: moved });
   return t("home.day.quiet", { day: name });
 }

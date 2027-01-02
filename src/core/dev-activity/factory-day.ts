@@ -24,10 +24,13 @@ export interface FactoryDayWorkerV1 {
 export interface FactoryDayRepositoryV1 {
   readonly repository_id: string;
   /**
-   * True when an answer of GitHub proves that `events` holds each merge of the owner's own pull requests in the shown time.
-   * It says nothing about checks, reviews, starts or the work of other authors.
+   * True when an answer of GitHub proves that `events` holds each merge of the owner's own pull requests: in the whole shown
+   * time, or up to `merges_read_at` while the day still runs. It says nothing about checks, reviews, starts or the work of
+   * other authors.
    */
   readonly merges_complete: boolean;
+  /** While the day still runs: the time of the answer of GitHub that the merges rest on. Null for a finished day and without an answer. */
+  readonly merges_read_at: string | null;
   readonly pull_requests: BoardDayV1['pull_requests'];
   readonly events: readonly FactoryDayEventV1[];
   readonly workers: readonly FactoryDayWorkerV1[];
@@ -81,19 +84,22 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
   const events: FactoryDayEventV1[] = [];
   if (before === undefined && created !== null) events.push(event('opened', created, true, 'pull_request'));
   if (pr.state === 'open') {
-    // The snapshot proves state at the observation, never when a check/review actually changed.
-    const timed = false;
-    const at = observed;
-    const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
+    // GitHub names the time of a check. It counts when it is after all that the record already holds of this pull request.
+    // A review and a commit have no time here: the observation proves the state, never when it changed.
+    const floor = before?.at ?? created;
     const reopened = before?.state === 'closed';
+    const checked = !reopened && pr.ci_at !== null && time(pr.ci_at) <= time(observed) && (floor === null || time(pr.ci_at) > time(floor)) ? pr.ci_at : null;
+    const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
     // The new state proves reopening, but does not establish its exact time.
     if (reopened) events.push(event('opened', observed, false, `reopened:${observed}`));
     const moved = before !== undefined && pr.head_sha !== null && before.head !== pr.head_sha;
-    if (moved) events.push(event('commit_observed', at, timed, ref));
+    // A check of the new commit proves that the commit was there by then.
+    if (moved) events.push(event('commit_observed', checked ?? observed, false, ref));
     const check = pr.ci === null ? null : CHECK_KIND[pr.ci];
-    if (check !== null && (reopened || moved || before?.ci !== pr.ci)) events.push(event(check, at, timed, ref));
+    // The time of GitHub names the check, so two observers of the same check keep one event.
+    if (check !== null && (reopened || moved || before?.ci !== pr.ci || checked !== null)) events.push(event(check, checked ?? observed, checked !== null, `${pr.head_sha ?? 'unknown'}:${checked ?? observed}`));
     const review = REVIEW_KIND[pr.review];
-    if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, at, timed, ref));
+    if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, observed, false, ref));
   } else if (before?.state !== pr.state) {
     const end = pr.state === 'merged' ? pr.merged_at : pr.closed_at;
     if (end !== null) events.push(event(pr.state, end, true, pr.state === 'closed' ? `pull_request:${end}` : 'pull_request'));
@@ -173,12 +179,12 @@ export function projectFactoryDay(input: {
   readonly date: string; readonly from: string; readonly to: string; readonly previous: string | null;
   readonly record: FactoryRecord;
   /** The registered projects, in the order of the registry. */
-  readonly repositories: readonly { readonly repository_id: string; readonly merges_complete: boolean; readonly launches: readonly FactoryLaunch[] }[];
+  readonly repositories: readonly (Pick<FactoryDayRepositoryV1, 'repository_id' | 'merges_complete' | 'merges_read_at'> & { readonly launches: readonly FactoryLaunch[] })[];
 }): FactoryDayV1 {
   const from = time(input.from), to = time(input.to);
   return {
     kind: FACTORY_DAY_KIND, protocol: 1, date: input.date, from: input.from, to: input.to, previous: input.previous,
-    repositories: input.repositories.map(({ repository_id, merges_complete, launches: recorded }) => {
+    repositories: input.repositories.map(({ repository_id, merges_complete, merges_read_at, launches: recorded }) => {
       const own = input.record.repositories[repository_id] ?? { pulls: {}, events: [] };
       // A link that came after the merge, or to an unknown pull request, proves the work on the issue only.
       const launches = recorded.map((launch) => {
@@ -202,7 +208,7 @@ export function projectFactoryDay(input: {
       const events = [...own.events, ...starts].filter(event => time(event.at) <= to && !ended.has(event.pull_request)).sort(order);
       const numbers = [...new Set(events.map(event => event.pull_request))].sort((a, b) => a - b);
       return {
-        repository_id, merges_complete, events,
+        repository_id, merges_complete, merges_read_at, events,
         pull_requests: numbers.map(number => ({ number, title: own.pulls[number]!.title, issues: [] })),
         workers: issueWorkers(launches, from, to),
       };
@@ -230,9 +236,9 @@ export function decodeFactoryDay(value: unknown): FactoryDayV1 {
   return {
     kind: FACTORY_DAY_KIND, protocol: 1, date: day(v.date), from: instant(v.from), to: instant(v.to), previous: d.nullable(v.previous, day),
     repositories: d.array(v.repositories, 'repositories').map((entry) => {
-      const repo = d.obj(entry, ['repository_id', 'merges_complete', 'pull_requests', 'events', 'workers'], 'repository');
+      const repo = d.obj(entry, ['repository_id', 'merges_complete', 'merges_read_at', 'pull_requests', 'events', 'workers'], 'repository');
       return {
-        repository_id: text(repo.repository_id), merges_complete: d.bool(repo.merges_complete, 'merges complete'),
+        repository_id: text(repo.repository_id), merges_complete: d.bool(repo.merges_complete, 'merges complete'), merges_read_at: d.nullable(repo.merges_read_at, instant),
         pull_requests: d.array(repo.pull_requests, 'pull requests').map((raw) => {
           const pr = d.obj(raw, ['number', 'title', 'issues'], 'pull request');
           return { number: d.count(pr.number, 'number'), title: text(pr.title), issues: d.array(pr.issues, 'issues').map(issue => d.count(issue, 'issue')) };
