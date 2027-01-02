@@ -56,7 +56,6 @@ export const en = {
   'theme.system': 'system',
   'theme.light': 'light',
   'theme.dark': 'dark',
-  'copy.commandLabel': 'Copy command',
 
   'menu.about': 'About Repo Harness',
   'menu.chooseEditor': 'Choose Editor…',
@@ -145,7 +144,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'theme.system': '跟随系统',
   'theme.light': '浅色',
   'theme.dark': '深色',
-  'copy.commandLabel': '复制命令',
 
   'menu.about': '关于 Repo Harness',
   'menu.chooseEditor': '选择编辑器…',

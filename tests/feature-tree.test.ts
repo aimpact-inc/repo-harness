@@ -33,6 +33,20 @@ describe('the format of the feature tree', () => {
     expect(parsed.needs.length).toBeGreaterThan(0);
   });
 
+  test('the PM authoring skill example is a real v2 tree with observable boundaries', () => {
+    const skill = readFileSync(join(ROOT, 'assets/skills/repo-harness-feature-tree/SKILL.md'), 'utf8');
+    expect(skill).toContain('references/pm-authoring.md');
+    const guide = readFileSync(join(ROOT, 'assets/skills/repo-harness-feature-tree/references/pm-authoring.md'), 'utf8');
+    const source = guide.match(/```yaml\n([\s\S]*?)\n```/u)?.[1];
+    expect(source).toBeDefined();
+    const [need] = parseFeatureTree(source!).needs;
+    expect(need?.journey.at(-1)?.features).toEqual(['project-switch','project-conversation']);
+    const [feature,planned] = need!.features;
+    expect(feature?.scenarios.map(scenario => scenario.id)).toEqual(['select-project','no-access']);
+    expect(feature?.excludes).toEqual(['registering an additional project']);
+    expect(planned?.scenarios).toEqual([]);
+  });
+
   test('a full feature and a feature with only a name are both read', () => {
     const [need] = parseFeatureTree(tree(CHAT + NOTES, '    journey:\n      - { id: follow, step: The work follows the new text, features: [pm-chat, notes] }\n')).needs;
     expect(need!.journey).toEqual([{ id: 'follow', step: 'The work follows the new text', features: ['pm-chat', 'notes'] }]);
