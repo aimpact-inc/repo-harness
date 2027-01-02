@@ -1,6 +1,5 @@
 import { OperatorHost } from "repo-harness-native";
 import type { RepositoryOnboardingToolAction } from "@rh/core/operator/repository-onboarding";
-import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
 
 /** The page has its own words for a code. The text of the service names parts that the owner does not know. */
@@ -38,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function post(route: "read" | "feedback" | "focus" | "close" | "shell-open" | "shell-end", body: object): Promise<Reply> {
+async function post(route: "read" | "focus" | "close" | "shell-open" | "shell-end", body: object): Promise<Reply> {
   try {
     const reply = await OperatorHost.postWrite(`/api/v1/conversation/${route}`, JSON.stringify(body));
     let value: unknown;
@@ -110,7 +109,7 @@ export async function closeConversation(repositoryId: string): Promise<void> {
   await inOrder(repositoryId, () => post("close", { repository_id: repositoryId }));
 }
 
-async function act(route: "feedback" | "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
+async function act(route: "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
   const { status, value } = await post(route, body);
   if (status === 200 && isRecord(value) && Object.keys(value).length === 1 && value.status === done) {
     return { state: "done" };
@@ -147,19 +146,6 @@ export function endShell(target: ConversationTarget): Promise<ConversationAction
   return act("shell-end", { ...target, request_id: OperatorHost.randomUuid() }, "ended");
 }
 
-/** One press, one request id, one request. */
-export function sendFeedback(target: ConversationTarget, body: string): Promise<ConversationActionResult> {
-  return act("feedback", { ...target, request_id: OperatorHost.randomUuid(), body }, "sent");
-}
-
 export function focusPane(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("focus", { ...target, request_id: OperatorHost.randomUuid() }, "focused");
-}
-
-export type FeedbackProblem = "blank" | "nul" | "too_long";
-
-export function feedbackProblem(text: string): FeedbackProblem | null {
-  if (text.trim() === "") return "blank";
-  if (text.includes("\0")) return "nul";
-  return new TextEncoder().encode(text).length > MAILBOX_FEEDBACK_MAX_BYTES ? "too_long" : null;
 }

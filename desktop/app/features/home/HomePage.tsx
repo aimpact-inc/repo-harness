@@ -1,16 +1,21 @@
-import { Scroll } from "nsh";
+import { Scroll, signal, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { BOARD_REPLAY_LOCATION, boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
 import { answerQuestion } from "../questions/questions-api";
 import { HomeOverview, type HomeAnswer } from "./HomeOverview";
+import { createHomeDayFeed } from "./home-day-feed";
 import type { HomeView, HomeWait } from "./home-view";
 
 export interface HomePageProps {
   readonly view: HomeView;
   readonly repositories: readonly OperatorRepositoryV1[];
+  /** The address of the local service, or null while it has none. */
+  readonly origin: string | null;
+  readonly onAddProject?: () => void;
   readonly onNavigate: (next: WorkspaceLocation) => void;
-  readonly onOpenChat: () => void;
+  /** A press on a building. `at` is the moment of the replay, or null while the picture rests. */
+  readonly onOpenProject: (id: string) => void;
 }
 
 async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {
@@ -26,18 +31,27 @@ async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer>
 
 export function HomePage(props: HomePageProps) {
   const board = (id: string) => props.onNavigate(boardRepositoryLocation(id));
+  const feed = createHomeDayFeed(() => props.origin);
+  const room = signal({ width: 0, height: 0 });
+  const side = () => (room().width < 1000 ? 48 : 64);
 
   return (
-    <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12">
-      <HomeOverview
-        view={props.view}
-        onOpenChat={props.onOpenChat}
-        onOpenReplay={props.repositories.length ? () => props.onNavigate(BOARD_REPLAY_LOCATION) : undefined}
-        onOpenRepository={board}
-        onOpenSeats={() => props.onNavigate({ workspace: "board", module: null, item: null })}
-        onOpenWait={wait => board(wait.repository)}
-        onAnswer={answerWait}
-      />
-    </Scroll>
+    <View class="min-h-0 flex-1 bg-background" onLayout={({ bounds }) => room.set({ width: bounds.size.width, height: bounds.size.height })}>
+      <If when={room().width > 0}>
+        <Scroll testID="home-page" class="flex-1" contentClass={room().width < 1000 ? "px-6 pt-5 pb-6" : "px-8 pt-6 pb-8"}>
+          <HomeOverview
+            view={props.view}
+            day={{ read: feed.read(), earlier: feed.earlier(), showsEarlier: feed.showsEarlier(), todayIsEmpty: feed.todayIsEmpty() }}
+            width={room().width - side()} height={room().height} now={Date.now()}
+            onPickDay={feed.pick}
+            onAddProject={props.onAddProject}
+            onOpenProject={props.onOpenProject}
+            onOpenReplay={() => props.onNavigate(BOARD_REPLAY_LOCATION)}
+            onOpenWait={wait => board(wait.repository)}
+            onAnswer={answerWait}
+          />
+        </Scroll>
+      </If>
+    </View>
   );
 }

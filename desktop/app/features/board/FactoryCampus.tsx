@@ -114,9 +114,10 @@ export function FactoryCampus(props: {
     return latest;
   });
   const repos = computed(() =>
-    props.repositories.map((r, i) =>
-      project(r, colors.repositories[i % colors.repositories.length]!, props.reads.get(r.id) ?? { state: "pending" }, cursor()),
-    ),
+    props.repositories.map((r, i): CampusRepo => {
+      const read = props.reads.get(r.id) ?? { state: "pending" };
+      return { ...project(r, colors.repositories[i % colors.repositories.length]!, read.state === "ok" ? read.day : null, cursor()), read };
+    }),
   );
   const ranked = computed(() =>
     [...repos()].sort(

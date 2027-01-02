@@ -85,7 +85,6 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
         case 'conversation_observe': return ok({ targets: (await state.roster()).filter(t => t.hc_address === request.address) });
         case 'conversation_roster': return ok({ targets: await state.roster() });
         case 'revoke_conversation': return ok(null);
-        case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
         case 'conversation_reports': return ok({ reports: state.reports });
         default: throw new Error('Unexpected mailbox operation');
       }
@@ -178,8 +177,7 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   const fields = { ...selected, request_id: randomUUID(), binding: 'binding_' + '1'.repeat(64) };
   expect((await post('focus', { ...fields, terminal: 't5' })).status).toBe(400);
   expect((await post('focus', { ...fields, request_id: 'bad' })).status).toBe(400);
-  for (const body of ['  ', 'a\0b', '🐝'.repeat(1025)]) expect((await post('feedback', { ...fields, body })).status).toBe(400);
-  expect((await post('feedback', { ...fields, body: 'message' })).status).toBe(403);
+  expect((await post('focus', { ...fields, body: 'message' })).status).toBe(400);
   env[SEAT_ENV] = 'worker-opus-high';
   expect((await post('read', openRead)).status).toBe(403);
   expect(state.keyReads).toBe(0);
@@ -291,7 +289,7 @@ test('a wide view never asks for more session reads at once than the reader serv
   expect(peak).toBe(CONVERSATION_SESSION_READS);
 });
 
-test('an orchestrator seat that runs in another checkout is not shown and takes no feedback or focus', async () => {
+test('an orchestrator seat that runs in another checkout is not shown and takes no focus', async () => {
   const { env, ports, display, post, state, calls } = fixture();
   const binding = await display();
   const elsewhere = join(env.HOME!, 'elsewhere');
@@ -302,7 +300,7 @@ test('an orchestrator seat that runs in another checkout is not shown and takes 
     return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
   };
   Object.assign(ports, { terminal });
-  expect((await post('feedback', { ...selected, binding, request_id: randomUUID(), body: 'note' })).status).toBe(403);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
   expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
   expect(calls('conversation_feedback')).toEqual([]);
   expect(state.focus).toEqual([]);
@@ -334,7 +332,7 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   });
   const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
   for (const seat of seats) await readTargets.bound(seat);
-  state.roster = () => readTargets(target.seat.repository_id, false, new AbortController().signal);
+  state.roster = () => readTargets(target.seat.repository_id, new AbortController().signal);
   for (let refresh = 1; refresh <= 2; refresh++) {
     const reply = await post('read', refresh === 1 ? openRead : refreshRead);
     expect(reply.status).toBe(200);
@@ -364,7 +362,7 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   expect(calls('revoke_conversation')).toHaveLength(2);
 });
 
-test('only a pane that runs its bound host is in the roster, can take feedback or can get focus', async () => {
+test('only a pane that runs its bound host is in the roster, can get focus', async () => {
   const { env, state, ports, display, post, calls } = fixture();
   const store = new MailboxStore(':memory:');
   cleanup.push(async () => store.close());
@@ -375,22 +373,22 @@ test('only a pane that runs its bound host is in the roster, can take feedback o
   using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async () => pane);
   const bind = ({ seat, ...binding }: MailboxAssignmentTarget) => store.registerAssignment(
     { ...seat, ...binding, created_at: new Date().toISOString() }, 'digest-' + seat.assignment_id);
-  const roster = async () => [await readTargets(target.seat.repository_id, false, signal), await readTargets(target.seat.repository_id, true, signal)];
+  const roster = () => readTargets(target.seat.repository_id, signal);
   for (const host of ['antigravity', 'pi', 'codex', 'claude'] as const) {
     const [program, app] = running[host];
     const bound = { ...target, host, seat: { ...target.seat, assignment_id: 'assigned-' + host } };
     bind(bound);
     pane = { ...pane, status: { state: 'done', app }, foreground: { pid: 23, name: 'node', argv: ['/opt/bin/' + program], cwd: '/' } };
-    expect(await roster()).toEqual([[], []]);
+    expect(await roster()).toEqual([]);
     await readTargets.bound(bound);
-    expect(await roster()).toEqual([[bound], [bound]]);
+    expect(await roster()).toEqual([bound]);
     // The user starts the same host by hand in the login shell that the exited host left. It never bound a session.
     const host23 = pane;
     pane = { ...pane, foreground: { ...pane.foreground!, pid: 54 } };
-    expect(await roster()).toEqual([[], []]);
+    expect(await roster()).toEqual([]);
     // A resumed or cleared session binds again from its own process.
     await readTargets.bound(bound);
-    expect(await roster()).toEqual([[bound], [bound]]);
+    expect(await roster()).toEqual([bound]);
     pane = host23;
     await readTargets.bound(bound);
     const other = running[host === 'pi' ? 'codex' : 'pi'];
@@ -398,16 +396,16 @@ test('only a pane that runs its bound host is in the roster, can take feedback o
       { ...pane, status: { state: 'done', app: other[1] } }, { ...pane, foreground: { ...pane.foreground!, argv: [other[0]] } }]) {
       const healthy = pane;
       pane = stale;
-      expect(await roster()).toEqual([[], []]);
+      expect(await roster()).toEqual([]);
       pane = healthy;
     }
   }
   const live = pane;
-  state.roster = () => readTargets(target.seat.repository_id, false, signal);
+  state.roster = () => readTargets(target.seat.repository_id, signal);
   const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
   let fields = await request();
   pane = exited(live);
-  expect((await post('feedback', { ...fields, body: 'note' })).status).toBe(403);
+  expect((await post('focus', fields)).status).toBe(403);
   pane = live;
   fields = await request();
   // The host exits after the roster check. The last observation of the pane must still refuse.
@@ -417,7 +415,7 @@ test('only a pane that runs its bound host is in the roster, can take feedback o
   expect(state.focus).toEqual([]);
 });
 
-test('an orchestrator launched with an issue or PR label takes feedback and focus until its host exits', async () => {
+test('an orchestrator launched with an issue or PR label can focus until its host exits', async () => {
   const { env, state, ports, display, post, calls } = fixture();
   const store = new MailboxStore(':memory:');
   cleanup.push(async () => store.close());
@@ -430,7 +428,7 @@ test('an orchestrator launched with an issue or PR label takes feedback and focu
   using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async () => pane);
   Object.assign(ports, { terminal: async () => pane });
   const signal = new AbortController().signal;
-  state.roster = () => readTargets(seat.repository_id, false, signal);
+  state.roster = () => readTargets(seat.repository_id, signal);
   const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
   let accepted = 0;
   for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
@@ -438,16 +436,14 @@ test('an orchestrator launched with an issue or PR label takes feedback and focu
     expect(seat).toMatchObject(historicalOrchestratorAddress(launch.repositoryId));
     pane = { ...unlabeled, labels: historicalOrchestratorLabels(launch) };
     await readTargets.bound(target);
-    // The service admits feedback through the feedback-only roster.
-    expect(await readTargets(seat.repository_id, true, signal)).toEqual([target]);
-    expect((await post('feedback', { ...await request(), body: 'note' })).data).toEqual({ status: 'sent' });
+    expect(await readTargets(seat.repository_id, signal)).toEqual([target]);
     expect((await post('focus', await request())).data).toEqual({ status: 'focused' });
     accepted++;
     const fields = await request();
     pane = exited(pane);
-    expect(await readTargets(seat.repository_id, true, signal)).toEqual([]);
+    expect(await readTargets(seat.repository_id, signal)).toEqual([]);
     expect((await post('focus', fields)).status).toBe(403);
-    expect(calls('conversation_feedback')).toHaveLength(accepted);
+    expect(calls('conversation_feedback')).toHaveLength(0);
     expect(state.focus).toEqual(Array(accepted).fill(['do', 'pane.focus', JSON.stringify({ terminal: target.hc_address })]));
   }
 });
@@ -567,7 +563,7 @@ test('shutdown waits for a late grant and revokes it without using it', async ()
   expect(calls('conversation_roster')).toEqual([]);
 });
 
-test('an expired grant cannot open a roster and a lost grant cannot authorize feedback', async () => {
+test('an expired grant cannot open a roster and a lost grant cannot authorize focus', async () => {
   const { ports, post, display, calls } = fixture();
   const original = ports.request;
   let expired = true;
@@ -587,84 +583,34 @@ test('an expired grant cannot open a roster and a lost grant cannot authorize fe
   expect((await post('read', refreshRead)).status).toBe(403);
   denied = false;
   expect((await post('read', refreshRead)).status).toBe(403);
-  expect((await post('feedback', { ...selected, binding, request_id: randomUUID(), body: 'note' })).status).toBe(403);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
   expect(calls('conversation_feedback')).toEqual([]);
   expect(calls('revoke_conversation')).toHaveLength(2);
 });
 
-test('feedback uses the displayed recipient once and focus uses only its verified live terminal', async () => {
+test('the retired feedback write has no route; existing focus still uses only a verified live terminal', async () => {
   const { display, post, state, calls, audit, route } = fixture();
   const binding = await display();
-  const body = '🐝'.repeat(1024);
-  const request = { ...selected, binding, request_id: randomUUID(), body };
-  expect((await post('feedback', request)).data).toEqual({ status: 'sent' });
-  expect((await post('feedback', request)).data).toEqual({ status: 'sent' });
-  expect((await post('feedback', { ...request, body: 'altered' })).status).toBe(409);
-  expect(calls('conversation_feedback')).toEqual([{ key, request: {
-    op: 'conversation_feedback', body, expected_assignment_id: target.seat.assignment_id,
-    expected_session_id: target.seat.session_id, message_id: expect.any(String),
-  } }]);
-  expect(calls('conversation_feedback')[0]!.request.message_id).not.toBe(request.request_id);
-  // The read proves the displayed orchestrator's checkout, and the one submission proves it again.
-  expect(state.terminalReads).toBe(2);
-  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).data).toEqual({ status: 'focused' });
+  expect(route.writeRoutes.some(r => r.path.test('/api/v1/conversation/feedback'))).toBe(false);
+  const request = { ...selected, binding, request_id: randomUUID() };
+  expect((await post('focus', { ...request, body: 'private feedback' })).status).toBe(400);
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(audit()).toEqual([]);
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
   expect(state.focus).toEqual([['do', 'pane.focus', JSON.stringify({ terminal: 't7k' })]]);
-  const operation = route.writeRoutes[0]!.decode({ ...selected, binding, body }, []);
-  for (const raw of ['🐝', 't7k', target.seat.session_id, target.seat.assignment_id, key]) {
+  const operation = route.writeRoutes[0]!.decode({ ...selected, binding }, []);
+  for (const raw of ['private feedback', 't7k', target.seat.session_id, target.seat.assignment_id, key]) {
     expect(JSON.stringify([operation.input, audit()])).not.toContain(raw);
   }
 });
 
-test('a relaunch refusal records a definite failure and never resubmits the request', async () => {
-  const { ports, display, post, audit } = fixture();
-  const binding = await display();
-  const original = ports.request;
-  let submissions = 0;
-  const request: ConversationPorts['request'] = async (...args) => {
-    if (args[2].op !== 'conversation_feedback') return original(...args);
-    submissions++;
-    return { ok: false, error: 'mail_recipient_relaunching' };
-  };
-  Object.assign(ports, { request });
-  const fields = { ...selected, binding, request_id: randomUUID(), body: 'Keep this draft' };
-  const refusal = await post('feedback', fields);
-  expect(refusal).toMatchObject({ status: 409, data: { error: { code: 'mail_recipient_relaunching' } } });
-  expect(await post('feedback', fields)).toEqual(refusal);
-  expect((await post('feedback', { ...fields, body: 'different' })).data.error.code).toBe('request_mismatch');
-  expect(submissions).toBe(1);
-  expect(audit().map(record => record.phase)).toEqual(['intent', 'result']);
-  expect(JSON.stringify(audit())).not.toContain(fields.body);
-});
-
-test('no retry or private error after an uncertain mailbox submission', async () => {
-  const { ports, display, post, audit } = fixture();
-  const binding = await display();
-  const original = ports.request;
-  let submitted = 0;
-  const request: ConversationPorts['request'] = async (...args) => {
-    if (args[2].op !== 'conversation_feedback') return original(...args);
-    submitted++;
-    return { ok: false, error: 'private-body t7k' };
-  };
-  Object.assign(ports, { request });
-  const fields = { ...selected, binding, request_id: randomUUID(), body: 'private-body' };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const reply = await post('feedback', fields);
-    expect(reply.data.error.code).toBe('reconcile_required');
-    expect(reply.content).not.toContain('private-body');
-    expect(reply.content).not.toContain('t7k');
-  }
-  expect(submitted).toBe(1);
-  expect(audit().map(record => record.phase)).toEqual(['intent']);
-});
-
-test('stale feedback and focus never buy a fresh grant or follow a replaced orchestrator', async () => {
+test('stale focus never buy a fresh grant or follow a replaced orchestrator', async () => {
   const { post, display, state, calls } = fixture();
   const binding = await display();
   const focus = { ...selected, binding, request_id: randomUUID() };
   expect((await post('focus', { ...focus, repository_id: other })).status).toBe(403);
   state.targets = [{ ...target, seat: { ...target.seat, session_id: 'next' } }];
-  expect((await post('feedback', { ...focus, body: 'feedback' })).status).toBe(403);
   expect((await post('focus', focus)).status).toBe(403);
   expect((await post('read', refreshRead)).status).toBe(403);
   expect(calls('grant_conversation')).toHaveLength(1);
@@ -690,7 +636,7 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   expect(state.focus).toEqual([]);
 });
 
-test('focuses a bound worker in a linked worktree without typing and refuses worker feedback before execution', async () => {
+test('focuses a bound worker in a linked worktree without typing and rejects message fields before execution', async () => {
   const { env, state, ports, post, calls, audit, route } = fixture();
   const root = state.registration!.root;
   const worktree = join(env.HOME!, 'wt-4358');
@@ -719,9 +665,9 @@ test('focuses a bound worker in a linked worktree without typing and refuses wor
   const page = decodeOperatorConversation((await post('read', openRead)).data);
   const workerBinding = page.workers[0]!.binding;
 
-  // Feedback with a worker binding is refused before runOperatorWrite or any mailbox call.
-  const denied = await post('feedback', { ...selected, binding: workerBinding, request_id: randomUUID(), body: 'do not send' });
-  expect(denied).toMatchObject({ status: 403, data: { error: { code: 'conversation_feedback_not_allowed' } } });
+  // Focus with a message field is refused before runOperatorWrite or any mailbox call.
+  const denied = await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID(), body: 'do not send' });
+  expect(denied).toMatchObject({ status: 400, data: { error: { code: 'invalid_body' } } });
   expect(() => route.writeRoutes[0]!.decode({ ...selected, binding: workerBinding, body: 'do not send' }, [])).toThrow();
   expect(calls('conversation_feedback')).toEqual([]);
   expect(audit()).toEqual([]);
@@ -816,9 +762,8 @@ test('a closed, unbound or reassigned worker pane returns 409 and keeps the conv
   expect(refreshedPage.orchestrator?.binding).toBe(orchBinding);
   expect(refreshedPage.workers.map(item => item.issue)).toEqual([4359]);
   expect(calls('revoke_conversation')).toEqual([]);
-  // The removed worker binding is no longer a focus target, and orchestrator feedback still works.
+  // The removed worker binding is no longer a focus target, and the historical view stays readable.
   expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
-  expect((await post('feedback', { ...selected, binding: orchBinding, request_id: randomUUID(), body: 'still here' })).data).toEqual({ status: 'sent' });
   expect(calls('revoke_conversation')).toEqual([]);
   expect(state.focus).toEqual([]);
 });

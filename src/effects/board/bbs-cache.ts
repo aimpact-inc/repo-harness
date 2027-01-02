@@ -388,3 +388,12 @@ export function openBbsCache(input: {
 
 /** Inferred. The mailbox service declares the port that it reads. */
 export type BbsCache = ReturnType<typeof openBbsCache>;
+
+/**
+ * The numeric GitHub id of each registered repository that the Supervisor admitted, by registry id. It reads only the
+ * saved store, so a caller that may not use the mailbox service can find the local records of a repository.
+ */
+export function readAdmittedRepositoryIds(env: NodeJS.ProcessEnv): ReadonlyMap<string, number> {
+  const rows = loadRows(join(mailboxServicePaths(env).directory, 'bbs.json'));
+  return new Map([...rows.values()].map(row => [row.operator_repository_id, Number(row.repository_id)]));
+}
