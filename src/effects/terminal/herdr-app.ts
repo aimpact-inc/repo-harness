@@ -4,10 +4,11 @@ import { isRecord } from '../../core/evidence/is-record';
 import { isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../git/runner';
-import { HERDR_APP_LABEL, RH_LABEL, isHcAddress } from './herdr-labels';
+import { HERDR_APP_LABEL, RH_LABEL, isHcAddress, type HcLabels } from './herdr-labels';
 import {
   HerdrCoreError,
   hcReadLocalLiveTerminals,
+  hcRun,
   hcRunSeatTerminal,
   invokeHerdrApp,
   type HcLocalLiveTerminal,
@@ -177,6 +178,20 @@ export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult
   const result = invokeHerdrApp(['ls'], options);
   if (!Array.isArray(result.spaces)) throw appInvalid('ls has no spaces array');
   return { spaces: result.spaces.map(herdrAppSpace) };
+}
+
+/**
+ * The space of this machine's Herdr.app that shows `folder` of another machine, as the id that the other core knows. A
+ * terminal there is hidden until its `herdr.space` label names one. Null when no space shows the folder or no app runs.
+ */
+export function spaceOnMachine(machine: string, folder: string, options: HerdrCoreOptions = {}): string | null {
+  let spaces: readonly HerdrAppSpace[];
+  try { spaces = herdrAppList(options).spaces; } catch (error) {
+    if (error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+  const space = spaces.find(row => row.machine === machine && row.folder === folder);
+  return space === undefined ? null : space.id.startsWith(`${machine}/`) ? space.id.slice(machine.length + 1) : space.id;
 }
 
 function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
@@ -646,4 +661,15 @@ export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options
   const validAddress = placement.machine === null ? isHcAddress : isHerdrTerminalAddress;
   const address = hcRunSeatTerminal(placement, validAddress, options);
   return { space: placement.space, tab: placement.tabId, terminal: address, ...(placement.focusRequested ? { focus: 'unavailable' } : {}) };
+}
+
+/**
+ * Start a standalone seat that another machine asked for, labelled before it runs: Herdr.app of that machine shows the
+ * terminal only in the space that `labels` names.
+ */
+export function runSeatWithoutApp(placement: HerdrSeatPlacement, labels: HcLabels, options: HerdrCoreOptions = {}): Record<string, unknown> {
+  if (placement.kind !== 'standalone') throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'a seat for another machine joins no tab here');
+  const { address, state } = hcRun({ argv: placement.argv, labels, cwd: placement.folder, noParent: true, keep: true }, options);
+  if (state !== 'live') throw new Error('The remote terminal had already ended before launch was confirmed.');
+  return { terminal: address };
 }

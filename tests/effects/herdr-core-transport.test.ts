@@ -5,7 +5,7 @@ import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
   CORE_LAUNCH_NOT_SENT, HERDR_SPACE_CONFLICT_CODE, HerdrSpaceConflictError, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
-  buildHerdrSeatPlacement, executeHerdrSeatPlacement,
+  buildHerdrSeatPlacement, executeHerdrSeatPlacement, runSeatWithoutApp,
   herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
@@ -1754,6 +1754,11 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
   expect(splitPlacement).toEqual({ command: 'hc.run', kind: 'observed-tab', space: 'sp1', tabId: 'tb1', pane: 'p1', folder: worktree, machine: null, argv: splitLabeled, tabName: '#42' });
   const tabPlacement = buildHerdrSeatPlacement({ space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', focus: false, baseTabName: '#42', tabs: [] });
   expect(tabPlacement).toEqual({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, pane: null, folder: worktree, machine: null, argv: splitLabeled, tabName: null });
+
+  const withoutAppLive = fake('ok', { address: 't21', state: 'live', cwd: worktree });
+  expect(runSeatWithoutApp(tabPlacement, { [RH_LABEL.repository]: "1" }, { env: withoutAppLive.env })).toEqual({ terminal: 't21' });
+  const withoutAppFinished = fake('ok', { address: 't21', state: 'finished', cwd: worktree });
+  expect(() => runSeatWithoutApp(tabPlacement, { [RH_LABEL.repository]: "1" }, { env: withoutAppFinished.env })).toThrow('already ended before launch was confirmed');
 
   // executeHerdrSeatPlacement runs hc run --bg --keep --no-parent --cwd <worktree> --label herdr.space=... --label herdr.tab=... for local splits.
   const ok = fake('ok', { address: 't21', state: 'live', cwd: worktree });

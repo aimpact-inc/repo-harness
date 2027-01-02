@@ -809,6 +809,24 @@ test('execute starts the worktree, posts the claim, then opens the tab; a dry ru
   expect(dry.calls).toEqual([]);
 });
 
+test('a start for another machine names this machine in the claim and lets the worker report on its issue', async () => {
+  let body = '', task = '';
+  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; }, placePane: placement => { task = placement.argv.at(-1)!; } });
+  await executeDispatch(planOf(['route:deep']), { ...context, machine: { name: 'box', repository: 'o/r' } }, run.base);
+  expect(body).toContain('\nMachine: box\n');
+  expect(issueClaim({ truncated: false, comments: [comment(body)] }, 1)).toMatchObject({ status: 'active', branch: 'feat/1' });
+  // Other machines read the same GitHub claim while their own seats are idle.
+  const remotePlan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:deep'], ...withComments(comment(body)) })]) });
+  expect(remotePlan.decisions[0]).toMatchObject({ issue: 1, action: 'skip', reason: 'claimed' });
+  expect(task).toContain("gh issue comment 1 --repo o/r --body '<message>'");
+  expect(task).toContain('Claim: claim');
+  expect(task).toContain('gh issue view 1 --repo o/r --comments');
+  expect(task).toContain('not an acceptance receipt');
+  await executeDispatch(planOf(['route:deep']), context, run.base);
+  expect(body).not.toContain('Machine:');
+  expect(task).toContain('rh mail send-pm');
+});
+
 test('a historical parent coordinator claim never becomes current worker authority', async () => {
   const parent = read([issue(1)]);
   const run = ports();
@@ -1097,6 +1115,18 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
       gh_runner: ghRunnerFor('route:deep'),
       env,
     };
+
+    // A login shell or its selected default GitHub remote must not redirect a
+    // remote start to another project's parent with the same issue number.
+    const launchWrongBoard = mock(baseInput.launch);
+    const authorizeWrongBoard = mock(() => {});
+    await expect(runDispatch({
+      ...baseInput, dry_run: false, launch: launchWrongBoard,
+      machine: { name: 'box', space: null, repository: 'wrong/repo' },
+      authorizeRemoteWrite: authorizeWrongBoard,
+    })).rejects.toThrow('The remote GitHub board does not match the requested repository');
+    expect(authorizeWrongBoard).not.toHaveBeenCalled();
+    expect(launchWrongBoard).not.toHaveBeenCalled();
 
     // Writable native agy worker-neon-high is probed and dispatched (not skipped as unknown / no_route).
     const nativeOnly = {
