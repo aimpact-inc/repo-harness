@@ -15,6 +15,7 @@ import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
 import { toolTab, toolsLocation } from "../api/location";
+import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
@@ -197,6 +198,11 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             repository={selectedRepository()}
             projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
             projectLoading={projectToolsLoader.refreshing()}
+            removeMcp={async target => {
+              const result = await removeMcpDeclaration(target);
+              props.onRefresh();
+              return result;
+            }}
             tab={toolTab(loc().item)}
             onTab={(tab) => props.store.navigate(toolsLocation(tab))}
           />
