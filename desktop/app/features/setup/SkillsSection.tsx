@@ -13,6 +13,7 @@ import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { ToolGroup } from "../../components/ToolGroup";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Card, Collapsible, CollapsibleTrigger } from "../../ui";
+import { McpRemoveAction, type McpRemove } from "../tools/McpRemoveAction";
 import { hostName, Row, SectionHeading } from "./SetupParts";
 import { judgedSkillHosts, orderSkills, skillAbnormal, skillCell, type SkillCell } from "./setup-api";
 
@@ -87,13 +88,13 @@ function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
   );
 }
 
-function ConfiguredMcp(props:{readonly title:OperatorMessageKey;readonly rows:SetupNativeTools['codex_mcp']}) {
+function ConfiguredMcp(props:{readonly title:OperatorMessageKey;readonly rows:SetupNativeTools['codex_mcp'];readonly provider?:'claude'|'codex';readonly remove?:McpRemove}) {
   return <View class="gap-1">
     <Text class="text-sm font-medium text-strong">{t(props.title)}</Text>
     <If when={props.rows !== null}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
         <Each of={props.rows ?? []} key={entry=>entry.id}>
-          {(entry)=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
+          {(entry)=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><View class="gap-1 items-end"><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text><If when={props.provider && props.remove}><McpRemoveAction target={{provider:props.provider!, id:entry().id, repository_id:null}} label={t(props.title)} remove={props.remove!} /></If></View></Row>}
         </Each>
       </If>
     </If>
@@ -141,11 +142,11 @@ export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
 }
 
 /** Global MCP declarations, not live connection status. */
-export function NativeMcp(props: { readonly tools: SetupNativeTools }) {
+export function NativeMcp(props: { readonly tools: SetupNativeTools; readonly remove?: McpRemove }) {
   return <Card size="sm" testID="native-mcp-metadata">
     <SectionHeading title={t("tools.tab.mcp")} subtitle={t("setup.nativeTools.note")} />
-      <ConfiguredMcp title="setup.nativeTools.claudeMcp" rows={props.tools.claude_mcp} />
-      <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} />
+      <ConfiguredMcp title="setup.nativeTools.claudeMcp" rows={props.tools.claude_mcp} provider="claude" remove={props.remove} />
+      <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} provider="codex" remove={props.remove} />
       <ConfiguredMcp title="setup.nativeTools.pi" rows={props.tools.pi_mcp} />
       <ConfiguredMcp title="setup.nativeTools.antigravity" rows={props.tools.antigravity_mcp} />
   </Card>;

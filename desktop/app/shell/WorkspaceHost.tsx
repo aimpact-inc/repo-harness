@@ -9,12 +9,15 @@ import { BoardPage } from "../features/board/BoardPage";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { ConversationPage } from "../features/conversation/ConversationPage";
+import { ProjectThreadsPane } from "../features/conversation/ProjectThreadsPane";
+import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
 import { toolTab, toolsLocation } from "../api/location";
+import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
@@ -24,7 +27,7 @@ import type { QuestionFeedView } from "../features/questions/question-feed";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { t } from "../i18n";
-import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui";
+import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ResizablePanel, ResizablePanelGroup } from "../ui";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -207,6 +210,11 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             repository={selectedRepository()}
             projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
             projectLoading={projectToolsLoader.refreshing()}
+            removeMcp={async target => {
+              const result = await removeMcpDeclaration(target);
+              props.onRefresh();
+              return result;
+            }}
             tab={toolTab(loc().item)}
             onTab={(tab) => props.store.navigate(toolsLocation(tab))}
           />
@@ -249,14 +257,30 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
               return <>
                 <If when={workspace()==="pm"}>
                   <View testID="project-pm-page" class="flex-1 min-h-0 p-4">
-                    <If when={matchedHandoff()}>
-                      <View class="gap-2" testID="architecture-pm-draft-pending">
-                        <Text class="text-sm text-muted-foreground">{t("architecture.steward.draftPending")}</Text>
-                        <Button onPress={useHandoff}>{t("architecture.steward.useDraft")}</Button>
-                        <Button variant="outline" onPress={() => driftHandoff.set(null)}>{t("architecture.steward.dismissDraft")}</Button>
-                      </View>
-                    </If>
-                    <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                    <ResizablePanelGroup testID="project-pm-panes" class="min-h-0 flex-1"
+                      handleAccessibilityLabel={t("conversation.resize")}>
+                      <ResizablePanel minSize={280} class="min-h-0 pr-4">
+                        <If when={matchedHandoff()}>
+                          <View class="gap-2" testID="architecture-pm-draft-pending">
+                            <Text class="text-sm text-muted-foreground">{t("architecture.steward.draftPending")}</Text>
+                            <Button onPress={useHandoff}>{t("architecture.steward.useDraft")}</Button>
+                            <Button variant="outline" onPress={() => driftHandoff.set(null)}>{t("architecture.steward.dismissDraft")}</Button>
+                          </View>
+                        </If>
+                        <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                      </ResizablePanel>
+                      <ResizablePanel minSize={280} class="min-h-0 pl-4">
+                        <If when={props.store.code() === null}>
+                          <ProjectThreadsPane repositoryId={pm.repositoryId} facts={props.threads}
+                            activity={props.store.devActivity()} questions={props.questions}
+                            onCode={props.store.setCode}
+                            onQuote={(who,text) => pm.chat.setDraft(
+                              [pm.chat.draft(), `> ${who}: ${opening(text,200)}`].filter(Boolean).join("\n\n")
+                            )}
+                            onOpenPage={item => props.store.navigate({workspace:"pages",module:null,item})}/>
+                        </If>
+                      </ResizablePanel>
+                    </ResizablePanelGroup>
                   </View>
                 </If>
                 <If when={workspace()==="whiteboard"}>

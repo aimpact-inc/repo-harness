@@ -42,6 +42,7 @@ import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_R
 import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
 import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
 import { createProjectToolsRead } from './project-tools-route';
+import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
@@ -144,6 +145,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'question_answers', method: 'POST', pattern: OPERATOR_QUESTION_ANSWERS_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
+  Object.freeze({ id: 'mcp_remove', method: 'POST', pattern: OPERATOR_MCP_REMOVE_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
   // It adds one row to the repository registry; the chosen folder stays unchanged.
   Object.freeze({ id: 'repository_open', method: 'POST', pattern: OPERATOR_REPOSITORY_OPEN_ROUTE.source, write: true }),
@@ -390,6 +392,7 @@ export async function startOperatorServer(
       read_setup: readSetupCache,
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
+    mcpRemovalWriteRoute(options.env, () => setup?.wake()),
     reportingLanguageWriteRoute(options.language_settings),
     repositoryOpenWriteRoute(options.env, repositoryRegistered),
     repositorySetupWriteRoute(options.env, repositoryRegistered),

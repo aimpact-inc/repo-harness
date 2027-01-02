@@ -77,6 +77,8 @@ export interface RemoveOperation extends BaseOperation {
 export interface GitUntrackOperation extends BaseOperation {
   readonly kind: "gitUntrack";
   readonly path: string;
+  /** Generated-shape retirement requires the exact committed file to remain recoverable in Git. */
+  readonly requiresCommittedProof?: true;
 }
 
 export interface RunCheckOperation extends BaseOperation {

@@ -68,7 +68,7 @@ function PaneNote(props: { readonly text: string }) {
   );
 }
 
-function ProblemNote(props: { readonly problem: ConversationProblem; readonly onReconnect: () => void }) {
+export function ProblemNote(props: { readonly problem: ConversationProblem; readonly onReconnect: () => void }) {
   const body = () => {
     const problem = props.problem;
     const next = t(problem.state === "ended" ? "conversation.problem.ended.body" : conversationStopped(problem) ? "code.retry" : "conversation.problem.retry");

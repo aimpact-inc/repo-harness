@@ -3,8 +3,8 @@
 // contiguous; boxes keep the order in which the flow first names a participant
 // of theirs. A process box holds its title and its participant headers; each
 // header holds a 1 px lifeline box. Rows are the main steps in model order,
-// then one fragment per outcome: a band over the columns that it names, its
-// steps and its terminal. Each message is a route from lifeline to lifeline
+// then one alternatives frame containing every outcome: a band, its steps,
+// and a wrapped terminal note. Each message is a route from lifeline to lifeline
 // with its label in the gap next to the sender. Every box and gap that holds
 // text takes its width from `textWidth`, so no text is cut. This module
 // computes positions only and adds no fact to the map.
@@ -31,6 +31,9 @@ const LABEL_HEIGHT = 16;
 const BAND_HEIGHT = 28;
 const FRAGMENT_GAP = 12;
 const TERMINAL_HEIGHT = 28;
+const TITLE_ROW = 16;
+const NOTE_MAX = 320;
+const CONDITION_MAX = 560;
 /** A self message loops this far right of its lifeline. */
 const SELF_LOOP = 24;
 
@@ -43,6 +46,7 @@ export type SequencePart =
   | { readonly kind: 'process'; readonly placement: RuntimePlacement }
   | { readonly kind: 'participant'; readonly participant: SequenceParticipant }
   | { readonly kind: 'lifeline' }
+  | { readonly kind: 'alternatives' }
   | { readonly kind: 'fragment'; readonly outcome: ArchitectureMapFlowOutcomeV1; readonly index: number }
   | { readonly kind: 'terminal'; readonly outcome: ArchitectureMapFlowOutcomeV1 };
 
@@ -90,6 +94,32 @@ export const fragmentTag = (index: number) => index === 0 ? 'alt' : 'else';
 const labelText = (step: ArchitectureMapFlowStepV1, status: string | null) => status === null ? step.label : `${step.label} · ${status}`;
 /** The width of a box that holds `title` on one line. */
 const holder = (title: string) => textWidth(title, 'title') + 2 * TEXT_PAD;
+/** Wrap visible note/condition text without losing words or clipping wide glyphs. */
+export function sequenceTitleLines(text: string, maxWidth: number): readonly string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(/(\s+)/u)) {
+    if (!word) continue;
+    // Prefer word boundaries; a single long token or CJK run still wraps.
+    if (line && !/^\s+$/u.test(word) && textWidth(line + word, 'title') > maxWidth) {
+      lines.push(line.trimEnd()); line = '';
+    }
+    for (const char of word) {
+      if (!line && /\s/u.test(char)) continue;
+      if (line && textWidth(line + char, 'title') > maxWidth) {
+        lines.push(line.trimEnd()); line = '';
+        if (/\s/u.test(char)) continue;
+      }
+      line += char;
+    }
+  }
+  if (line || lines.length === 0) lines.push(line.trimEnd());
+  return lines;
+}
+const wrappedWidth = (lines: readonly string[]) => Math.max(...lines.map(holder));
+const wrappedHeight = (lines: readonly string[], minimum: number) => Math.max(minimum, lines.length * TITLE_ROW + TEXT_PAD);
+const noteLines = (outcome: ArchitectureMapFlowOutcomeV1) => sequenceTitleLines(outcome.terminal.label, NOTE_MAX - 2 * TEXT_PAD);
+const conditionLines = (outcome: ArchitectureMapFlowOutcomeV1, index: number) => sequenceTitleLines(`${fragmentTag(index)} ${outcome.label}`, CONDITION_MAX - 2 * TEXT_PAD);
 
 interface Row { readonly outcome: string | null; readonly step: ArchitectureMapFlowStepV1; readonly y: number }
 
@@ -122,7 +152,7 @@ export function layoutSequence(flow: Required, placement: (nodeId: string) => Ru
   }
   for (const outcome of flow.outcomes) {
     const at = column.get(outcome.terminal.participant)!;
-    const half = holder(outcome.terminal.label) / 2 + TEXT_PAD;
+    const half = wrappedWidth(noteLines(outcome)) / 2 + TEXT_PAD;
     need(at - 1, half);
     need(at, half);
   }
@@ -141,25 +171,30 @@ export function layoutSequence(flow: Required, placement: (nodeId: string) => Ru
 
   const boxes: SceneBox[] = [];
   const parts = new Map<string, SequencePart>();
-  const titles = new Map<string, string>();
-  const add = (box: SceneBox, part: SequencePart, title: string | null) => {
+  const titles = new Map<string, readonly string[]>();
+  const add = (box: SceneBox, part: SequencePart, title: string | readonly string[] | null) => {
     boxes.push(box);
     parts.set(box.id, part);
-    if (title !== null) titles.set(box.id, title);
+    if (title !== null) titles.set(box.id, typeof title === 'string' ? [title] : title);
   };
   const processBottom = MARGIN + PROCESS_TITLE + HEADER_HEIGHT + PROCESS_PAD;
   const rows: Row[] = [];
-  const fragments: { outcome: ArchitectureMapFlowOutcomeV1; index: number; top: number; terminal: number }[] = [];
+  const fragments: { outcome: ArchitectureMapFlowOutcomeV1; index: number; top: number; band: readonly string[]; bandHeight: number; terminal: number; note: readonly string[]; noteHeight: number; bottom: number }[] = [];
   let y = processBottom + ROW / 2 + LABEL_HEIGHT / 2;
   for (const step of flow.steps) { rows.push({ outcome: null, step, y }); y += ROW; }
+  let top = y - ROW / 2 + FRAGMENT_GAP;
   for (const [index, outcome] of flow.outcomes.entries()) {
-    const top = y - ROW / 2 + FRAGMENT_GAP;
-    y = top + BAND_HEIGHT + ROW / 2 + LABEL_HEIGHT / 2;
+    const band = conditionLines(outcome, index), bandHeight = wrappedHeight(band, BAND_HEIGHT);
+    y = top + bandHeight + ROW / 2 + LABEL_HEIGHT / 2;
     for (const step of outcome.steps) { rows.push({ outcome: outcome.id, step, y }); y += ROW; }
-    fragments.push({ outcome, index, top, terminal: y });
-    y += ROW;
+    const note = noteLines(outcome), noteHeight = wrappedHeight(note, TERMINAL_HEIGHT);
+    // Put the note below the last step, rather than centering a tall note over it.
+    const terminal = y - ROW / 2 + LABEL_LIFT;
+    const bottom = terminal + noteHeight + TEXT_PAD;
+    fragments.push({ outcome, index, top, band, bandHeight, terminal, note, noteHeight, bottom });
+    top = bottom;
   }
-  const bottom = y - ROW / 2;
+  const bottom = fragments.at(-1)?.bottom ?? y - ROW / 2;
 
   for (const key of order) {
     const { placement: where, participants } = members.get(key)!;
@@ -176,17 +211,6 @@ export function layoutSequence(flow: Required, placement: (nodeId: string) => Ru
         { kind: 'lifeline' }, null);
     }
   }
-  for (const { outcome, index, top, terminal } of fragments) {
-    const named = [outcome.terminal.participant, ...outcome.steps.flatMap(step => [step.from, step.to])].map(x);
-    const left = Math.min(...named) - HEADER_MIN / 2, right = Math.max(...named) + HEADER_MIN / 2;
-    const band = `${fragmentTag(index)} ${outcome.label}`;
-    add({ id: `fragment:${outcome.id}`, parent: null, x: left, y: top, width: Math.max(right - left, holder(band)), height: BAND_HEIGHT, kind: `fragment ${outcome.kind}` },
-      { kind: 'fragment', outcome, index }, band);
-    const width = holder(outcome.terminal.label);
-    add({ id: `terminal:${outcome.id}`, parent: null, x: x(outcome.terminal.participant) - width / 2, y: terminal - TERMINAL_HEIGHT / 2, width, height: TERMINAL_HEIGHT, kind: `terminal ${outcome.kind}` },
-      { kind: 'terminal', outcome }, outcome.terminal.label);
-  }
-
   const routes: SceneRoute[] = [];
   const labels: SceneLabel[] = [];
   const messages = new Map<string, SequenceMessage>();
@@ -209,8 +233,26 @@ export function layoutSequence(flow: Required, placement: (nodeId: string) => Ru
     labels.push(labelAt(label, centre, id));
     messages.set(id, { outcome, step, tone, status });
   }
+  if (fragments.length > 0) {
+    const named = fragments.flatMap(({ outcome }) => [outcome.terminal.participant, ...outcome.steps.flatMap(step => [step.from, step.to])]).map(x);
+    const notes = fragments.map(({ outcome, note }) => ({ x: x(outcome.terminal.participant) - wrappedWidth(note) / 2, width: wrappedWidth(note) }));
+    const branchLabels = labels.filter(label => label.route !== null && messages.get(label.route)?.outcome !== null);
+    const branchPoints = routes.filter(route => messages.get(route.id)?.outcome !== null).flatMap(route => route.points);
+    // One connected alt/else frame covers both directions of each message,
+    // the labels, and the entire note, not just a strip across two lifelines.
+    const left = Math.min(Math.min(...named) - HEADER_MIN / 2, ...notes.map(note => note.x - TEXT_PAD), ...branchLabels.map(label => label.x - TEXT_PAD), ...branchPoints.map(point => point.x - TEXT_PAD));
+    const right = Math.max(Math.max(...named) + HEADER_MIN / 2, ...notes.map(note => note.x + note.width + TEXT_PAD), ...branchLabels.map(label => label.x + label.width + TEXT_PAD), ...branchPoints.map(point => point.x + TEXT_PAD), left + Math.max(...fragments.map(({ band }) => wrappedWidth(band))));
+    const frame = 'alternatives';
+    // A transparent frame sits behind the lifelines, routes and branch titles.
+    add({ id: frame, parent: null, x: left, y: fragments[0]!.top, width: right - left, height: fragments.at(-1)!.bottom - fragments[0]!.top, kind: 'sequence-frame' }, { kind: 'alternatives' }, null);
+    for (const { outcome, index, top, band, bandHeight, terminal, note, noteHeight } of fragments) {
+      add({ id: `fragment:${outcome.id}`, parent: frame, x: left, y: top, width: right - left, height: bandHeight, kind: `sequence-fragment fragment ${outcome.kind}` }, { kind: 'fragment', outcome, index }, band);
+      const width = wrappedWidth(note);
+      add({ id: `terminal:${outcome.id}`, parent: frame, x: x(outcome.terminal.participant) - width / 2, y: terminal, width, height: noteHeight, kind: `sequence-terminal terminal ${outcome.kind}` }, { kind: 'terminal', outcome }, note);
+    }
+  }
   return {
     scene: { boxes, routes, labels, extent: sceneExtent(boxes, routes, MARGIN, labels) },
-    parts, messages, lines: box => titles.has(box.id) ? [titles.get(box.id)!] : [],
+    parts, messages, lines: box => titles.get(box.id) ?? [],
   };
 }

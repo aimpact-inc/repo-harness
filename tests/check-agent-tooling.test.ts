@@ -759,3 +759,37 @@ test.each([
     }
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 }, 20_000);
+
+test("optional Cargo reports the fork build independently of the upstream Cargo version", () => {
+  const fixture = setupFakeEnvironment("check-cargo-fork");
+  try {
+    const check = (...args: string[]) => {
+      const result = spawnSync("bash", [SCRIPT, "--json", ...args], {
+        cwd: ROOT, encoding: "utf8",
+        env: { ...process.env, HOME: fixture.home, PATH: fixture.fakeBin },
+      });
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout).tools.huacnlee_cargo;
+    };
+    const install = "rh run install-huacnlee-cargo";
+    expect(check()).toMatchObject({ required: false, status: "missing", install_command: install });
+    const cargo = (suffix: string) => writeExecutable(fixture.root, join(fixture.fakeBin, "cargo"),
+      `#!/bin/sh\n[ "$CARGO_FORK_AUTO_UPDATE" = 0 ] || exit 1\necho 'cargo 1.102.0 (50f80389b 2026-12-25)${suffix}'\n`);
+    cargo("");
+    expect(check()).toMatchObject({ status: "other", version: null, install_command: install });
+    const fork = (version: string) => cargo(` (huacnlee/cargo ${version}, https://huacnlee.github.io/cargo/)`);
+    fork("invalid");
+    expect(check()).toMatchObject({ status: "unavailable", upgrade_command: null });
+    fork("0.103.0-5");
+    expect(check()).toMatchObject({ status: "present", version: "0.103.0-5", update_status: "update-available", upgrade_command: install });
+    fork("0.103.0-6");
+    expect(check()).toMatchObject({ update_status: "not-checked", upgrade_command: null });
+    expect(check("--check-updates")).toMatchObject({ update_status: "unavailable", latest_version: null });
+    writeExecutable(fixture.root, join(fixture.fakeBin, "curl"), '#!/bin/sh\necho \'{"tag_name":"v0.103.0-10"}\'\n');
+    expect(check("--check-updates")).toMatchObject({ latest_version: "0.103.0-10", upgrade_command: "cargo self-update" });
+    fork("0.103.0-11");
+    expect(check("--check-updates")).toMatchObject({ update_status: "up-to-date", upgrade_command: null });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+}, 15000);

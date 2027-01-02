@@ -28,8 +28,6 @@ export interface ThreadFacts extends ChatFacts {
 export interface ThreadFactsSources {
   readonly origin: () => string | null;
   readonly repositoryId: () => string | null;
-  /** The projects that are open in the sidebar. */
-  readonly openProjects: () => readonly string[];
   readonly refreshTick: () => number;
   readonly questions: () => ReadonlyMap<string, QuestionObservation>;
 }
@@ -51,11 +49,8 @@ const byNewest = (left: OperatorPageEntryV1, right: OperatorPageEntryV1) =>
 export function createThreadFacts(source: ThreadFactsSources): ThreadFactsReads {
   const chats = signal<ReadonlyMap<string, ChatFacts>>(new Map());
   const pages = signal<ThreadFacts["pages"]>(null);
-  // Joined to one text, so that an equal list does not start the reads again.
-  const wanted = computed(() => {
-    const id = source.repositoryId();
-    return [...new Set([...source.openProjects(), ...(id === null ? [] : [id])])].sort().join();
-  });
+  // Only the shown project's worker facts are needed by its threads and Code rail.
+  const wanted = computed(() => source.repositoryId() ?? "");
   const parents = computed(() =>
     [...chats()].flatMap(([id, { seats }]) =>
       [...new Set((seats ?? []).flatMap((seat) => (seat.parent === null ? [] : [`${id}:${seat.parent}`])))]).sort().join());

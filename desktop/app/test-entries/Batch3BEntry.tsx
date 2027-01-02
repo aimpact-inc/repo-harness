@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { cleanup, mount, signal, View } from "nsh";
+import { cleanup, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { ToolTab, WorkspaceLocation } from "../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
@@ -126,6 +126,7 @@ const SAMPLE_SETUP: SetupSnapshotV4 = {
     { host: "pi", other_skills: [{ name: "shared-fixture", source: "host_directory" }] },
     { host: "antigravity", other_skills: null },
   ],
+  huacnlee_cargo: { status: "present", version: "0.103.0-5", upgrade: true },
   native_tools: { codex_plugin_declarations:[{id:"codex-user@market",enabled:true}], antigravity_plugins:[{id:"agy-user",version:"1.2.3"}], claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], claude_mcp: [{ id: "claude-user-docs", hostname: "claude.example.com" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",
   hooks: [
@@ -415,6 +416,7 @@ type Tab = "environment" | "board" | "tools";
 
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
+  const toolsRemoval = signal("");
   const toolsProject = signal(REPO_ID);
   const toolsTab = signal<ToolTab>("skills");
   const toolsReceipt = signal<"a" | "empty-b">("a");
@@ -514,9 +516,10 @@ function Batch3BTestRoot() {
           <If when={tab() === "tools"}>
             <View class="flex-row gap-2">
               <Button testID="tools-select-b" variant="outline" size="sm" onPress={() => toolsProject.set("repo_b")}>Select B</Button>
+              <Text testID="tools-removal-receipt">{toolsRemoval()}</Text>
               <Button testID="tools-read-b" variant="outline" size="sm" onPress={() => toolsReceipt.set("empty-b")}>B response</Button>
             </View>
-            <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
+            <ToolsPage removeMcp={async target => { toolsRemoval.set(`${target.provider}:${target.repository_id ?? "global"}:${target.id}`); return "removed"; }} snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
               refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
               projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,codex_plugin_declarations:[{id:"codex-project@market",enabled:false}],claude_plugin_declarations:[{id:"fixture@market",enabled:false},{id:"project-off@fixture-market",enabled:false},{id:"project-on@fixture-market",enabled:true}],claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],agent_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}],pi_skill_folders:["pi-project-skill"],pi_mcp:[{id:"pi-project-mcp",kind:"definition",hostname:"pi-project.example.com"},{id:"pi-project-override",kind:"override",hostname:null}],antigravity_mcp:[{id:"agy-project-mcp",hostname:"agy-project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",codex_plugin_declarations:[],claude_plugin_declarations:[],claude_skill_folders:[],claude_mcp:[],agent_skill_folders:[],codex_mcp:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]}}
               tab={toolsTab()} onTab={(next) => toolsTab.set(next)} />

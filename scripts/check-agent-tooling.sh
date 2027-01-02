@@ -60,17 +60,22 @@ const { spawnSync, execFileSync } = require("child_process");
 const argv = process.argv.slice(2);
 let jsonOutput = false;
 let strictReadiness = false;
+let checkUpdates = false;
 let probeSkillsCli = false;
 let hostMode = "both";
 
 function usage() {
-  console.log(`Usage: scripts/check-agent-tooling.sh [--json] [--strict-readiness] [--probe-skills-cli] [--architecture-selected] [--host claude|codex|both]`);
+  console.log(`Usage: scripts/check-agent-tooling.sh [--json] [--check-updates] [--strict-readiness] [--probe-skills-cli] [--architecture-selected] [--host claude|codex|both]`);
 }
 
 for (let index = 0; index < argv.length; index += 1) {
   const arg = argv[index];
   if (arg === "--json") {
     jsonOutput = true;
+    continue;
+  }
+  if (arg === "--check-updates") {
+    checkUpdates = true;
     continue;
   }
   if (arg === "--strict-readiness") {
@@ -370,6 +375,65 @@ function versionAtLeast(actual, minimum) {
     if (left[index] !== right[index]) return left[index] > right[index];
   }
   return true;
+}
+
+function detectHuacnleeCargo() {
+  const { version: recommended } = require(path.join(PACKAGE_ROOT, "src/core/tools/huacnlee-cargo.json"));
+  const bin = resolvePathCommand("cargo");
+  const install = "rh run install-huacnlee-cargo";
+  const tool = {
+    name: "huacnlee/cargo", required: false, path: bin, status: "missing",
+    version: null, recommended_version: recommended, latest_version: null,
+    update_status: "not-checked", install_command: null, upgrade_command: null,
+    reason: "Cargo not found on PATH.",
+  };
+  if (!bin) return { ...tool, install_command: install };
+  const probe = run(bin, ["-V"], { timeoutMs: 3000, env: { CARGO_FORK_AUTO_UPDATE: "0", RUSTUP_AUTO_INSTALL: "0" } });
+  const line = probe.stdout.trim();
+  if (!probe.ok || !/^cargo \d+\.\d+\.\d+[^\r\n]*$/.test(line)) {
+    return { ...tool, status: "unavailable", reason: "Cannot read cargo -V." };
+  }
+  const version = /\(huacnlee\/cargo (\d+\.\d+\.\d+-\d+), https:\/\/huacnlee\.github\.io\/cargo\/\)$/.exec(line)?.[1];
+  if (!version) {
+    return line.includes("huacnlee/cargo")
+      ? { ...tool, status: "unavailable", reason: "Unrecognized fork version." }
+      : { ...tool, status: "other", reason: "Active Cargo is not the recommended fork.", install_command: install };
+  }
+  tool.status = "present";
+  tool.version = version;
+  tool.reason = `Installed ${version}. Recommended ${recommended}.`;
+  // The suffix is a numeric build number, not a SemVer prerelease.
+  function newer(a, b) {
+    const left = a.split(/[.-]/).map(BigInt);
+    const right = b.split(/[.-]/).map(BigInt);
+    const i = left.findIndex((n, index) => n !== right[index]);
+    return i >= 0 && left[i] > right[i];
+  }
+  if (newer(recommended, version)) {
+    tool.update_status = "update-available";
+    tool.upgrade_command = install;
+  }
+  if (checkUpdates) {
+    const curl = resolvePathCommand("curl");
+    const result = curl && run(curl, ["-q", "-fsSL", "--max-time", "4", "https://api.github.com/repos/huacnlee/cargo/releases/latest"], { timeoutMs: 5000 });
+    if (result?.ok) {
+      try {
+        const tag = JSON.parse(result.stdout)?.tag_name;
+        tool.latest_version = typeof tag === "string" ? /^v(\d+\.\d+\.\d+-\d+)$/.exec(tag)?.[1] ?? null : null;
+      } catch { /* No release evidence. */ }
+    }
+    if (tool.latest_version) {
+      tool.reason += ` Latest ${tool.latest_version}.`;
+      if (newer(tool.latest_version, version) && newer(tool.latest_version, recommended)) {
+        tool.upgrade_command = "cargo self-update";
+      }
+      tool.update_status = tool.upgrade_command ? "update-available" : "up-to-date";
+    } else {
+      tool.reason += " GitHub release check unavailable.";
+      if (!tool.upgrade_command) tool.update_status = "unavailable";
+    }
+  }
+  return tool;
 }
 
 function herdrCoreCapability() {
@@ -711,6 +775,7 @@ const report = {
   hosts: SELECTED_HOSTS,
   runtime_capabilities: runtimeCapabilities,
   tools: {
+    huacnlee_cargo: detectHuacnleeCargo(),
     herdr_skill: detectRequiredHerdrSkill(runtimeCapabilities.herdr_core),
     archctx: detectArchctx(managedArchctx),
   },
@@ -738,6 +803,12 @@ function printText(result) {
     console.log(`  - ${capability.name}: ${capability.status} (${required})${pathBits}`);
     console.log(`    owner=${capability.owner}; required_for=${capability.required_for}`);
   }
+  console.log("");
+
+  const cargo = result.tools.huacnlee_cargo;
+  console.log(`huacnlee/cargo [${cargo.status}, optional] ${cargo.reason}`);
+  if (cargo.install_command) console.log(`  - Install ${cargo.recommended_version}: ${cargo.install_command}`);
+  if (cargo.upgrade_command) console.log(`  - Upgrade: ${cargo.upgrade_command}`);
   console.log("");
 
   const herdrSkill = result.tools.herdr_skill;

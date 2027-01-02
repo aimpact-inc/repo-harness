@@ -6,6 +6,11 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card } from "../../ui";
 
 const INVALID = new Set(["config_invalid", "config_is_link", "config_binding_mismatch", "pm_identity_conflict"]);
+// pmConfigurationWriteRoute maps only these domain errors to OperatorWriteRefusal.
+// The audit runner durably records them as a known no-write result; a later user retry
+// needs a new ID. Transport errors, busy, malformed responses, and reconcile_required
+// do not establish that fact and must retain the original request ID.
+const DEFINITIVE_REFUSALS = new Set([...INVALID, "owner_required", "invalid_request", "project_unverified", "revision_conflict", "write_unavailable"]);
 
 export function PmConnectCard(props: { readonly auto: boolean; readonly repositoryId: string; readonly onConnected: () => void }) {
   const busy = signal(false), found = signal<PmConfigurationDiscovery | null>(null);
@@ -33,7 +38,8 @@ export function PmConnectCard(props: { readonly auto: boolean; readonly reposito
         status.set("pm.connect.configured");
         props.onConnected();
       } else {
-        // An uncertain result is never replayed. The next click reads the current revision first.
+        if (result.state === "refused" && DEFINITIVE_REFUSALS.has(result.error.code)) pending = null;
+        // For uncertain results, the next click reads the current revision first, then uses the same audit ID.
         status.set(result.state === "refused" && INVALID.has(result.error.code) ? "pm.connect.configInvalid" : "pm.connect.recheck");
       }
     } finally { if (!ended) busy.set(false); }
