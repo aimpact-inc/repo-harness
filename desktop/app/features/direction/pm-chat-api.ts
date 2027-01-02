@@ -120,7 +120,7 @@ export interface PmChat {
   readonly failure: Accessor<OperatorWriteFailure | null>;
   /** The goal in work, with the text that it started from; null when nobody edits it. */
   readonly goalDraft: Accessor<GoalDraft | null>;
-  /** The saved goal and the PM admission are separate facts. */
+  /** Null before a save. True when a PM compares the entries with the saved goal. */
   readonly goalFollowUp: Accessor<boolean | null>;
   readonly setDraft: (text: string) => void;
   readonly offerDraft: (text: string) => boolean;
@@ -395,7 +395,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       if (goal === "") return false;
       const saved = await write(() => ports.changeGoal(shown, goal), (value) => {
         goalDraft.set(null);
-        goalFollowUp.set(value.pm_accepted);
+        goalFollowUp.set(value.pm_follows);
       });
       // A refusal can mean that the page shows an old goal.
       onBoardChanged();

@@ -1,6 +1,6 @@
 import { decodePmApprovalTarget } from '../../core/board/pm-native-approval';
 import { decodePmStopTarget, decodePmUnknownDispositionTarget } from '../../core/board/pm-input-result';
-import { decodePmGoalInput, goalFingerprint } from '../../core/board/pm-goal-input';
+import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
 import { isRecord } from '../../core/evidence/is-record';
@@ -18,13 +18,15 @@ import {
   OPERATOR_PM_APPROVAL_DECIDE_ROUTE,
   OPERATOR_WHITEBOARD_GOAL_ROUTE,
   PM_CHAT_PROTOCOL,
+  WHITEBOARD_CHOICE_KIND,
   WHITEBOARD_GOAL_KIND,
   type WhiteboardGoalV1,
 } from '../../core/operator/pm-chat';
 import { readBoardText } from '../../core/operator/whiteboard';
 import { BoardEditError, goalText, replaceGoal } from '../../core/operator/whiteboard-edit';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
-import type { DirectionUnavailableReason } from '../../core/operator/direction';
+import { decodeDirectionChoice, OPERATOR_DIRECTION_CHOICE_ROUTE, type DirectionUnavailableReason } from '../../core/operator/direction';
+import type { GoalFollowUp } from '../../core/operator/whiteboard-local';
 import { DIRECTION_UNAVAILABLE } from './unavailable-responses';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { admitOperatorBody, type OperatorWriteRoute } from './write-channel';
@@ -33,7 +35,7 @@ import { OperatorWriteRefusal } from './write-run';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 
 type Refusal = { readonly status: number; readonly message: string; readonly next_action: string };
-type PmChatRefusalCode = DirectionUnavailableReason | 'goal_changed' | 'goal_invalid' | 'goal_same' | 'goal_private' | 'report_failed' | 'write_failed';
+type PmChatRefusalCode = DirectionUnavailableReason | 'goal_changed' | 'goal_invalid' | 'goal_same' | 'goal_private' | 'choice_gone';
 
 export const PM_CHAT_REFUSALS: Readonly<Record<PmChatRefusalCode, Refusal>> = Object.freeze({
   ...DIRECTION_UNAVAILABLE,
@@ -41,8 +43,7 @@ export const PM_CHAT_REFUSALS: Readonly<Record<PmChatRefusalCode, Refusal>> = Ob
   goal_same: { status: 409, message: 'The goal already says this.', next_action: 'There is nothing to change.' },
   goal_invalid: { status: 422, message: 'The whiteboard cannot hold this goal.', next_action: 'Use at most 8 short lines and 600 characters, without headings or code.' },
   goal_private: { status: 422, message: 'The goal holds a local path, an email address, a secret or a link that can hold one, and the whiteboard is as public as the repository.', next_action: 'Use public HTTPS links without credentials or session parameters.' },
-  report_failed: { status: 503, message: 'GitHub did not take the change report, so nothing was changed.', next_action: 'Check `gh auth status`, then retry.' },
-  write_failed: { status: 503, message: 'GitHub did not take the change of the whiteboard.', next_action: 'Read the whiteboard again, then retry.' },
+  choice_gone: { status: 409, message: 'This choice is made already.', next_action: 'Read the whiteboard again.' },
 });
 
 function refuse(code: PmChatRefusalCode, detail?: string): OperatorWriteRefusal {
@@ -108,9 +109,9 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
       const id = params[0]!;
       return {
         operation: 'whiteboard_goal', target: `whiteboard:${id}`, input: { repository_id: id, ...change },
-        execute: async requestId => {
+        execute: async () => {
           const signal = AbortSignal.timeout(60_000);
-          const read = await input.store.read(id, signal);
+          const read = await input.store.open(id, signal);
           if (read.state !== 'ready') throw refuse(read.reason);
           const text = boardLines(read.snapshot.issue.body);
           let current: string;
@@ -118,37 +119,52 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
           if (current !== change.before) throw refuse('goal_changed');
           if (current === goalText(change.goal)) throw refuse('goal_same');
           let result;
-          let effectStarted = false;
           try {
             result = await input.store.change(id, text, report => replaceGoal(text, change.goal, report),
-              { why: 'The owner edited the goal on the whiteboard page.', decided_by: 'owner', affects: 'The PM compares the entries with the new goal.' }, signal,
-              { begin: () => { effectStarted = true; }, report: () => { effectStarted = true; } });
+              { why: 'The owner edited the goal on the whiteboard page.', decided_by: 'owner', affects: 'The PM compares the entries with the new goal.' }, { goal: true });
           } catch (error) {
             if (error instanceof BoardEditError) throw refuse('goal_invalid', error.message);
             throw error;
           }
-          if (!result.ok && effectStarted) throw new Error('whiteboard_goal_outcome_unknown');
           if (!result.ok) throw refuse(result.code === 'changed' ? 'goal_changed' : result.code === 'same' ? 'goal_same' : result.code === 'private' ? 'goal_private' : result.code);
-          // The goal is on the board. A PM that cannot start now sees the new board with the next message.
-          const goal = readBoardText(result.text).goal.sentence;
-          let admitted = false;
-          if (input.queue) {
-            const source = decodePmGoalInput({ source:'goal', board_issue:read.snapshot.issue.number,
-              report:result.report, goal_sha256:goalFingerprint(goal) });
-            // The board write is settled; a missing queue response cannot authorize a replay of that write.
-            if (source !== null && readBoardText(result.text).goal.source === source.report) {
-              const followup = input.queue.goalOperation(id, source);
-              try { admitted = (await followup.execute(requestId)).status === 202; }
-              catch { admitted = (await followup.reconcile?.(requestId).catch(() => null))?.status === 202; }
-            }
-          }
-          const body: WhiteboardGoalV1 = { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: result.report, pm_accepted: admitted };
+          // The goal is on the board of this machine. GitHub and the PM get it after this answer.
+          input.store.send(id);
+          const body: WhiteboardGoalV1 = { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, pm_follows: input.queue !== undefined };
           return { status: 200, body: body as unknown as JsonValue };
+        },
+      };
+    },
+  }, {
+    id: 'whiteboard_choice',
+    path: OPERATOR_DIRECTION_CHOICE_ROUTE,
+    decode(fields, params) {
+      const choice = decodeDirectionChoice(fields);
+      const id = params[0]!;
+      return {
+        operation: 'whiteboard_choice', target: `whiteboard:${id}`, input: { repository_id: id, ...choice },
+        execute: async () => {
+          let found: boolean;
+          try { found = await input.store.choose(id, choice); } catch (error) {
+            if (error instanceof BoardEditError) throw refuse('goal_invalid', error.message);
+            throw error;
+          }
+          if (!found) throw refuse('choice_gone');
+          input.store.send(id);
+          return { status: 200, body: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_CHOICE_KIND } };
         },
       };
     },
   }];
 }
+
+/** Gives the PM a goal of the owner that GitHub has now. An answer that was lost is read back, so the PM gets it once. */
+export const goalFollowUp = (queue: PmSupervisorClient) => async (id: string, goal: GoalFollowUp): Promise<boolean> => {
+  const source = decodePmGoalInput({ source: 'goal', board_issue: goal.board_issue, report: goal.report, goal_sha256: goal.goal_sha256 });
+  if (source === null) return true;
+  const operation = queue.goalOperation(id, source);
+  try { return (await operation.execute(goal.id)).status === 202; }
+  catch { return (await operation.reconcile?.(goal.id).catch(() => null))?.status === 202; }
+};
 
 /** Native authenticated read-only projection from the existing Supervisor, never the old resident session. */
 export async function readPmThread(input: OperatorRead, queue: PmSupervisorClient | undefined, token: string): Promise<void> {
