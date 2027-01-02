@@ -1,6 +1,7 @@
 /** What the app already knows about an issue or a pull request of the project. */
 export interface WorkFact {
-  readonly title: string;
+  /** Absent for work of this project whose title the app did not read. */
+  readonly title?: string;
   readonly merged?: boolean;
   /** The issue that holds the whiteboard. */
   readonly board?: boolean;
@@ -38,7 +39,8 @@ export function projectWorkFacts(
     const key = githubWorkKey(pull.url);
     if (key !== null && WORK.exec(pull.url)?.[3]?.toLowerCase() === "pull") exact.set(key, { title: pull.title, merged: pull.state === "merged" });
   }
-  return result => result.number === null ? null : exact.get(result.key) ?? null;
+  const own = new Set([...issues, ...pulls].map(({ url }) => WORK.exec(url)?.[2]?.toLowerCase()));
+  return result => result.number === null ? null : exact.get(result.key) ?? (own.has(result.repository?.toLowerCase()) ? {} : null);
 }
 
 /** One card per entity. The primary link is a listed comment if any, not a claim of chronological order. */
