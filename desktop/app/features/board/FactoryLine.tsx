@@ -1,24 +1,34 @@
-import { Canvas, computed, effect, List, reduceMotion, signal, Text, token, untracked, View, type ViewRef } from "nsh";
+import { Canvas, Clipboard, computed, effect, lifecycle, List, reduceMotion, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import type { BoardDayV1, DayEventKind, DayEventV1 } from "@rh/core/board/day";
-import { dayLine, eventsUntil, LINE_STAGES, type LineCard, type LineStage } from "@rh/core/board/day-line";
-import { CopyButton } from "../../components/CommandLine";
+import { dayLine, eventsUntil, LINE_STAGES, lineMoves, type LineCard, type LineMove, type LineStage } from "@rh/core/board/day-line";
+import { PageHeader } from "../../components/PageHeader";
 import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
+import { Button, Card, DropdownMenu, DropdownMenuItem, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
+import { dayName } from "../home/home-day";
 import { PAGE_SIZE } from "./campus-layout";
 import { createDayFeeds, localDay, recordedCoverageWords, type DayRead } from "./day-api";
-import type { FactoryArtName } from "../../theme/factory-art";
+import { LIVE_CELL } from "../../theme/factory-live-art";
+import { campus as colors } from "../../theme/campus";
 import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
 import { agentOf } from "./factory-agents";
 import { FactoryCampus } from "./FactoryCampus";
 import type { BoardRepositoryOption } from "./board-api";
-import { PixelArt } from "./PixelArt";
-import { createPlayback, SPEEDS, type Speed } from "./playback";
+import { castOf } from "./line-cast";
+import { LiveAgent } from "./LiveAgent";
+import { DayStrip } from "./DayStrip";
+import { createPlayback } from "./playback";
 
 const MINUTE = 60_000;
 const DAYS_BACK = 7;
 const GAP = 8;
-const CARD_HEIGHT = 136;
+/** From this width a card has room for the cast at twice its size. */
+const WIDE_CARD = 216;
+const CARD_HEIGHT = { wide: 164, narrow: 136 } as const;
+/** Work rides the belt for this part of a moment: a little under a second at speed 1. */
+const RIDE_MS = FLIGHT_MS * 0.4;
+/** Under this, no station is slow. */
+const SLOW_MS = 30 * MINUTE;
 /** Cards of one column before and after "show all". The log has every event. */
 const FEW = 4;
 const MANY = 30;
@@ -50,44 +60,36 @@ function eventWords(event: DayEventV1): string {
   return detail ? `${words} · ${detail}` : words;
 }
 
-/** The belt over the columns. It moves with the time of the page, so it rests when the time rests. */
-function Belt(props: { readonly at: number }) {
+/** The belt over the columns. It moves with the playback and carries each part from station to station, so it rests when the time rests. */
+function Belt(props: { readonly place: number; readonly rides: readonly { readonly move: LineMove; readonly gone: number }[] }) {
   return (
     <Canvas
+      testID="line-belt"
       accessibilityElementsHidden
-      class="h-3 w-full"
+      class="h-7 w-full"
       draw={(cx, { width, height }) => {
         cx.clearRect(0, 0, width, height);
-        cx.fillStyle = token("border");
-        cx.fillRect(0, 0, width, 2);
-        cx.fillRect(0, height - 2, width, 2);
+        const top = height - 10;
         cx.fillStyle = token("inactive");
-        const shift = reduceMotion() ? 0 : (props.at / MINUTE) % 16;
-        for (let x = shift - 16; x < width; x += 16) cx.fillRect(x, 4, 8, height - 8);
-      }}
-    />
-  );
-}
-
-/** One mark for each event, over the rail of the slider. Failures and merges are taller. */
-function Marks(props: { readonly events: readonly DayEventV1[]; readonly from: number; readonly to: number }) {
-  return (
-    <Canvas
-      testID="line-marks"
-      accessibilityElementsHidden
-      class="h-4 w-full"
-      draw={(cx, { width, height }) => {
-        cx.clearRect(0, 0, width, height);
-        const span = Math.max(1, props.to - props.from);
-        const strong = (kind: DayEventKind) => kind === "check_failed" || kind === "review_returned" ? "destructive" : kind === "merged" ? "success" : null;
-        for (const pass of [false, true]) {
-          for (const event of props.events) {
-            const color = strong(event.kind);
-            if ((color !== null) !== pass) continue;
-            cx.fillStyle = token(color ?? "inactive");
-            const tall = pass ? height : height / 2;
-            cx.fillRect(Math.min(width - 1, ((Date.parse(event.at) - props.from) / span) * width), height - tall, 1, tall);
-          }
+        cx.fillRect(0, top, width, 10);
+        cx.fillStyle = token("border");
+        cx.fillRect(0, top, width, 2);
+        cx.fillStyle = token("background");
+        const shift = reduceMotion() ? 0 : Math.round(props.place * 0.06) % 16;
+        for (let x = shift - 16; x < width; x += 16) cx.fillRect(x, top + 5, 8, 2);
+        if (reduceMotion()) return;
+        const stop = (stage: LineStage) => ((LINE_STAGES.indexOf(stage) + 0.5) * width) / LINE_STAGES.length;
+        for (const { move: ride, gone } of props.rides) {
+          const start = ride.from === null ? -16 : stop(ride.from);
+          const x = Math.round(start + (stop(ride.to) - start) * gone);
+          const part = (fill: string, left: number, y: number, w: number, h: number) => {
+            cx.fillStyle = fill;
+            cx.fillRect(x + left, top - 16 + y, w, h);
+          };
+          part(colors.edge, -10, 0, 20, 16);
+          part(colors.repositories[0], -8, 2, 16, 12);
+          part(colors.warm, -8, 2, 16, 2);
+          part(colors.paper, -2, 2, 4, 12);
         }
       }}
     />
@@ -98,26 +100,27 @@ function LineCardView(props: {
   readonly card: LineCard;
   readonly now: number;
   readonly at: number;
+  /** How long ago the card came to its place, in the time of the show. */
+  readonly age: number;
   readonly followed: number | null;
+  readonly wide: boolean;
+  /** The card is in the window. */
+  readonly awake: boolean;
+  /** Nothing waits longer on the line. */
+  readonly slowest: boolean;
   readonly onPress: () => void;
 }) {
   let card: ViewRef | undefined;
-  const agent = () => agentOf(props.card.agent);
-  const art = (): FactoryArtName | null => {
-    if (props.card.blocked !== null) return "bug";
-    const name = agent()?.art ?? null;
-    return name === "claude" && props.card.stage === "review" ? "claudeReview" : name;
-  };
-  const elapsed = () => props.at - Date.parse(props.card.since);
-  const launching = computed(() => props.card.stage === "merged" && elapsed() >= 0 && elapsed() < FLIGHT_MS);
+  const cast = computed(() => castOf(props.card, props.at, props.age), { equals: (a, b) => a.name === b.name && a.reviews === b.reviews && a.art === b.art && a.action === b.action });
+  const scale = () => (props.wide ? 2 : 1);
+  const launching = computed(() => props.card.stage === "merged" && props.age < FLIGHT_MS);
   const reason = () =>
     props.card.blocked === "check_failed" ? t("line.blocked.check", { checks: props.card.checks ?? "" })
     : props.card.blocked === "review_returned" ? t("line.blocked.review") : null;
   const who = () => {
-    if (props.card.stage === "merged") return t("line.stage.merged");
-    const name = agent()?.name;
-    if (name === undefined) return t("line.agent.unknown");
-    return props.card.stage === "review" ? t("line.agent.review", { name }) : name;
+    const { name, reviews } = cast();
+    if (name === null) return props.card.stage === "merged" ? "" : t("line.agent.unknown");
+    return reviews ? t("line.agent.review", { name }) : name;
   };
   const age = () => ageWords(props.card.since, Math.max(props.now, Date.parse(props.card.since)));
   return (
@@ -138,25 +141,34 @@ function LineCardView(props: {
         props.card.blocked !== null ? "border-destructive" : props.followed === props.card.pull_request ? "border-primary" : "border-hairline"
       } ${props.followed !== null && props.followed !== props.card.pull_request ? "opacity-30" : "opacity-100"} transition-opacity duration-200 motion-reduce:transition-none`}
     >
-      <View class={`flex-1 flex-row items-center gap-1 p-2 hover:bg-accent/30 active:bg-accent/50 ${motion.color}`}>
-        <View class="h-full min-w-0 flex-1 justify-between gap-1">
-          <View class="gap-1">
-            <View class="flex-row items-center justify-between gap-1">
-              <Text class="font-mono text-xs text-muted-foreground">{`#${props.card.pull_request}`}</Text>
-              <Text class="shrink-0 text-xs text-muted-foreground tabular-nums">{age()}</Text>
-            </View>
-            <Text class="text-sm font-medium text-foreground line-clamp-2">{props.card.title}</Text>
+      <View class={`relative flex-1 justify-between gap-1 p-2 hover:bg-accent/30 active:bg-accent/50 ${motion.color}`}>
+        <View class="gap-1">
+          <View class="flex-row items-center justify-between gap-1">
+            <Text class="font-mono text-xs text-muted-foreground">{`#${props.card.pull_request}`}</Text>
+            <Text class={`shrink-0 text-xs tabular-nums ${props.slowest ? "font-semibold text-warning-text" : "text-muted-foreground"}`}>{age()}</Text>
           </View>
-          <View class="min-h-8 flex-row items-end gap-2">
-            <If when={art()}>{(name) => <PixelArt name={name()} testID={`line-art-${props.card.pull_request}-${name()}`} />}</If>
-            <View class="min-w-0 flex-1">
-              <If when={reason()}>{(words) => <Text class="text-xs text-danger-text line-clamp-2">{words()}</Text>}</If>
-              <Text class="text-xs text-muted-foreground line-clamp-1">{who()}</Text>
-            </View>
-          </View>
+          <Text class="text-sm font-medium text-foreground line-clamp-2">{props.card.title}</Text>
+        </View>
+        <View class="items-end" style={{ paddingLeft: LIVE_CELL.width * scale() - 8 }}>
+          <If when={!launching()}>
+            <If when={reason()}>{(words) => <Text class="text-right text-xs text-danger-text line-clamp-2">{words()}</Text>}</If>
+            <Text class="text-right text-xs text-muted-foreground line-clamp-2">{who()}</Text>
+          </If>
+        </View>
+        <View class="absolute bottom-0 left-0">
+          <LiveAgent
+            testID={`line-art-${props.card.pull_request}-${cast().art}-${cast().action}`}
+            name={cast().art}
+            action={cast().action}
+            seed={props.card.pull_request}
+            scale={scale()}
+            awake={props.awake}
+          />
         </View>
         <If when={launching()}>
-          <MergeRocket elapsed={elapsed()} testID={`line-rocket-${props.card.pull_request}`} />
+          <View class="absolute bottom-0 right-1">
+            <MergeRocket elapsed={props.age} testID={`line-rocket-${props.card.pull_request}`} />
+          </View>
         </If>
       </View>
     </View>
@@ -169,10 +181,14 @@ export function FactoryLine(props: {
   readonly repositoryId: string | null;
   readonly repositories: readonly BoardRepositoryOption[];
   readonly campus: boolean;
-  readonly onLine: () => void;
+  /** The moment to stop at, in milliseconds. Null is the latest record. */
+  readonly start: number | null;
+  readonly onCampus: (campus: boolean) => void;
+  readonly onHome: () => void;
 }) {
+  const dayOf = (at: number | null) => (at === null || localDay(at) >= localDay(Date.now()) ? null : localDay(at));
   /** Null is today. */
-  const date = signal<string | null>(null);
+  const date = signal<string | null>(untracked(() => dayOf(props.start)));
   const followed = signal<number | null>(null);
   const all = signal(false);
   const width = signal(0);
@@ -208,7 +224,7 @@ export function FactoryLine(props: {
     selected.set(id);
     full.set(false);
     followed.set(pr ?? null);
-    props.onLine();
+    props.onCampus(false);
   };
   effect(() => {
     const campus = props.campus;
@@ -225,6 +241,15 @@ export function FactoryLine(props: {
     });
   });
 
+  // The page opens at the chosen moment as soon as its day is read. After that the time belongs to the reader.
+  let opening = untracked(() => props.start);
+  effect(() => {
+    if (timeline() === null || opening === null) return;
+    const at = opening;
+    opening = null;
+    untracked(() => play.seek(at));
+  });
+
   const count = computed(() => (props.campus || day() === null ? 0 : eventsUntil(day()!, play.at())));
   const cards = computed(() => (props.campus || day() === null ? [] : dayLine(day()!, count())));
   const columns = computed(() => new Map(LINE_STAGES.map((stage) => [stage, cards().filter((card) => card.stage === stage)])));
@@ -234,6 +259,37 @@ export function FactoryLine(props: {
   );
   const rows = computed(() => Math.max(1, ...placed().map((place) => place.row + 1)));
   const step = () => (width() + GAP) / LINE_STAGES.length;
+  const wide = () => step() - GAP >= WIDE_CARD;
+  const cardHeight = () => (wide() ? CARD_HEIGHT.wide : CARD_HEIGHT.narrow);
+
+  /** The work that has waited longest at its station, and so where the line is slow. */
+  const slowest = computed(() => {
+    const first = cards().filter((card) => card.stage !== "merged").sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0];
+    return first !== undefined && ageNow() - Date.parse(first.since) >= SLOW_MS ? first : null;
+  });
+  const moves = computed(() => (props.campus || day() === null ? [] : lineMoves(day()!)));
+  const rides = computed(() => {
+    return moves().map((move) => ({ move, gone: play.age(Date.parse(move.at)) / RIDE_MS })).filter(({ gone }) => gone >= 0 && gone < 1);
+  });
+
+  /** The part of the board that is in the window. Cards outside it stand still. */
+  let board: ViewRef | undefined;
+  const seen = signal({ top: 0, bottom: Number.MAX_SAFE_INTEGER });
+  effect(() => {
+    if (props.campus || day() === null || lifecycle() === "background" || reduceMotion()) return;
+    const look = async (): Promise<void> => {
+      const place = await board?.measure();
+      if (!place) return;
+      const next = { top: -place.pagePosition.y, bottom: windowSize().height - place.pagePosition.y };
+      untracked(() => { if (next.top !== seen().top || next.bottom !== seen().bottom) seen.set(next); });
+    };
+    const timer = setInterval(() => void look(), 500);
+    return () => clearInterval(timer);
+  });
+  const awake = (row: number) => {
+    const top = row * (cardHeight() + GAP);
+    return top + cardHeight() > seen().top && top < seen().bottom;
+  };
   const hidden = computed(() => cards().length - placed().length);
 
   /** The events of this day. Earlier ones only give the state at its start. */
@@ -250,7 +306,6 @@ export function FactoryLine(props: {
   const titles = computed(() => new Map(day()?.pull_requests.map((pr) => [pr.number, pr.title])));
   /** Ages move in steps while the time plays, so that they do not change on each step. */
   const ageNow = computed(() => (play.playing() ? Math.floor(play.at() / (10 * MINUTE)) * 10 * MINUTE : play.at()));
-  const clock = computed(() => localTimeWords(play.at(), play.at()));
   const cut = computed(() => (day()?.missing ?? []).filter((gap) => gap.reason === "truncated"));
 
   const chosen = () => date() ?? localDay(Date.now());
@@ -258,6 +313,13 @@ export function FactoryLine(props: {
     const [year, month, number] = chosen().split("-").map(Number);
     const next = localDay(new Date(year!, month! - 1, number! - days).getTime());
     date.set(next >= localDay(Date.now()) ? null : next);
+  };
+  const project = () => props.repositories.find((r) => r.id === current())?.label ?? "";
+  const copied = signal<"copied" | "failed" | null>(null);
+  const copy = async (snapshot: BoardDayV1): Promise<void> => {
+    const done = await Clipboard.writeText(recordedActivitySummary(snapshot, read().state === "stale", project())).catch(() => "failed" as const);
+    copied.set(done === "failed" ? "failed" : "copied");
+    setTimeout(() => copied.set(null), 1800);
   };
 
   return (
@@ -268,40 +330,57 @@ export function FactoryLine(props: {
         if (event.key === "Escape") { full.set(false); followed.set(null); }
       }}
     >
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Button size="icon-sm" variant="ghost" testID="line-day-back" accessibilityLabel={t("line.day.back")} disabled={chosen() <= localDay(Date.now(), DAYS_BACK)} onPress={() => back(1)}>
-          <Icon name="chevron-left" />
-        </Button>
-        <Text testID="line-day" class="text-sm font-medium text-foreground tabular-nums">{date() ?? t("line.day.today")}</Text>
-        <Button size="icon-sm" variant="ghost" testID="line-day-next" accessibilityLabel={t("line.day.next")} disabled={date() === null} onPress={() => back(-1)}>
-          <Icon name="chevron-right" />
-        </Button>
-        <View class="flex-1" />
-        <If when={!props.campus}>
-          <Text testID="line-preview" class="text-xs text-warning-text">{t("line.preview")}</Text>
-          <Text testID="line-repo" class="text-sm font-medium text-foreground">{props.repositories.find((r) => r.id === current())?.label ?? ""}</Text>
-          <If when={day()}>{snapshot => <CopyButton testID="line-copy-summary" label={t("factory.replay.copy")}
-            value={recordedActivitySummary(snapshot(), read().state === "stale", props.repositories.find(r => r.id === current())?.label ?? snapshot().repository)} />}</If>
-        </If>
-        <If when={props.campus}>
-          <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.update((v) => !v)}>
-            {t(full() ? "campus.exit" : "campus.full")}
-          </Button>
-        </If>
-        <If when={followed()}>
-          {(number) => (
-            <Button size="sm" variant="secondary" testID="line-unfollow" onPress={() => followed.set(null)}>
-              {t("line.follow.stop", { number: number() })}
-            </Button>
-          )}
-        </If>
-      </View>
+      <If when={!full()}>
+        <PageHeader
+          title={props.campus ? t("factory.mode.replay") : project()}
+          titleID="line-repo"
+          actions={<View class="flex-row flex-wrap items-center justify-end gap-2">
+            <If when={followed()}>
+              {(number) => (
+                <Button size="sm" variant="secondary" testID="line-unfollow" onPress={() => followed.set(null)}>
+                  {t("line.follow.stop", { number: number() })}
+                </Button>
+              )}
+            </If>
+            <Tabs value={props.campus ? "campus" : "line"} onValueChange={(next) => props.onCampus(next === "campus")}>
+              <TabsList accessibilityLabel={t("board.view.label")}>
+                <TabsTrigger value="campus" testID="board-view-campus">{t("board.view.campus")}</TabsTrigger>
+                <TabsTrigger value="line" testID="board-view-line">{t("board.view.line")}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <If when={props.campus}>
+              <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.set(true)}>{t("campus.full")}</Button>
+            </If>
+            <Button testID="replay-home" variant="outline" size="sm" onPress={() => props.onHome()}>{t("factory.replay.home")}</Button>
+            <If when={props.campus ? null : day()}>
+              {(snapshot) => (
+                <DropdownMenu
+                  align="end"
+                  trigger={<Button size="icon-sm" variant="ghost" testID="line-menu" accessibilityLabel={t(copied() === null ? "line.menu" : copied() === "copied" ? "copy.copied" : "copy.failed")}>
+                    <Icon name={copied() === null ? "ellipsis" : copied() === "copied" ? "check" : "x"} />
+                  </Button>}
+                >
+                  <DropdownMenuItem testID="line-copy-summary" icon="copy" onSelect={() => void copy(snapshot())}>{t("factory.replay.copy")}</DropdownMenuItem>
+                </DropdownMenu>
+              )}
+            </If>
+          </View>}
+        />
+      </If>
+      <If when={full()}>
+        <Button size="sm" variant="outline" testID="campus-full" class="self-end" onPress={() => full.set(false)}>{t("campus.exit")}</Button>
+      </If>
+      <DayStrip
+        play={play} events={today()} name={dayName(chosen(), Date.now()).words} isToday={date() === null} ready={timeline() !== null}
+        onBack={chosen() <= localDay(Date.now(), DAYS_BACK) ? null : () => back(1)}
+        onNext={date() === null ? null : () => back(-1)}
+      />
 
-      <If when={!props.campus && day() !== null}>
-        <Text testID="line-recorded-coverage" class="text-xs text-muted-foreground">{recordedCoverageWords(day()!)}</Text>
+      <If when={!props.campus && (day()?.missing.some((gap) => gap.source === "writers" && gap.reason === "not_read") ?? false)}>
+        <Text testID="line-no-workers" class="text-xs text-muted-foreground">{t("line.noWorkers")}</Text>
       </If>
       <If when={props.campus}>
-        <FactoryCampus repositories={visibleRepositories()} totalRepositories={props.repositories.length} page={visiblePage()} pages={campusPages()} onPage={campusPage.set} reads={reads()} at={play.at()} full={full()} enter={enter} words={eventWords} />
+        <FactoryCampus repositories={visibleRepositories()} totalRepositories={props.repositories.length} page={visiblePage()} pages={campusPages()} onPage={campusPage.set} reads={reads()} at={play.at()} age={play.age} full={full()} enter={enter} words={eventWords} />
       </If>
       <If
         when={timeline()}
@@ -321,47 +400,10 @@ export function FactoryLine(props: {
         }
       >
         <View class="gap-4">
-          <View class="gap-2">
-            <View class="flex-row flex-wrap items-center gap-3">
-              <Button size="sm" testID="line-play" onPress={play.toggle}>
-                <Icon name={play.playing() ? "pause" : "play"} />
-                {play.playing() ? t("line.pause") : t("line.play")}
-              </Button>
-              <Text testID="line-clock" class="w-14 font-mono text-base font-semibold text-foreground tabular-nums">{clock()}</Text>
-              <Button size="sm" variant="outline" testID="line-live" selected={play.atEnd()} onPress={play.live}>
-                {date() === null ? t("line.latest") : t("line.end")}
-              </Button>
-              <Tabs value={String(play.speed())} onValueChange={(value) => play.speed.set(Number(value) as Speed)}>
-                <TabsList accessibilityLabel={t("line.speed")}>
-                  {SPEEDS.map((speed) => <TabsTrigger value={String(speed)}>{`${speed}×`}</TabsTrigger>)}
-                </TabsList>
-              </Tabs>
-              <View class="flex-1" />
-              <If when={read().state === "stale"}>
-                <Text testID="line-stale" class="text-xs text-muted-foreground">{t("line.stale")}</Text>
-              </If>
-              <Text testID="line-read-at" class="text-xs text-muted-foreground">
-                {t("line.readAt", { time: localTimeWords(timeline()!.observed_at, Date.now()) })}
-              </Text>
-            </View>
-            <View>
-              <Marks events={today()} from={play.from()} to={play.to()} />
-              <Slider
-                testID="line-time"
-                accessibilityLabel={t("line.time")}
-                min={0}
-                max={Math.max(1, Math.ceil((play.to() - play.from()) / MINUTE))}
-                value={Math.ceil((play.at() - play.from()) / MINUTE)}
-                onChange={(value) => {
-                  play.dragging.set(true);
-                  play.seek(play.from() + Number(value) * MINUTE);
-                }}
-                onChangeEnd={() => play.dragging.set(false)}
-              />
-            </View>
-          </View>
-
           <If when={!props.campus}>
+            <If when={read().state === "stale"}>
+              <Text testID="line-stale" class="text-xs text-muted-foreground">{t("line.stale")}</Text>
+            </If>
             <If when={cut().length > 0}>
               <Text testID="line-cut" class="text-xs text-warning-text">
                 {cut().some((gap) => gap.pull_request === null) ? t("line.cut.day") : t("line.cut.some", { count: new Set(cut().map((gap) => gap.pull_request)).size })}
@@ -371,17 +413,23 @@ export function FactoryLine(props: {
             <View class="gap-2">
               <View class="flex-row gap-2">
                 {LINE_STAGES.map((stage: LineStage) => (
-                  <View class="min-w-0 flex-1 flex-row items-center justify-between gap-1 px-1">
-                    <Text class="text-sm font-semibold text-foreground line-clamp-1">{t(`line.stage.${stage}` as OperatorMessageKey)}</Text>
+                  <View class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-md px-2 py-1 ${slowest()?.stage === stage ? "bg-warning/15" : ""} ${motion.color}`}>
+                    <Text class="shrink-0 text-sm font-semibold text-foreground line-clamp-1">{t(`line.stage.${stage}` as OperatorMessageKey)}</Text>
+                    <View class="min-w-0 flex-1">
+                      <If when={slowest()?.stage === stage ? slowest() : null}>
+                        {(card) => <Text testID={`line-slowest-${stage}`} class="text-xs font-medium text-warning-text line-clamp-1">{t("line.slowest", { age: ageWords(card().since, ageNow()) })}</Text>}
+                      </If>
+                    </View>
                     <Text testID={`line-count-${stage}`} class="text-sm text-muted-foreground tabular-nums">{String(columns().get(stage)!.length)}</Text>
                   </View>
                 ))}
               </View>
-              <Belt at={play.at()} />
+              <Belt place={play.place()} rides={rides()} />
               <View
                 testID="line-board"
                 class="relative"
-                style={{ height: rows() * (CARD_HEIGHT + GAP) - GAP }}
+                ref={(view: ViewRef) => { board = view; }}
+                style={{ height: rows() * (cardHeight() + GAP) - GAP }}
                 onLayout={({ bounds }) => width.set(bounds.size.width)}
               >
                 <If when={cards().length === 0}>
@@ -393,15 +441,19 @@ export function FactoryLine(props: {
                       <View
                         class={`absolute left-0 top-0 ${play.dragging() ? "" : "transition-transform duration-500 ease-in-out motion-reduce:transition-none"}`}
                         style={{
-                          width: step() - GAP, height: CARD_HEIGHT,
-                          transform: [{ translateX: place().column * step() }, { translateY: place().row * (CARD_HEIGHT + GAP) }],
+                          width: step() - GAP, height: cardHeight(),
+                          transform: [{ translateX: place().column * step() }, { translateY: place().row * (cardHeight() + GAP) }],
                         }}
                       >
                         <LineCardView
                           card={place().card}
                           now={ageNow()}
                           at={play.at()}
+                          age={play.age(Date.parse(place().card.since))}
                           followed={followed()}
+                          wide={wide()}
+                          awake={awake(place().row)}
+                          slowest={slowest()?.pull_request === place().card.pull_request}
                           onPress={() => followed.update((now) => (now === place().card.pull_request ? null : place().card.pull_request))}
                         />
                       </View>

@@ -84,6 +84,26 @@ export function boardRepository(item: string | null): string | null {
 /** Home opens recorded playback; the ordinary board/factory stays live. */
 export const BOARD_REPLAY_LOCATION: WorkspaceLocation = { workspace: "board", module: null, item: "replay" };
 
+/** One project's line of a recorded day, stopped at a moment. */
+export interface ReplayPlace {
+  readonly repository_id: string;
+  /** Milliseconds since 1970. */
+  readonly at: number;
+}
+
+const MOMENT = /^[1-9][0-9]{12}$/u;
+
+export function replayLocation(place: ReplayPlace): WorkspaceLocation {
+  return { workspace: "board", module: null, item: `replay/${place.repository_id}/${Math.round(place.at)}` };
+}
+
+export function replayPlace(item: string | null): ReplayPlace | null {
+  const [name, repository_id = "", at = "", ...rest] = item?.split("/") ?? [];
+  return name === "replay" && rest.length === 0 && REGISTERED_REPOSITORY_ID.test(repository_id) && MOMENT.test(at)
+    ? { repository_id, at: Number(at) }
+    : null;
+}
+
 export function boardRepositoryLocation(repository_id: string): WorkspaceLocation {
   return { workspace: "board", module: null, item: repository_id };
 }
@@ -143,6 +163,8 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
     if (parameter === "replay" && rest.length === 0) return BOARD_REPLAY_LOCATION;
     if (rest.length === 0 && REGISTERED_REPOSITORY_ID.test(parameter)) return boardRepositoryLocation(parameter);
     const item = [parameter, ...rest].join("/");
+    const replay = replayPlace(item);
+    if (replay !== null) return replayLocation(replay);
     const place = boardPlace(item);
     return place === null ? DEFAULT_LOCATION : boardLocation(place);
   }

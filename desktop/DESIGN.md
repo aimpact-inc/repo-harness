@@ -135,9 +135,11 @@ of the local service, `GET /api/v1/factory/day`, which uses only records on this
 computer. It never reads GitHub, and it has no read for each project.
 
 The replay with every step is a separate destination (`#board/replay`), not a
-mode of the live factory. It has one card per PR, a shared date/cursor for
+mode of the live factory. `#board/replay/<repository>/<milliseconds>` opens the
+Line of one project at one moment, and a press on a building during the replay
+of Home goes there. It has one card per PR, a shared date/cursor for
 historical Line and Campus, and explicit local copy of the selected day's
-summary. Source IDs deduplicate events; merge is not release, a failed check
+summary in the menu of the page. Source IDs deduplicate events; merge is not release, a failed check
 or same-commit rerun is not rework, and issue-only startup does not prove an
 exact PR start. Unknown sources and stale results remain visible in text. Do
 not replace actual status with motion, or introduce an additional state store.
@@ -163,12 +165,31 @@ map fixtures do not prove either historical metric.
 
 ### Recorded Line motion inventory (`app/features/board/`: `FactoryLine`)
 
-One repository, one selected day, one card for each pull request. Motion comes
-only from an observed event or the playback cursor.
+One repository, one selected day, one card for each pull request. The place of
+a card and every journey come only from a recorded event or the playback cursor.
+
+- **One row of controls** (`DayStrip.tsx`) holds the day, play, the clock, the
+  time line, back to now and the speed. Its words, marks and reel are those of
+  Home: the strip starts just before the first record of the day, and a day
+  plays in at most 26 seconds at speed 1.
+- **The cast lives on the cards** (`LiveAgent.tsx`, `line-cast.ts`). The agent
+  that a record names stands on its card and does what the records say: works,
+  tests, reviews, is stuck or has nothing to do. Two hours without a record end
+  the action. Without a name the part itself stands there, never an agent.
+- **The pictures** are one pixel sheet for each agent
+  (`assets/factory/live/*.png`, times in `theme/factory-live-art.ts`), beside
+  the still tiles of `theme/factory-art.ts`. They show at 1 or 2 times their
+  size, never at a size between.
+- **Motion costs no read.** All agents change their picture on one beat of 50
+  ms, rest between rounds, and stand still on a card outside the window, in a
+  hidden window and with reduced motion.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| List / Line switch, speed | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| Campus / Line switch | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| The agent on a card | Its frames play in place, with a rest between rounds. A new record changes the action at once | One still frame of the action |
+| Work changes its station | A part rides the belt from station to station for 0.8 seconds at 1× | No part |
+| The slowest station | The heading of the station with the oldest open card turns to `warning` and says for how long, from 30 minutes on | Identical |
 | A card changes its stage or its row | One keyed layer: `transition-transform duration-500 ease-in-out` from place to place. No transition during a drag of the time, and no transition on the first place | `motion-reduce:transition-none`: the card cuts to its place |
 | A card arrives or leaves | Instant. Its place is its stage | Identical |
 | A check fails or a review returns the work | Instant: the border and the reason turn to `destructive`, and the bug stands on the card | Identical |
@@ -178,7 +199,7 @@ only from an observed event or the playback cursor.
 | Campus | Drag to pan. Zoom and fit snap to device pixels. Full screen keeps the same clock. | Identical |
 | A handoff or merge | A crate follows the track or a rocket leaves the pad. Smoke and working characters move with the playback cursor only. | Show the destination, a still worker and a still rocket |
 | The time moves | The slider thumb, the clock and the belt follow the time (20 steps a second). No easing: the value changes all the time | The belt rests. The thumb and the clock still move, because they are the time |
-| A card enters Merged | A pixel rocket fires and lifts off in the card over 48 playback minutes (2 seconds at 1×). Pause and seek use the same clock as the belt. | The rocket stays on the pad |
+| A card enters Merged | A pixel rocket fires and lifts off in the card for 2 seconds at 1×. Pause and seek use the same clock as the belt. | The rocket stays on the pad |
 | The user drags the time | The thumb follows the pointer 1:1, and the cards cut to their places | Identical |
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |

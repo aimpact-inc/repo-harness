@@ -4,6 +4,7 @@ import {
   boardRepositoryLocation,
   boardLocation,
   boardPlace,
+  replayPlace,
   type BoardPlace,
   type WorkspaceLocation,
 } from "../../api/location";
@@ -148,7 +149,7 @@ export interface BoardPageProps {
 
 export function BoardPage(props: BoardPageProps) {
   return (
-    <If when={props.locationItem === "replay"} else={<LiveBoardPage {...props} />}>
+    <If when={props.locationItem === "replay" || replayPlace(props.locationItem) !== null} else={<LiveBoardPage {...props} />}>
       <RecordedBoardPage {...props} />
     </If>
   );
@@ -158,19 +159,16 @@ export function BoardPage(props: BoardPageProps) {
 function RecordedBoardPage(props: BoardPageProps) {
   const campus = signal(false);
   const repositories = computed(() => props.repositories.map(r => ({ id: r.repository_id, label: r.display_name || r.repository_id })));
-  const selected = computed(() => boardListRepository(repositories(), props.selectedRepoId));
+  const place = computed(() => replayPlace(props.locationItem));
+  const selected = computed(() => repositories().find((r) => r.id === place()?.repository_id)?.id ?? boardListRepository(repositories(), props.selectedRepoId));
+  const home = () => props.onOpen({ workspace: "home", module: null, item: null });
   return (
     <Scroll testID="board-replay-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <PageHeader title={t("factory.mode.replay")} actions={<Button testID="replay-home" variant="outline" size="sm"
-        onPress={() => props.onOpen({ workspace: "home", module: null, item: null })}>{t("factory.replay.home")}</Button>} />
-      <Tabs value={campus() ? "campus" : "line"} onValueChange={next => campus.set(next === "campus")}>
-        <TabsList accessibilityLabel={t("board.view.label")}>
-          <TabsTrigger value="campus" testID="board-view-campus">{t("board.view.campus")}</TabsTrigger>
-          <TabsTrigger value="line" testID="board-view-line">{t("board.view.line")}</TabsTrigger>
-        </TabsList>
-      </Tabs>
-      <If when={selected() !== null} else={<BoardEmpty title={t("home.problem.none")} body={t("home.problem.none.body")} />}>
-        <FactoryLine origin={props.origin} repositoryId={selected()} repositories={repositories()} campus={campus()} onLine={() => campus.set(false)} />
+      <If when={selected() !== null} else={<View class="gap-4">
+        <PageHeader title={t("factory.mode.replay")} actions={<Button testID="replay-home" variant="outline" size="sm" onPress={home}>{t("factory.replay.home")}</Button>} />
+        <BoardEmpty title={t("home.problem.none")} body={t("home.problem.none.body")} />
+      </View>}>
+        <FactoryLine origin={props.origin} repositoryId={selected()} repositories={repositories()} campus={campus()} start={place()?.at ?? null} onCampus={campus.set} onHome={home} />
       </If>
     </Scroll>
   );

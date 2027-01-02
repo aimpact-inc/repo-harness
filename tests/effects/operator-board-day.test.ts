@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
 import { projectBoardDay, type BoardDayV1, type DayPullRequestV1, type DayEventV1 } from '../../src/core/board/day';
-import { dayLine, eventsUntil } from '../../src/core/board/day-line';
+import { dayLine, eventsUntil, lineMoves } from '../../src/core/board/day-line';
 import { decodeBoardDay, decodeBoardDayView } from '../../src/core/operator/board-day';
 import { BOARD_DAY_REREAD_MS, createBoardDayCache } from '../../src/effects/operator/board-day-cache';
 
@@ -67,6 +67,24 @@ describe('the Line of one day', () => {
     expect(dayLine(value, 4)).toMatchObject([{ agent: 'codex', blocked: null }]);
     expect(dayLine(value, 5)).toMatchObject([{ agent: 'codex', blocked: 'check_failed', checks: 'Required / CI' }]);
     expect(dayLine(value, 6)).toMatchObject([{ agent: null }]);
+  });
+
+  test('the worker stays with the card, and an activity ends with the next record of its kind', () => {
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): DayEventV1 => ({
+      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail,
+    });
+    const B = 'b'.repeat(40);
+    const value = { ...day([pull(1)]), events: [
+      event(8, 'opened', null), event(9, 'work_started', null, 'codex'), event(10, 'commit_observed', A), event(11, 'check_started', A),
+      event(12, 'check_failed', A, 'Required / CI'), event(13, 'commit_observed', B), event(14, 'check_passed', B), event(15, 'review_started', B, 'claude'),
+      event(16, 'review_passed', B, 'claude'), event(17, 'merged', null),
+    ] };
+    const cards = value.events.map((_, index) => dayLine(value, index + 1)[0]!);
+    expect(cards.map(card => card.activity?.name ?? null)).toEqual([null, 'working', null, 'testing', null, null, null, 'reviewing', null, null]);
+    expect(cards.map(card => card.maker)).toEqual([null, ...Array<string>(9).fill('codex')]);
+    expect(lineMoves(value).map(move => [move.from, move.to, move.at])).toEqual([
+      [null, 'build', at(8)], ['build', 'test', at(11)], ['test', 'build', at(13)], ['build', 'review', at(15)], ['review', 'merged', at(17)],
+    ]);
   });
 
   test('a closed pull request leaves the line, and a blocked card comes first', () => {
