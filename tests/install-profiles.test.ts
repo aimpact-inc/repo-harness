@@ -2291,7 +2291,12 @@ describe('skill projection ownership', () => {
     recordPluginSelection(env, kind === 'pi' ? ['pi'] : []);
     const statePath = installStateFixturePath(env);
     const state = JSON.parse(readFileSync(statePath, 'utf8'));
-    writeFileSync(statePath, JSON.stringify({ ...state, core: { ...state.core, version: '0.46.0' } }));
+    // The old journal and every recorded installed plugin belong to the same released 0.46 snapshot.
+    // Do not derive a historical install-state version from this candidate's package version.
+    writeFileSync(statePath, JSON.stringify({ ...state,
+      core: { ...state.core, version: '0.46.0' },
+      plugins: kind === 'pi' ? [{ id: 'pi', version: '0.46.0' }] : [],
+    }));
     const owned = kind === 'pi' ? join(env.HOME!, '.pi/agent/settings.json') : join(env.HOME!, '.codex/rules/english.md');
     if (kind === 'pi') {
       const source = 'npm:pi-antigravity-acp-provider@0.1.23';
