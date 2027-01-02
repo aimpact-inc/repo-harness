@@ -75,7 +75,16 @@ export async function readPmTurnContext(options: PmTurnContextReaders, id: strin
   const unavailable = read?.state === 'unavailable' ? read.reason : 'direction_invalid';
   if (!snapshot && !incomplete) throw new PmChatError(unavailable);
   if (workResult.status === 'rejected' && !incomplete) throw workResult.reason;
-  const facts = workResult.status === 'fulfilled' ? workResult.value : 'Work observations unavailable. Do not infer current work or completion.';
+  const waiting = (snapshot?.local?.choices ?? []).map(({ kind, mine, theirs }) => {
+    const words = (side: typeof mine) => (side === null ? 'taken off' : JSON.stringify([side.id, side.title, side.text].filter(Boolean).join(' ')));
+    if (kind === 'not_answered') return `- On the board here. GitHub did not say whether it has the report: ${words(mine)}`;
+    return kind === 'both_changed' ? `- Changed here and on GitHub. On the board: ${words(theirs)}. Waiting: ${words(mine)}` : '- A change that the public board cannot hold.';
+  });
+  const work = workResult.status === 'fulfilled' ? workResult.value : 'Work observations unavailable. Do not infer current work or completion.';
+  const unsent = snapshot?.local?.waiting ?? 0;
+  const facts = [work,
+    ...(unsent === 0 ? [] : [`The newest ${unsent} change(s) of the whiteboard are only on this computer. GitHub does not have them yet, so nobody else sees them.`]),
+    ...(waiting.length === 0 ? [] : [`Words that wait for the owner's choice on the whiteboard page:\n${waiting.join('\n')}`])].join('\n\n');
   const text = snapshot === null ? 'Whiteboard unavailable. No current board contents were observed.' : boardLines(snapshot.issue.body);
   // A board with a fault can still be repaired in the conversation; it has no entries to quote.
   let board: DirectionBoard | null = null;

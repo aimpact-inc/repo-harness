@@ -87,6 +87,23 @@ interface Section {
   readonly graph: { readonly line: number; readonly text: string }[];
 }
 
+/** The entry or the note of one item of a board, without a check against the rest of the board. */
+export function readBoardItem(text: string): { readonly entry: BoardEntry } | { readonly note: BoardNote } | null {
+  const [first, ...rest] = text.split('\n');
+  const entry = ENTRY.exec(first!);
+  if (entry) {
+    const [, , id, decider, assumed, , parent, title, source, sentence] = entry;
+    return { entry: {
+      id: id!, standing: decider ? 'decided' : assumed ? 'assumed' : 'open', ...(decider ? { decidedBy: decider === 'Owner' ? 'owner' as const : 'pm' as const } : {}),
+      parent: parent ?? null, title: title!, source: source!, sentence: [sentence!, ...rest.map((line) => line.trim())].join(' '),
+    } };
+  }
+  const note = NOTE.exec(first!);
+  if (!note) return null;
+  const parts = NOTE_WHEN.exec(note[4]!);
+  return { note: { id: note[2]!, on: note[3] ?? null, text: parts?.[1] ?? note[4]!, when: parts?.[2] ?? null } };
+}
+
 function sectionKind(name: string): Kind | null {
   if (name === 'Open & Disputed') return 'open';
   if (name === 'Notes') return 'notes';

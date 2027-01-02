@@ -39,7 +39,7 @@ const OWN_REFUSALS = [
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ...Object.fromEntries(OWN_REFUSALS.map((code) => [code, `pm.refused.${code}` as OperatorMessageKey])),
-  ...Object.fromEntries(["github_unknown", "github_unavailable", "report_failed", "write_failed", "direction_pending"].map((code) => [code, "pm.refused.github" as OperatorMessageKey])),
+  ...Object.fromEntries(["github_unknown", "github_unavailable", "direction_pending"].map((code) => [code, "pm.refused.github" as OperatorMessageKey])),
 };
 
 function failureText(failure: OperatorWriteFailure): string {
@@ -580,8 +580,8 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
         )}
       </Each>
       <If when={chat.goalFollowUp() !== null}>
-        <Text testID="pm-goal-follow-up" class={`text-xs ${chat.goalFollowUp() ? "text-muted-foreground" : "text-warning-text"}`}>
-          {t(chat.goalFollowUp() ? "pm.goal.followUpAccepted" : "pm.goal.followUpUnconfirmed")}
+        <Text testID="pm-goal-follow-up" class="text-xs text-muted-foreground">
+          {t(chat.goalFollowUp() ? "pm.goal.pmFollows" : "pm.goal.saved")}
         </Text>
       </If>
       <If when={chat.failure()}>

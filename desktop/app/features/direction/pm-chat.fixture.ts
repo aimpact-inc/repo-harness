@@ -129,7 +129,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       const old = readBoardText(board()).goal.sentence;
       if (before !== old) return refused("goal_changed");
       board.set(board().replace(old, goal));
-      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: REPORT, pm_accepted: goalAccepted } };
+      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, pm_follows: goalAccepted } };
     },
   };
 }
