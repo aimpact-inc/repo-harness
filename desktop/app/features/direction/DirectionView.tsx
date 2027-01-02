@@ -38,7 +38,8 @@ import { BoardChoices } from "./BoardChoices";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
 import { entriesToCheck, layoutBoard, looseEntries, markedBoxes, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
-import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
+import { readPanelWidth, writePanelWidth } from "../../components/panel-width";
+import { readSides, writeSides } from "./board-sides";
 import { chooseDirection, fetchDirection, type DirectionChooser, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel, PmChatToggle } from "./PmChat";
@@ -70,6 +71,8 @@ const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(
 
 /** The width from which the graph and the conversation stand beside each other. Below it the conversation lies over the graph. */
 const ROOM_FOR_BOTH = 1000;
+const CHAT_WIDTH_KEY = "repo-harness:whiteboard-chat-width";
+const CHAT_WIDTH = 384;
 
 type Shown = "graph" | "rest" | "text";
 type Page = "board" | "features";
@@ -628,7 +631,7 @@ function Board(props: {
     room.set(width);
   };
   const chatWidth = signal(CHAT_WIDTH);
-  void readChatWidth().then((width) => chatWidth.set(width));
+  void readPanelWidth(CHAT_WIDTH_KEY, CHAT_WIDTH).then((width) => chatWidth.set(width));
   const chat = props.chat;
   // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
   const sides = signal<{ readonly url: string; readonly kept: Sides } | null>(null);
@@ -906,7 +909,7 @@ function Board(props: {
               class="min-h-0 pl-4"
               onResize={({ size }) => {
                 chatWidth.set(size);
-                writeChatWidth(size);
+                writePanelWidth(CHAT_WIDTH_KEY, size);
               }}
             >
               {conversation()}

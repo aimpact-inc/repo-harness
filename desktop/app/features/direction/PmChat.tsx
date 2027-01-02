@@ -115,7 +115,7 @@ function Answer(props: { readonly references: readonly string[]; readonly facts:
   return (
     <ThreadItem
       testID={props.testID}
-      icon={<View class="size-8 overflow-hidden rounded-lg bg-rh-accent-tint"><PixelArt name="boss" rows={32} /></View>}
+      icon={<View class="size-8 overflow-hidden rounded-lg bg-rh-accent-tint"><PixelArt name="boss" crop={[0, 0, 32, 32]} /></View>}
       results={pmResults(props.references)}
       resultKey={(result) => result.key}
       result={(result) => <ResultItem result={result()} facts={props.facts} />}
@@ -295,7 +295,7 @@ function Turn(props: TurnProps) {
   const retired = () => { const own = receipt().settlement; return own?.state === "completed" && own.reply === null; };
   return (
     <View testID={`pm-turn-${receipt().seq}`} class="gap-3 pb-5">
-      <View class={`max-w-xs ${props.entry.source === "typed" ? "self-end" : "self-start"}`}>
+      <View class={`max-w-md ${props.entry.source === "typed" ? "ml-8 self-end" : "mr-8 self-start"}`}>
         <Each of={props.entry.quotes} key={(quote) => quote}>
           {(quote) => (
             <QuotedAbove continues={quote() !== props.entry.quotes[0]}>
@@ -524,7 +524,7 @@ export function PmChatToggle(props: { readonly onPress: () => void }) {
  * The durable PM main Thread beside the graph. A press on a box points at it here and sends nothing.
  * Receipt evidence triggers a fresh canonical board read; status never implies execution from admission alone.
  */
-export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => void }) {
+export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => void; /** What the page puts at the end of the title row. */ readonly actions?: JSX.Element }) {
   const chat = props.chat;
   let visible=true;
   cleanup(()=>{visible=false;});
@@ -574,6 +574,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
         <View class="flex-row items-center gap-2">
           <Button testID="pm-refresh" size="sm" variant="ghost" onPress={chat.refresh}>{t("pm.refresh")}</Button>
           <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
+          {props.actions}
         </View>
       </View>
       <If when={!chat.unread() && isLocalPmRepositoryId(chat.view()?.repository_id ?? "")}>
@@ -628,7 +629,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
         class="min-h-0 flex-1"
         empty={
           <If when={chat.view() !== null}>
-            <Text class="text-sm text-muted-foreground">{t("pm.empty")}</Text>
+            <Text class="text-sm text-muted-foreground">{t(props.board === null ? "pm.empty.page" : "pm.empty")}</Text>
           </If>
         }
       >

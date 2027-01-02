@@ -2,6 +2,7 @@ import { CodeDock } from "../features/conversation/code-dock";
 import { computed, signal, Text, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
+import { isProjectWorkspace, PM_LOCATION } from "../api/location";
 import { registeredLabel } from "../api/reads";
 import type { ChatFacts } from "../features/conversation/thread-facts";
 import { chatRows, type ChatRow } from "../features/conversation/thread-list";
@@ -138,37 +139,58 @@ export interface ChatListProps {
   readonly reported: readonly HomeRepository[];
 }
 
-/** The flat Bot rail: one direct persistent PM conversation per registered project. */
-export function ChatList(props: ChatListProps) {
+/** Up to three letters that stand for a project in the narrow rail: the first of each word, or the start of a single word. */
+export function projectLetters(name: string): string {
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const letters = words.length === 1 ? [...words[0]!].slice(0, 2) : words.slice(0, 3).map((word) => [...word][0]!);
+  return letters.join("").toLocaleUpperCase() || name;
+}
+
+/** The flat Bot rail: one direct persistent PM conversation per registered project. The narrow rail shows its letters. */
+export function ChatList(props: ChatListProps & { readonly collapsed: boolean }) {
   const state = (id: string) => {
     const report = props.reported.find((repo) => repo.id === id);
     const words = report && PROJECT_STATES.has(report.state) ? REPOSITORY_STATE[report.state] : undefined;
-    return words ? { text: t(words.key, { count: report?.count ?? 0 }), class: words.class } : null;
+    return words ? { text: t(words.key, { count: report?.count ?? 0 }), class: words.class, asks: report!.state !== "running" } : null;
   };
   const name = (repo: OperatorRepositoryV1) => registeredLabel(props.store.repositories(), repo.repository_id);
+  const isOpen = (id: string) => isProjectWorkspace(props.store.location().workspace) && props.store.selectedRepoId() === id;
   return (
     <ScrollArea testID="rail-chats" class="flex-1 min-h-0 px-2" contentClass="pb-2">
       <SidebarMenu>
         <Each of={props.store.repositories()} key={repo => repo.repository_id}>
           {(repo) => {
             const id = repo().repository_id;
-            return <Tooltip content={name(repo())} placement="right">
+            return <Tooltip content={[name(repo()), props.collapsed ? state(id)?.text : null].filter(Boolean).join(" · ")} placement="right">
               <SidebarMenuButton
                 testID={`rail-project-${id}-pm`}
-                size="sm"
-                isActive={props.store.location().workspace === "pm" && props.store.selectedRepoId() === id}
+                size={props.collapsed ? "default" : "sm"}
+                class={props.collapsed ? "justify-center px-0" : undefined}
+                isActive={isOpen(id)}
                 accessibilityLabel={[name(repo()), state(id)?.text].filter(Boolean).join(", ")}
                 onPress={() => props.store.openProjectPm(id)}
               >
-                <Text class="min-w-0 flex-1 line-clamp-1 text-sm text-sidebar-foreground">{name(repo())}</Text>
-                <If when={state(id)}>
-                  {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
+                <If when={!props.collapsed} else={
+                  <Text class={`text-xs font-semibold ${state(id)?.asks ? state(id)!.class : "text-sidebar-foreground"}`}>{projectLetters(name(repo()))}</Text>
+                }>
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-sm text-sidebar-foreground">{name(repo())}</Text>
+                  <If when={state(id)}>
+                    {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
+                  </If>
                 </If>
-                <Icon name="chevron-right" class="shrink-0 text-muted-foreground" />
               </SidebarMenuButton>
             </Tooltip>;
           }}
         </Each>
+        <If when={props.store.repositories().length === 0}>
+          <Tooltip content={t("repository.select")} placement="right">
+            <SidebarMenuButton testID="rail-no-project" icon="folder-plus" class={props.collapsed ? "justify-center" : undefined}
+              isActive={isProjectWorkspace(props.store.location().workspace)}
+              accessibilityLabel={t("repository.select")} onPress={() => props.store.navigate(PM_LOCATION)}>
+              <If when={!props.collapsed}><Text class="flex-1 text-sm text-sidebar-foreground">{t("repository.select")}</Text></If>
+            </SidebarMenuButton>
+          </Tooltip>
+        </If>
       </SidebarMenu>
     </ScrollArea>
   );
