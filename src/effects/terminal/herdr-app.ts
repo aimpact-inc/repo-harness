@@ -325,8 +325,8 @@ function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
  * the name and the caller's own space are never read and live terminals in local spaces are cross-checked via `hc`.
  * A local space hosting live `repo-harness.repository` seats of another repository is never selected, even when its
  * `space.folder` points to `folder`. Clean local spaces (zero live foreign-checkout panes and zero unverified
- * repository labels) always outrank suspect spaces and rank by live verified target `orchestrator`,
- * then other live verified target seats (a stale `space.folder` alone with only verified target seats stays clean),
+ * repository labels) always outrank suspect spaces and rank by live verified target seats (a stale
+ * `space.folder` alone with only verified target seats stays clean); historical role labels grant no priority,
  * then clean live target terminals, then clean `space.folder` matching the target git common directory or a stale
  * foreign `space.folder` whose live panes are all unlabeled target-launched terminals; ties break by primary checkout
  * root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces never match.
@@ -494,8 +494,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     const hasForeignEffectiveLabeledSeat = labeledTerminals.some(isForeignEffective);
     const hasUnverifiedLabeledSeat = targetSeats.length === 0 && labeledTerminals.length > 0;
     const tier = !hasLiveForeignCheckout && !hasUnverifiedLabeledSeat
-      ? (targetSeats.some(term => term.seat === 'orchestrator') ? 4
-        : targetSeats.length > 0 ? 3
+      ? (targetSeats.length > 0 ? 3
         : hasCleanTargetTerminal && !staleForeignFolder ? 2
         : 1)
       : labeledTerminals.length === 0 ? -2
