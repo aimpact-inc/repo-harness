@@ -6,7 +6,7 @@ Evidence-Driven Development (EDD) is the general engineering SOP. Start with the
 
 1. **Intent.** Read the request and `AGENTS.md`. Read only the relevant [whiteboard](whiteboard.md) goal and assumptions, confirmed [feature tree](feature-tree.md) outcomes and acceptance, and active ADRs. Choose one observable result. A brief with scope and acceptance suffices for routine work; no new plan, ticket or artifact is mandatory. A product goal changes only with the appropriate owner's decision.
 2. **Evidence.** For nontrivial work map entrypoints, trace one real input to output and decide at the owning boundary. Reproduce bugs before fixing when feasible. Distinguish a hypothesis, an observed fact and an inference. For ambiguous new directions compare a few candidate mechanisms by discriminating observations, cost and limitations. Use existing type, architecture, test or actual application evidence, not ritual checks or simulated users presented as real evidence.
-3. **Work.** Direct Development in the current session is the default. Read-only helpers need no task split. Prove a vertical path before parallel file-disjoint writers; assign an issue or bounded brief only when it helps ownership, coordination or recovery. Keep one writer per file. Start a branch and isolated task worktree when needed. Refactor at the owning primitive; remove retired paths when their consumers and current behavior are proven, not to meet a line-count target. Preserve unrelated work, active invariant comments and rollback.
+3. **Work.** Direct Development in the current session is the default. Read-only helpers need no task split. Give native helpers a focused evidence question; return cited files, current observations and uncertainty. For a material design choice, compare viable approaches and evidence that would change the recommendation; the PM or decision owner decides. Prove a vertical path before parallel file-disjoint writers; assign an issue or bounded brief only when it helps ownership, coordination or recovery. Keep one writer per file. Start a branch and isolated task worktree when needed. Refactor at the owning primitive; remove retired paths when their consumers and current behavior are proven, not to meet a line-count target. Preserve unrelated work, active invariant comments and rollback.
 4. **Verify.** Freeze the candidate. Run the applicable required checks and the smallest affected tests through the project runner. Use the relevant Given/When/Then scenarios and real application evidence for user-visible changes. Record exact revision, verification inputs, commands, actual outcomes, failures, omissions and limits. Extend existing boundary coverage; no assertion may change solely to pass. Review consumes recorded checks instead of repeating passing work. Report added test lines, product lines and test files as data, never a merge limit.
 5. **Learn and decide.** If evidence contradicts the intended result, distinguish invalid implementation from invalid intent. Fix the former within scope; propose the latter to the decision owner with alternatives and tradeoffs. Distill confirmed user outcomes and acceptance into the existing feature tree, durable decisions into ADRs, and current structure through the architecture skill. Remove settled whiteboard entries only after canonical readback. Retain unresolved decisions and actual evidence. Git history records retired implementations; temporary work, mail and logs do not become a second history store.
 6. **Delivery.** The PR records goal, scope, change, verification, risk and rollback; an issue records one-time decisions. Follow [Review by risk](#review-by-risk) and [Four operation boundaries](#four-operation-boundaries). Main publication requires explicit current-task authority, applicable acceptance and exact-head required checks, a current base, no unresolved human review thread or change request, and no hold or verified stop. A review-bot thread is advisory, not a human merge veto. An explicit no-merge wins. Record actual merge SHA and parent SHA and `git revert --no-edit <squash-commit>`; do not create rollback tags. Read main push CI before the next merge; if red, the next merge is an authorized repair or revert. A pending main push run is not an additional normal merge gate.
@@ -34,6 +34,7 @@ Night Shift is off by default and not yet implemented: a future bounded autonomo
 ## Implementation and verification
 
 - Prefer the platform, standard library and installed dependencies. Keep `src/core/` pure; one authoritative source per fact, deterministic projections, errors instead of invented fallback. Use the project test runner; routine fixes need no new feature-tree entry, ADR or mandatory artifact.
+- An Architecture drift card drafts a request in the same project PM conversation; it does not launch an agent. Recheck its finding ID and observed packet digest with `read_architecture_drift`. A missing, changed or unevaluated finding is not repair authority. Review the canonical model and applicable ADRs, then use ordinary issue, worktree, verification and review paths. Before upgrading from the retired direct repair host, finish or reconcile any still-running repair; an unknown effect is not a verified result.
 - For a user-visible change, use the feature-tree skill. For a change to a responsibility, decision or architecture boundary, use `repo-harness-architecture` and the relevant ADR and owning code. For testing or review, load `repo-harness-test` or `repo-harness-check` only when needed.
 - Fix small problems in scope; identify a large unrelated repair in an issue before working on it. Preserve active checks, permission boundaries and rollback. Replace old paths only with proof the current path works and actual old consumers are retired.
 
@@ -91,7 +92,6 @@ For an interim status question, stay read-only. Read commits, PRs, check state a
 - A history migration sets the start value of `Seen` from the history evidence, not from the number of references.
 - `Enforced by` names the file that fails when the mistake comes back. For an architecture or type fix, name the file that makes the mistake impossible. `judgment` means that no file catches the mistake.
 - `Missed by` names the check layer that should have caught the mistake before merge. `unknown` means that the evidence does not show the missed layer; the entry's `Why` says which evidence is missing. `none` means that no layer applies and that this was checked.
-- An entry with `Missed by: independent-review` adds its `Triggered by correction` PR/SHA and date to the row for the producer in `agents/fleet/known-gaps.md`. The producer is the model or harness in the `Agent:` line of the issue claim for the PR's branch; a claim that names none leaves the producer unknown and adds no evidence. Add or remove rows as that file requires. Do not copy the table here.
 - From `Seen: 2×`, fix the mistake class in the PR that adds the entry. Use the highest level that works:
   1. Architecture or data structure: one owner for each state, one way to do each task, and no old path that an agent can copy.
   2. Types that cannot express the mistake.
@@ -125,15 +125,15 @@ An external PR never uses the internal flow. A worker produces the ready-for-GO 
 A hazard is a change that runs or exposes code, secrets, data or network access on a machine or in CI. One hit on any item sets an internal PR to High under [Review by risk](#review-by-risk). An external PR stops and escalates under its protocol; that behavior does not change.
 
 <!-- review-hazards:list:begin -->
-The board rule R3 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.
+Path-visible hazard evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.
 
-| Hazard | Paths that R3 reads |
+| Hazard | Path evidence |
 | --- | --- |
 | Changes a workflow or other CI configuration under `.github/`. | `.github/**` |
 | Changes a release, publish, update or install script, or a package script that runs at install or release. | None (`path_visible: false`) |
 | Reads credentials, such as tokens, keys, `~/.ssh`, `~/.npmrc` or credential environment variables. | None (`path_visible: false`) |
 
-R3 and the tier skip a `ci-config` hit on a modified file that matches `.github/workflows/*.yml` or `.github/workflows/*.yaml` when every YAML key that the diff changes is on or under `jobs.*.timeout-minutes`, `jobs.*.steps.*.timeout-minutes`, `on.*.paths` or `on.*.paths-ignore` (`*` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.
+Risk classification skips a `ci-config` hit on a modified file that matches `.github/workflows/*.yml` or `.github/workflows/*.yaml` when every YAML key that the diff changes is on or under `jobs.*.timeout-minutes`, `jobs.*.steps.*.timeout-minutes`, `on.*.paths` or `on.*.paths-ignore` (`*` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.
 <!-- review-hazards:list:end -->
 
 ### Review by risk
@@ -148,9 +148,9 @@ Risk follows the actual diff, not the author, model family, line count or whethe
 
 #### High list
 <!-- review-high-list:list:begin -->
-The board rule R5 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.
+Path-visible High evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.
 
-| High signal | Paths that R5 reads |
+| High signal | Path evidence |
 | --- | --- |
 | Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | None (`path_visible: false`) |
 | Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite. | `src/effects/board/closeout.ts`, `src/cli/installer/uninstall.ts`, `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts` |

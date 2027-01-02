@@ -67,6 +67,7 @@ describe('operator console setup', () => {
       mkdirSync(join(source, 'bin'), { recursive: true });
       mkdirSync(join(home, '.bun/install/global/node_modules'), { recursive: true });
       writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '9.9.9' }));
+      symlinkSync(join(import.meta.dir, '../../assets'), join(source, 'assets'));
       symlinkSync(source, join(home, '.bun/install/global/node_modules/repo-harness'));
       writeFileSync(bun, `#!/bin/bash\nif [[ "$1" == --version ]]; then echo 1.5.0; exit; fi\nprintf '%s\\n' "$*" >> "${log}"\n`, { mode: 0o755 });
       process.execPath = join(source, 'bin', 'bun');

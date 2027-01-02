@@ -1,5 +1,5 @@
 import { computed, signal, Text, View } from "nsh";
-import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupSnapshotV4 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { t } from "../../i18n";
 import {
@@ -57,7 +57,7 @@ function CheckCard(props: {
 }
 
 /** What to fix, then the reminders. The headline counts the first card only. */
-function Checks(props: { readonly setup: SetupSnapshotV3; readonly repair: CheckRepair; readonly onOpenTools?: () => void }) {
+function Checks(props: { readonly setup: SetupSnapshotV4; readonly repair: CheckRepair; readonly onOpenTools?: () => void }) {
   const checks = computed(() => orderChecks(props.setup.checks));
   return (
     <View class="gap-4">
@@ -112,7 +112,7 @@ function StaleRegistrations(props: { readonly count: number }) {
 
 export interface EnvironmentOverviewProps {
   /** The readable setup snapshot; null while the first check runs and after it failed. */
-  readonly setup: SetupSnapshotV3 | null;
+  readonly setup: SetupSnapshotV4 | null;
   readonly repair: CheckRepair;
   /** Registry rows whose paths no longer exist. */
   readonly staleRegistrations: number;

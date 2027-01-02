@@ -475,19 +475,18 @@ describe("Batch 3B pure helpers", () => {
   test("setSeatRuntime updates runtime and resets unsupported options safely", () => {
     const ranges: SeatsSettingsV1["ranges"] = {
       runtimes: [
-        { id: "claude", enabled: true, effort: true, fleet: true },
-        { id: "codex", enabled: true, effort: true, fleet: true },
+        { id: "claude", enabled: true, effort: true },
+        { id: "codex", enabled: true, effort: true },
       ],
       efforts: ["low", "high"],
       agy_models: null,
-      roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
         CURRENT_ROLE_SEAT_IDS.map((id) => [
           id,
-          { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+          { models: [], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
-      worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+      worker: { models: [], tools: ["read", "shell"] },
     };
     const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
@@ -527,6 +526,11 @@ describe("Batch 3B pure helpers", () => {
 
   test("itemStage derives the stage accurately", () => {
     const minBoard = {
+      repository: "example/repo",
+      parent: { number: 1 },
+      plan: { status: "absent", truncated: false },
+      merge_hold: { status: "none" },
+      items: [],
       pull_requests: [
         {
           number: 99,
@@ -535,6 +539,7 @@ describe("Batch 3B pure helpers", () => {
           closes: [10],
           refs: [],
           merge_readiness: { ready: true },
+          merge_hold: { status: "none" },
         },
       ],
     } as unknown as BoardV1;
@@ -542,6 +547,7 @@ describe("Batch 3B pure helpers", () => {
       number: 10,
       state: "open" as const,
       pull_requests: [99],
+      merge_hold: { status: "none" },
     } as unknown as BoardV1["items"][number];
     expect(itemStage(minBoard, item)).toBe("ready");
 

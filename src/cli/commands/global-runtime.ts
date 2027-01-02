@@ -26,7 +26,7 @@ import { installCli } from './global-runtime/cli-install';
 import { MIGRATE_SEATS_STEP, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
-import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
+import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep } from './global-runtime/retired-surfaces';
 import { commandEnv, finalizeRuntimeResult, homeDir, packageVersion, withProcessEnv } from './global-runtime/shared';
@@ -233,8 +233,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push(antigravity);
     if (antigravity.status === 'failed') return finalizeRuntimeResult(steps);
   }
-
-  steps.push(installAgentFleet(sourceRoot, bunExecutable, env, opts.transaction));
 
   steps.push({ step: GLOBAL_RULES_REFRESH_STEP, ...applyGlobalContextRefresh(globalRules, homeDir(env)) });
   if (steps.at(-1)?.status === "failed") return finalizeRuntimeResult(steps);

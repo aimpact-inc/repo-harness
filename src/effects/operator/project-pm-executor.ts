@@ -329,8 +329,8 @@ ${body}`, quotes: [] };
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture'].includes(tool.name)
-        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',...(continuation?['review_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture', 'read_architecture_drift'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift'].includes(tool.name)
+        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift',...(continuation?['review_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
         if(tool.name==='read_guide')return {...tool,handler:async (input,call)=>{
           if(input.id==='legacy-pm-recovery'&&!recovery)return refused('legacy_recovery_owner_prompt_required');
           const result=await tool.handler(input,call);

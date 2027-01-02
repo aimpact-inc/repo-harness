@@ -19,10 +19,8 @@ import {
 import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,
-  PI_SUB_AGENT_DEFAULTS,
   CURRENT_ROLE_SEAT_IDS,
   ROUTING_CLASSES,
-  SEAT_SCAFFOLD_SUB_AGENTS,
   SEAT_TOOLS,
   WORKER_HARNESSES,
   allSeatIds,
@@ -32,9 +30,7 @@ import {
   isReviewSeat,
   isRoleSeatId,
   isCurrentRoleSeatId,
-  isSeatScaffoldSubAgent,
   isWorkerSeat,
-  piSubAgentModel,
   seatHostId,
   seatRequiresEnabledHost,
   workerSeatIds,
@@ -48,7 +44,6 @@ import {
   type SeatsSettingsV1,
   type WorkerSeatId,
 } from "@rh/core/board/seats-settings";
-import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
 import {
@@ -95,16 +90,13 @@ import {
   seatChanges,
   seatIdsOf,
   seatsDraftOf,
-  setExplorer,
   setOptionalSeat,
-  setPiSubAgentModel,
   setPriority,
   setRoutingValue,
   setSeatAdvisorModel,
   setSeatEffort,
   setSeatHarness,
   setSeatModel,
-  setSeatRole,
   setSeatRuntime,
   setSeatTool,
   type SeatOverridesController,
@@ -115,7 +107,6 @@ const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
 const LIMIT_BADGE: Readonly<Record<SeatLimitLevel, BadgeVariant>> = {
   enforced: "success",
-  named_types_only: "warning",
   common_commands: "warning",
   instructions_only: "warning",
 };
@@ -503,7 +494,6 @@ function SeatCard(props: {
   readonly form: SeatsSettingsForm;
   readonly agents: AgentsSettingsForm;
   readonly settings: SeatsSettingsV1;
-  readonly setup: SetupSnapshotV3 | null;
   readonly quota: QuotaController;
   readonly locked: boolean;
   readonly overridden: boolean;
@@ -593,17 +583,8 @@ function SeatCard(props: {
               props.seat === "gatekeeper-fallback" ? "gatekeeper" : props.seat;
             return agy()
               ? agySeatLimits(launchSeat, draft())
-              : buildSeatLaunch(launchSeat, draft(), "seats", []).limits;
+              : buildSeatLaunch(launchSeat, draft(), "seats").limits;
           };
-
-          const rolesList = () => [
-            ...props.settings.ranges.roles,
-            ...draft()
-              .fleet.filter(
-                (name) => !props.settings.ranges.roles.some((r) => r.name === name),
-              )
-              .map((name) => ({ name, writable: null as boolean | null })),
-          ];
 
           return (
             <View class="gap-0">
@@ -817,69 +798,6 @@ function SeatCard(props: {
                 }}
               </Each>
 
-              <If when={!review()}>
-                <View>
-                  <Row class="px-4 pt-3 pb-1">
-                    <ItemHeader>{t("seats.fleet.title")}</ItemHeader>
-                  </Row>
-                  <Each of={rolesList()} key={(r) => r.name}>
-                    {(role) => {
-                      const on = () => draft().fleet.includes(role().name);
-                      const detail = () => {
-                        const name = role().name;
-                        return draft().runtime === "pi" && isSeatScaffoldSubAgent(name)
-                          ? piSubAgentModel(name, props.form.draft()?.pi_sub_agent_models)
-                          : props.setup?.fleet.find((f) => f.name === name)?.description ?? "";
-                      };
-                      const why = (): string | null => {
-                        if (role().writable === null) return t("seats.fleet.why.unknown");
-                        if (!runtime().fleet) return t("seats.fleet.why.runtime");
-                        return range().fleet.includes(role().name) ? null : t("seats.fleet.why.writable");
-                      };
-
-                      return (
-                        <Row>
-                          <Item size="sm" class="py-2">
-                            <ItemContent class="gap-0.5">
-                              <ItemTitle>
-                                <Text class="font-mono text-sm text-strong">{role().name}</Text>
-                                <If when={role().writable !== null}>
-                                  <Badge variant={role().writable ? "warning" : "secondary"}>
-                                    {t(
-                                      role().writable
-                                        ? "seats.fleet.writable"
-                                        : "seats.fleet.readOnly",
-                                    )}
-                                  </Badge>
-                                </If>
-                              </ItemTitle>
-                              <If when={detail() !== ""}>
-                                <Text class="text-xs text-muted-foreground">{detail()}</Text>
-                              </If>
-                              <If when={why()}>
-                                {(reason) => <Text class="text-xs text-muted-foreground">{reason()}</Text>}
-                              </If>
-                            </ItemContent>
-                            <ItemActions>
-                              <Switch
-                                checked={on()}
-                                disabled={props.locked || (why() !== null && !on())}
-                                accessibilityLabel={t("seats.fleet.allow", { role: role().name })}
-                                onChange={(next) =>
-                                  props.form.edit((cur) =>
-                                    setSeatRole(cur, props.seat, role().name, next),
-                                  )
-                                }
-                              />
-                            </ItemActions>
-                          </Item>
-                        </Row>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-
               <Row class="px-4 py-3 gap-2">
                 <ItemHeader>{t("seats.launch.title")}</ItemHeader>
                 <CommandLine command={launchOf(props.seat, draft().runtime)} />
@@ -992,22 +910,6 @@ function RoutingEditor(props: {
         }}
       </Each>
 
-      <Row class="px-4 py-3 gap-2">
-        <Text class="text-xs text-muted-foreground">{t("seats.routing.explorer")}</Text>
-        <SegmentedControl
-          disabled={props.locked}
-          value={draft().routing.low_quota_explorer.model ?? ""}
-          options={[
-            ...CLAUDE_FAMILIES,
-            ...(draft().routing.low_quota_explorer.model !== null &&
-            !CLAUDE_FAMILIES.includes(draft().routing.low_quota_explorer.model!)
-              ? [draft().routing.low_quota_explorer.model!]
-              : []),
-          ].map((m) => ({ value: m, label: m }))}
-          onPick={(model) => props.form.edit((cur) => setExplorer(cur, { model }))}
-        />
-      </Row>
-
       <Row class="px-4 py-3 flex-row flex-wrap items-center justify-between gap-2">
         <Text class="text-xs text-muted-foreground">
           {t("seats.threshold.exhausted_at_or_above_used")}
@@ -1062,7 +964,6 @@ export interface SeatsSectionProps {
   readonly form: SeatsSettingsForm;
   readonly overrides: SeatOverridesController;
   readonly agents: AgentsSettingsForm;
-  readonly setup: SetupSnapshotV3 | null;
   readonly quota: QuotaController;
 }
 
@@ -1202,38 +1103,10 @@ export function SeatsSection(props: SeatsSectionProps) {
                   form={props.form}
                   agents={props.agents}
                   settings={settings()}
-                  setup={props.setup}
                   quota={props.quota}
                   locked={formLocked(props.form)}
                   overridden={overriddenSeats().includes(selectedSeat())}
                 />
-
-                <Card class="gap-0 p-0 overflow-hidden">
-                  <CardHeader class="px-4 py-3">
-                    <CardTitle>{t("seats.piModels.title")}</CardTitle>
-                  </CardHeader>
-                  <Each of={SEAT_SCAFFOLD_SUB_AGENTS} key={(r) => r}>
-                    {(role) => (
-                      <Row class="px-4 py-2.5 flex-row flex-wrap items-center justify-between gap-2">
-                        <Text class="text-sm text-foreground w-36">{role()}</Text>
-                        <Input
-                          size="sm"
-                          class="flex-1 min-w-60"
-                          mono
-                          autoCorrect={false}
-                          disabled={formLocked(props.form)}
-                          placeholder={PI_SUB_AGENT_DEFAULTS[role()].model}
-                          value={draft()!.pi_sub_agent_models?.[role()] ?? ""}
-                          onChange={(e) =>
-                            props.form.edit((cur) =>
-                              setPiSubAgentModel(cur, role(), e.value),
-                            )
-                          }
-                        />
-                      </Row>
-                    )}
-                  </Each>
-                </Card>
 
                 <RoutingEditor
                   form={props.form}

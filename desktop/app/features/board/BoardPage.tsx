@@ -10,7 +10,6 @@ import {
 import {
   ageWords,
 } from "../../api/reads";
-import type { BoardFindingV1 } from "@rh/core/board/attention";
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
 import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
@@ -49,16 +48,17 @@ import {
   type StatusTone,
 } from "../../ui";
 import { QuestionsSection } from "../questions/QuestionsSection";
+import type { HomeView } from "../home/home-view";
 import type { QuestionFeedView } from "../questions/question-feed";
 import {
   BOARD_STAGES,
   boardListRepository,
-  evaluateBoardAttention,
   fetchBoard,
   fetchBoardParents,
   fetchBoardSeats,
   pollBoardCache,
-  findingItem,
+  itemHoldState,
+  itemSeatUnknown,
   itemStage,
   itemTerminals,
   shippedToday,
@@ -75,7 +75,7 @@ import { FactoryLine } from "./FactoryLine";
 
 const INFLIGHT_PREVIEW = 4;
 const SKILL_UPDATE_COMMAND = "rh update";
-type BoardTab = "all" | "attention" | Exclude<BoardStage, "closed">;
+type BoardTab = "all" | Exclude<BoardStage, "closed">;
 
 const STAGE_TONE: Readonly<Record<BoardStage, StatusTone>> = {
   building: "info",
@@ -137,6 +137,7 @@ export interface BoardPageProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly questions: QuestionFeedView;
+  readonly home?: HomeView;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
@@ -226,7 +227,7 @@ export function BoardPage(props: BoardPageProps) {
     });
   });
 
-  // TaskDrawer reads the active board and attention.
+  // TaskDrawer reads the active board.
   const activeBoard = computed<BoardV1 | null>(() => {
     if (props.initialBoard?.state === "ok") return props.initialBoard.board;
     const sub = activeBoardTarget();
@@ -234,9 +235,6 @@ export function BoardPage(props: BoardPageProps) {
     if (!sub || !b || b.key !== `${sub.repository_id}#${sub.parent}`) return null;
     return b.read.state === "ok" ? b.read.board : null;
   });
-  const activeAttention = computed(() =>
-    activeBoard() ? evaluateBoardAttention(activeBoard()!) : null,
-  );
   const drawerItem = computed<BoardItemV1 | null>(() => {
     const b = activeBoard();
     const p = place();
@@ -268,12 +266,20 @@ export function BoardPage(props: BoardPageProps) {
     });
   });
 
+  // Home owns the already-read BBS owner waits. Do not infer them from CI, review or idle terminals.
+  const waits = () => props.home?.waits.filter(wait => wait.repository === activeRepoId()) ?? [];
   const now = () => Date.now();
   return (
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <PageHeader title={t("nav.board")} />
 
       <QuestionsSection repositoryId={activeRepoId()} questions={props.questions} />
+      <If when={waits().length > 0}>
+        <Button testID="board-owner-waits" variant="secondary"
+          onPress={() => props.onOpen({ workspace: "home", module: null, item: null })}>
+          {t("home.known", { count: waits().length })}
+        </Button>
+      </If>
 
       <If when={place() === null}>
         <Tabs value={view()} onValueChange={(next) => view.set(next === "campus" || next === "line" ? next : "list")}>
@@ -406,7 +412,7 @@ export function BoardPage(props: BoardPageProps) {
 
       <If when={place() !== null}>
         <If
-          when={activeBoard() && activeAttention()}
+          when={activeBoard()}
           else={
             <If
               when={
@@ -433,14 +439,9 @@ export function BoardPage(props: BoardPageProps) {
         >
           {() => {
             const b = () => activeBoard()!;
-            const att = () => activeAttention()!;
             const p = () => place()!;
             const needle = () => boardQuery().trim().toLowerCase();
             const openItems = () => b().items.filter((i) => i.state === "open");
-            const flagged = () =>
-              new Set(
-                att().findings.flatMap((f) => findingItem(b(), f)?.number ?? []),
-              );
             const matches = (item: BoardItemV1) => {
               const q = needle();
               if (!q) return true;
@@ -452,38 +453,12 @@ export function BoardPage(props: BoardPageProps) {
                 pr ? `#${pr.number}` : "",
               ].some((s) => s.toLowerCase().includes(q));
             };
-            const findings = () =>
-              att().findings.filter((f) => {
-                const it = findingItem(b(), f);
-                if (
-                  boardTab() !== "all" &&
-                  boardTab() !== "attention" &&
-                  (it === null || itemStage(b(), it) !== boardTab())
-                ) {
-                  return false;
-                }
-                return it === null
-                  ? needle() === "" || f.message.toLowerCase().includes(needle())
-                  : matches(it);
-              });
-            const inflight = () =>
-              boardTab() === "attention"
-                ? []
-                : openItems().filter(
-                    (it) =>
-                      !flagged().has(it.number) &&
-                      (boardTab() === "all" || itemStage(b(), it) === boardTab()) &&
-                      matches(it),
-                  );
+            const inflight = () => openItems().filter(it =>
+              (boardTab() === "all" || itemStage(b(), it) === boardTab()) && matches(it));
             const shownInflight = () =>
               inflightExpanded() ? inflight() : inflight().slice(0, INFLIGHT_PREVIEW);
             const shipped = () => shippedToday(b(), now());
-            const drawerOrder = () => [
-              ...new Set([
-                ...findings().flatMap((f) => findingItem(b(), f) ?? []),
-                ...inflight(),
-              ]),
-            ];
+            const drawerOrder = inflight;
 
             return (
               <View class="gap-4">
@@ -511,9 +486,6 @@ export function BoardPage(props: BoardPageProps) {
                   >
                     <TabsList>
                       <TabsTrigger value="all">{`${t("board.tab.all")} (${openItems().length})`}</TabsTrigger>
-                      <TabsTrigger value="attention">
-                        {`${t("board.tab.attention")} (${att().findings.length})`}
-                      </TabsTrigger>
                       {BOARD_STAGES.map((st) => (
                         <TabsTrigger value={st}>
                           {`${t(`board.stage.${st}` as OperatorMessageKey)} (${
@@ -543,63 +515,6 @@ export function BoardPage(props: BoardPageProps) {
                   />
                 </If>
 
-                <If when={findings().length > 0}>
-                  <Card size="xs" class="gap-0 overflow-hidden p-0">
-                    <View class="flex-row items-center justify-between px-4 py-3">
-                      <Text class="text-base font-semibold text-foreground">{t("board.attention.title")}</Text>
-                      <Badge variant="warning">{String(findings().length)}</Badge>
-                    </View>
-                    <Each of={findings()} key={(f, i) => `${f.rule}:${i}`}>
-                      {(f) => {
-                        const it = () => findingItem(b(), f());
-                        const pr = () =>
-                          b().pull_requests.find((e) => f().pull_requests.includes(e.number)) ??
-                          (it() ? primaryPullRequest(b(), it()!) : null);
-                        return (
-                          <View>
-                            <ItemSeparator />
-                            <Item
-                              testID={it() ? `board-finding-${it()!.number}` : undefined}
-                              size="sm"
-                              onPress={
-                                it() ? () => props.onOpen(boardLocation({ ...p(), issue: it()!.number })) : undefined
-                              }
-                            >
-                              <ItemMedia>
-                                <StatusIcon tone={f().route === "orchestrator" ? "accent" : "warning"} />
-                              </ItemMedia>
-                              <ItemContent>
-                                <ItemTitle wrap>{it() ? it()!.title : f().message}</ItemTitle>
-                                <ItemDescription wrap class="text-xs">
-                                  {it() ? f().message : pullRequestLabel(pr())}
-                                </ItemDescription>
-                              </ItemContent>
-                              <ItemActions>
-                                <Badge>{t(`board.rule.${f().rule}`)}</Badge>
-                                <If when={pr()}>
-                                  {(pull) => (
-                                    <Badge
-                                      variant={
-                                        pull().required_check.status === "success"
-                                          ? "success"
-                                          : pull().required_check.status === "failure"
-                                            ? "destructive"
-                                            : "secondary"
-                                      }
-                                    >
-                                      {t(`board.check.${pull().required_check.status}` as OperatorMessageKey)}
-                                    </Badge>
-                                  )}
-                                </If>
-                              </ItemActions>
-                            </Item>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </Card>
-                </If>
-
                 <If when={inflight().length > 0}>
                   <Card size="xs" class="gap-0 overflow-hidden p-0">
                     <View class="flex-row items-center justify-between px-4 py-3">
@@ -612,6 +527,7 @@ export function BoardPage(props: BoardPageProps) {
                         const st = () => itemStage(b(), it());
                         const term = () => itemTerminals(b(), it())[0] ?? null;
                         const at = () => rowTime(it(), pr());
+                        const hold = () => itemHoldState(b(), it());
                         return (
                           <View>
                             <ItemSeparator />
@@ -633,8 +549,14 @@ export function BoardPage(props: BoardPageProps) {
                                 <Badge variant={STAGE_BADGE[st()]}>
                                   {t(`board.stage.${st()}` as OperatorMessageKey)}
                                 </Badge>
+                                <If when={hold() !== "none"}>
+                                  <Badge variant="warning">{t(hold() === "held" ? "board.hold.held" : "board.hold.unknown")}</Badge>
+                                </If>
+                                <If when={it().blocked_by.some(blocker => blocker.state === "open")}>
+                                  <Badge variant="warning">{t("board.drawer.blockedBy")}</Badge>
+                                </If>
                                 <Text class="text-xs text-muted-foreground">
-                                  {term() ? term()!.name ?? term()!.seat : t("board.seat.none")}
+                                  {term() ? term()!.name ?? term()!.seat : t(itemSeatUnknown(b()) ? "board.seat.unknown" : "board.seat.none")}
                                 </Text>
                                 <If when={at()}>
                                   {(tm) => <Text class="text-xs text-muted-foreground">{ageWords(tm(), now())}</Text>}
@@ -661,7 +583,7 @@ export function BoardPage(props: BoardPageProps) {
                   </Card>
                 </If>
 
-                <If when={findings().length === 0 && inflight().length === 0}>
+                <If when={inflight().length === 0}>
                   <BoardEmpty title={t("board.empty.title")} body={t("board.empty.parentBody")} />
                 </If>
 
@@ -708,7 +630,6 @@ export function BoardPage(props: BoardPageProps) {
 
                 <TaskDrawer
                   board={b()}
-                  attention={att()}
                   item={drawerItem()}
                   issue={p().issue}
                   order={drawerOrder()}

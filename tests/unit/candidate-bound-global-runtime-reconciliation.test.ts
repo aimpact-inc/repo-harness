@@ -911,7 +911,7 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 60_000);
 
-  test('gc before a host-root switch back leaves retired user copies unproved and keeps the active fleet identity', () => {
+  test('gc before a host-root switch back leaves retired user copies unproved and removes exact former explorer', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retired-root-switch-')));
     const home = join(root, 'home');
     const candidate = fixtureCandidate(root);
@@ -933,7 +933,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       writeFileSync(replaced, original);
       const gate = openHostConfigGate({ env });
       gate.writePaths(targets.map((path, index) => ({ path, owner: 'core', replace: index === 1, entry: { type: 'file', bytes: managed } })));
-      gate.writePaths([{ path: explorer, owner: 'core', entry: { type: 'file', bytes: readFileSync(join(ROOT, 'agents/fleet/explorer.md')) } }]);
+      gate.writePaths([{ path: explorer, owner: 'core', entry: { type: 'file', bytes: Buffer.from('Previously installed explorer role\n') } }]);
       const paths = hostConfigPaths(env);
       const ledger = readLedger(paths);
       const legacyPaths = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity, ...record }]) => [key, key === explorerKey ? { ...record, identity } : record]));
@@ -968,6 +968,8 @@ describe('candidate-bound global runtime reconciliation', () => {
       const remaining = readPathRecords(env);
       expect(Object.hasOwn(remaining, created)).toBe(false);
       expect(remaining[replaced]).toEqual(legacyPaths[replaced]);
+      expect(existsSync(explorer)).toBe(false);
+      expect(remaining[explorerKey]).toBeUndefined();
       expect(readFileSync(vault)).toEqual(original);
       expect(String(result.stderr)).toContain(vault);
     } finally {
@@ -1539,7 +1541,7 @@ function checkpoint(step: string) {
       const config = join(home, '.repo-harness', 'config');
       const agent = join(home, '.claude', 'agents', 'explorer.md');
       for (const dir of [config, join(agent, '..')]) mkdirSync(dir, { recursive: true });
-      const bytes = readFileSync(join(candidate, 'agents', 'fleet', 'explorer.md'), 'utf8');
+      const bytes = 'Previously installed explorer role\n';
       writeFileSync(agent, bytes);
       const inode = lstatSync(agent).ino;
       const ledger = join(config, 'ledger.json');

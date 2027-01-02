@@ -15,7 +15,7 @@ import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
@@ -163,13 +163,11 @@ const EXPECTED_CODEX_EDIT_SANDBOX = "workspace-write";
 const EXPECTED_CODEX_RO_SANDBOX = "read-only";
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MAILBOX_KEY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT", "-u", "REPO_HARNESS_SEAT_ROUTE",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_HARNESS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
-  "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN", "REPO_HARNESS_SEAT_CONTEXT=1"];
 const UNSET_SEAT_WRAPPED = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT", "-u", "REPO_HARNESS_SEAT_ROUTE",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_HARNESS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
-  "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN", "REPO_HARNESS_SEAT_CONTEXT=1"];
@@ -181,24 +179,24 @@ function bare(args: string[]): unknown[] {
   return args.slice(expectedUnset.length);
 }
 
-const AGY_ORCHESTRATOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] } as const;
-const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"], fleet: [] } as const;
-const AGY_WORKER_NO_GH = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: "xhigh", tools: ["edit", "net", "read", "shell"], fleet: [] } as const;
-const AGY_FALLBACK = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
-const PI_ULTRA_ORCHESTRATOR = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] } as const;
-const PI_ULTRA_WORKER_NEON = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: ["explorer"] } as const;
-const PI_ULTRA_WORKER_NEON_DEEP = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: WORKER_TOOLS, fleet: ["explorer"] } as const;
-const PI_WORKER_LIGHT = { runtime: "pi", model: "zai/glm-5.3-flash", advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: [] } as const;
+const AGY_ORCHESTRATOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] } as const;
+const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"] } as const;
+const AGY_WORKER_NO_GH = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: "xhigh", tools: ["edit", "net", "read", "shell"] } as const;
+const AGY_FALLBACK = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
+const PI_ULTRA_ORCHESTRATOR = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"] } as const;
+const PI_ULTRA_WORKER_NEON = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: WORKER_TOOLS } as const;
+const PI_ULTRA_WORKER_NEON_DEEP = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: WORKER_TOOLS } as const;
+const PI_WORKER_LIGHT = { runtime: "pi", model: "zai/glm-5.3-flash", advisor_model: null, effort: null, tools: WORKER_TOOLS } as const;
 /** A `seats.workers` map that holds these seats under the ids that the product derives. */
 const workerMap = (...seats: readonly SeatConfigV1[]) => ({ workers: Object.fromEntries(seats.map(seat => [workerSeatId(seat), seat])) });
 /** `seats` with one more worker seat. */
 const withWorker = <T extends { readonly workers: object }>(seats: T, worker: SeatConfigV1) => ({ ...seats, workers: { ...seats.workers, ...workerMap(worker).workers } });
 /** The Pi worker on the Magpie Astra route. */
-const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS, fleet: ["explorer"] } as const;
-const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR, fleet: [] },
-  ...workerMap({ ...PI_ULTRA_WORKER_NEON, fleet: [] }, { ...PI_ULTRA_WORKER_NEON_DEEP, fleet: [] }, PI_WORKER_LIGHT) };
-const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] } as const;
-const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } as const;
+const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR },
+  ...workerMap({ ...PI_ULTRA_WORKER_NEON }, { ...PI_ULTRA_WORKER_NEON_DEEP }, PI_WORKER_LIGHT) };
+const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] } as const;
+const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
 const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
 
 type AgyFixture = {
@@ -600,7 +598,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const launchReview = (() => {
       if (configured === "gatekeeper-fallback") {
         f.configure({
-          gatekeeper: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
+          gatekeeper: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] },
           "gatekeeper-fallback": AGY_FALLBACK,
         });
         writeFileSync(join(f.home, "codex-used"), "98");
@@ -704,11 +702,11 @@ try {
     }
   }));
 
-  test("rh seats argv --help describes Pi fleet preparation without agy agent files", withAgySeat(f => {
+  test("rh seats argv help has no managed child-agent role preparation", withAgySeat(f => {
     const help = f.run(["argv", "--help"]);
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).not.toContain("~/.gemini/config/agents");
-    expect(help.stdout).toMatch(/Pi\s+fleet role files/u);
+    expect(help.stdout).not.toMatch(/Pi\s+fleet role files/u);
   }));
 
   test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
@@ -716,7 +714,7 @@ try {
       ...DEFAULT_SEATS_CONFIG,
       orchestrator: AGY_ORCHESTRATOR,
       ...workerMap(
-        { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: ["explorer"] },
+        { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS },
         { ...AGY_WORKER, tools: ["net", "read", "shell"] },
         { ...AGY_WORKER_NO_GH, tools: ["net", "read", "shell"] },
       ),
@@ -747,25 +745,24 @@ try {
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
   }));
 
-
   test("a Claude seat with shell denies the GitHub write commands only without gh", () => {
     const writes = GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`);
     for (const [seat, config, expected] of [
       ["reviewer", CLAUDE_READONLY, writes],
-      ["worker-opus-high", { ...FIXED_SEATS.workers["worker-opus-high"]!, fleet: [] }, []],
+      ["worker-opus-high", { ...FIXED_SEATS.workers["worker-opus-high"]! }, []],
     ] as const) {
-      expect(denied([...buildSeatLaunch(seat, config, "seats", []).argv]), seat).toEqual([...expected]);
+      expect(denied([...buildSeatLaunch(seat, config, "seats").argv]), seat).toEqual([...expected]);
     }
   });
 
   test("review seats keep --no-skills and do not request the herdr skill", () => {
     const herdrRequirement = "Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.";
-    const claudeReviewer = buildSeatLaunch("reviewer", { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", []);
+    const claudeReviewer = buildSeatLaunch("reviewer", { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] }, "seats");
     expect(tools([...claudeReviewer.argv])).not.toContain("Skill");
     expect(claudeReviewer.brief).not.toContain(herdrRequirement);
 
     for (const reviewSeat of ["gatekeeper", "reviewer"] as const) {
-      const piReview = buildSeatLaunch(reviewSeat, { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", [], { piHookExtension: "/tmp/ext.ts" });
+      const piReview = buildSeatLaunch(reviewSeat, { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] }, "seats", { piHookExtension: "/tmp/ext.ts" });
       expect(piReview.argv, reviewSeat).toContain("--no-skills");
       expect(piReview.brief, reviewSeat).not.toContain(herdrRequirement);
     }
@@ -777,7 +774,7 @@ try {
       ...workerSeatIds(FIXED_SEATS).map(seat => [seat, AGY_WORKER, ["mcp(*)"]] as const),
       ["gatekeeper", AGY_FALLBACK, ["write_file(*)", "mcp(*)"]],
     ] as const) {
-      const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd } });
+      const result = buildSeatLaunch(seat, config, "seats", { agy: { executable: "/usr/local/bin/agy", cwd } });
       expect(result.argv, seat).not.toContain("--dangerously-skip-permissions");
       expect(result.argv, seat).not.toContain("--mode");
       expect(result.argv, seat).not.toContain("accept-edits");
@@ -795,7 +792,6 @@ try {
       { subject: "tasks", level: "instructions_only" },
       { subject: "schedule", level: "instructions_only" },
       { subject: "mcp", level: "common_commands" },
-      { subject: "fleet", level: "instructions_only" },
     ]);
     expect(agySeatLimits("reviewer", AGY_FALLBACK)).toEqual([
       { subject: "edit", level: "common_commands" },
@@ -803,7 +799,6 @@ try {
       { subject: "schedule", level: "instructions_only" },
       { subject: "mcp", level: "common_commands" },
       { subject: "gh", level: "instructions_only" },
-      { subject: "fleet", level: "instructions_only" },
     ]);
 
     f.configure(workerMap(AGY_WORKER));
@@ -819,7 +814,6 @@ try {
       "limit tasks: instructions_only (written into the launch instructions only)",
       "limit schedule: instructions_only (written into the launch instructions only)",
       "limit mcp: common_commands",
-      "limit fleet: instructions_only (written into the launch instructions only)",
     ]);
   }));
 });
@@ -858,7 +852,7 @@ describe("rh seats argv", () => {
   });
 
   test("a Pi seat launch refuses a shell that fails the heredoc probe, passes a good one and reports a shell that cannot start", () => {
-    const piWorker = { runtime: "pi", model: null, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: [] } as const;
+    const piWorker = { runtime: "pi", model: null, advisor_model: null, effort: null, tools: WORKER_TOOLS } as const;
     const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(piWorker) };
     const piWorkerId = workerSeatId(piWorker);
     withHome(seats, home => {
@@ -887,7 +881,7 @@ describe("rh seats argv", () => {
   });
 
   test("a review seat never runs a shell that the reviewed checkout names", () => {
-    const review = { runtime: "pi", model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.reviewer.tools, fleet: [] };
+    const review = { runtime: "pi", model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.reviewer.tools };
     withHome({ ...DEFAULT_SEATS_CONFIG, reviewer: review }, home => {
       const checkout = join(home, "checkout");
       const ran = join(home, "ran");
@@ -923,7 +917,7 @@ describe("rh seats argv", () => {
 
   test.each(['defaults', 'stored section'] as const)('gatekeeper-light builds the default Pi review argv from %s', source => {
     const light = DEFAULT_SEATS_CONFIG['gatekeeper-light'];
-    expect(light).toMatchObject({ runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high', tools: ['net', 'read', 'shell'], fleet: [] });
+    expect(light).toMatchObject({ runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high', tools: ['net', 'read', 'shell'] });
     withHome(undefined, home => {
       mkdirSync(join(home, '.pi', 'agent', 'extensions'), { recursive: true });
       writeFileSync(join(home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
@@ -942,7 +936,7 @@ describe("rh seats argv", () => {
   });
 
   test("an old seats section fails closed with the update action", () => {
-    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS, fleet: ["explorer"] } };
+    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } };
     withHome(seats, home => {
       const result = argv(home, "worker-astra-medium", "--json");
       expect([result.status, result.stdout]).toEqual([1, ""]);
@@ -970,8 +964,8 @@ describe("rh seats argv", () => {
   });
 
   test("saving routes reject a Claude worker and keep a Pi worker; its launch is judged on its own account", () => {
-    const piWorker = { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: [] } as const;
-    for (const configured of [piWorker, { ...FIXED_SEATS.workers['worker-opus-high']!, fleet: [] }]) {
+    const piWorker = { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', advisor_model: null, effort: 'high', tools: WORKER_TOOLS } as const;
+    for (const configured of [piWorker, { ...FIXED_SEATS.workers['worker-opus-high']! }]) {
       const id = workerSeatId(configured);
       const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(configured),
         routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList(id), normal: routeList(id), fast: routeList(id) } };
@@ -1004,9 +998,9 @@ describe("rh seats argv", () => {
     for (const config of [FIXED_SEATS.workers["worker-opus-high"]!, FIXED_SEATS.workers["worker-astra-medium"]!, PI_WORKER_LIGHT, AGY_WORKER]) {
       const id = workerSeatId(config);
       const agy = { executable: "agy", cwd: "/tmp/repo" };
-      const lean = buildSeatLaunch(id, { ...config, harness: "lean" }, "seats", [], { agy, routeClass: "deep" });
-      const guided = buildSeatLaunch(id, { ...config, harness: "guided" }, "seats", [], { agy, routeClass: "deep" });
-      const unset = buildSeatLaunch(id, config, "seats", [], { agy, routeClass: "fast" });
+      const lean = buildSeatLaunch(id, { ...config, harness: "lean" }, "seats", { agy, routeClass: "deep" });
+      const guided = buildSeatLaunch(id, { ...config, harness: "guided" }, "seats", { agy, routeClass: "deep" });
+      const unset = buildSeatLaunch(id, config, "seats", { agy, routeClass: "fast" });
       expect([lean.harness, guided.harness, unset.harness]).toEqual(["lean", "guided", "guided"]);
       expect(unset.brief).toBe(guided.brief);
       const steps = guided.brief.split("\n\n").find(p => p.startsWith("1. Before you edit,"))!;
@@ -1029,7 +1023,7 @@ describe("rh seats argv", () => {
   });
 
   test("every configured worker seat keeps its brief, labels and issue pane naming", () => {
-    const piDefault = { runtime: 'pi', model: null, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: [] } as const;
+    const piDefault = { runtime: 'pi', model: null, advisor_model: null, effort: null, tools: WORKER_TOOLS } as const;
     const seats = { ...PI_ULTRA_SEATS, workers: { ...PI_ULTRA_SEATS.workers, ...workerMap(piDefault, FIXED_SEATS.workers['worker-astra-medium']!).workers } };
     withHome(seats, home => withRepository(home, "rh", repo => {
       expect(existsSync(join(home, ".pi", "agent", "AGENTS.md"))).toBe(false);
@@ -1080,7 +1074,7 @@ describe("rh seats argv", () => {
         if (seat !== "reviewer") {
           expect(agent(value)).toContain(EXPECTED_CODEX_RO_SANDBOX);
           expect(agent(value)).not.toContain('web_search="disabled"');
-        } else expect(tools(agent(value))).toEqual(["WebFetch", "WebSearch", "Read", "Glob", "Grep", "Bash", "Monitor", "TaskStop"]);
+        } else expect(tools(agent(value))).toEqual(["WebFetch", "WebSearch", "Read", "Glob", "Grep", "Bash", "Monitor", "TaskStop", "Agent"]);
         expect(value.brief).not.toContain("Do not use the network.");
       }
       for (const id of ["gatekeeper-deep", "advisor"]) {
@@ -1158,7 +1152,7 @@ describe("rh seats argv", () => {
 
   test("Pi worker and review seats pass the configured provider and model", () => {
     for (const kind of ["worker", "reviewer"] as const) {
-      const config = { ...(kind === "reviewer" ? DEFAULT_SEATS_CONFIG.reviewer : FIXED_SEATS.workers["worker-astra-medium"]!), runtime: "pi", model: "magpie/cursor/deepseek-v41-flash-1017", effort: null, fleet: [] } as const;
+      const config = { ...(kind === "reviewer" ? DEFAULT_SEATS_CONFIG.reviewer : FIXED_SEATS.workers["worker-astra-medium"]!), runtime: "pi", model: "magpie/cursor/deepseek-v41-flash-1017", effort: null } as const;
       const seat = kind === "reviewer" ? kind : workerSeatId(config);
       withHome({ ...DEFAULT_SEATS_CONFIG, ...(kind === "reviewer" ? { reviewer: config } : workerMap(config)) }, home => {
         const magpie = join(home, ".pi", "agent", "extensions", "magpie.ts");
@@ -1190,7 +1184,7 @@ describe("rh seats argv", () => {
         "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
         "--no-prompt-templates", ...(mcp ? ["-e", "builtin:mcp"] : ["--no-mcp"]), "--append-system-prompt", light.brief,
       ]);
-      expect(light.brief).toContain("You have no sub-agents.");
+      expect(light.brief).not.toContain("You have no sub-agents.");
     });
   });
 
@@ -1199,7 +1193,7 @@ describe("rh seats argv", () => {
     ["codex", "gpt-7-nova", ["-m", "gpt-7-nova"]],
     ["pi", "acme/mystery-1", ["--provider", "acme", "--model", "mystery-1"]],
   ] as const)("a user-set %s model id outside the recommended list reaches the argv (#3250)", (runtime, model, flags) => {
-    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model, fleet: [] };
+    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model };
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
       const result = argv(home, workerSeatId(worker), "--json");
       expect(result.status, result.stderr).toBe(0);
@@ -1209,7 +1203,7 @@ describe("rh seats argv", () => {
   });
 
   test("a Pi GPT worker passes configured thinking and model, and draws on the ChatGPT account", () => {
-    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "pi" as const, model: "magpie/codex/gpt-6.3-astra", fleet: [] };
+    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "pi" as const, model: "magpie/codex/gpt-6.3-astra" };
     const id = workerSeatId(worker);
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
@@ -1238,42 +1232,16 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, fast: routeList(id) } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route fast: none (chatgpt exhausted)");
   });
 
-  test("Google AI Ultra refuses a configured fleet before writing roles or starting Pi", () => {
-    withHome(withWorker(PI_ULTRA_SEATS, PI_ULTRA_WORKER_NEON), home => {
-      const result = run({ HOME: home, ZAI_API_KEY: "" }, ["worker-pi-neon-high", "--json"]);
-      expect(result.status).toBe(1);
-      expect(childJson(result, "stderr")).toMatchObject({ error: "pi_ultra_fleet_unsupported", message: SEAT_POOL_REASONS.pi_ultra_fleet_unsupported });
+  test("native Ultra worker does not require an unrelated child-agent credential or generated role", () => {
+    const worker = PI_ULTRA_WORKER_NEON;
+    const id = workerSeatId(worker);
+    withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
+      const result = run({ ...registryEnv(home), ZAI_API_KEY: "" }, [id, "--json"]);
+      expect(result.status, result.stderr).toBe(0);
+      const args: string[] = childJson(result).argv;
+      expect(args).toContain("google-ai-ultra");
+      expect(args.some(x => x.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS="))).toBe(false);
       expect(existsSync(join(home, ".repo-harness", "seats", "pi-fleet"))).toBe(false);
-    });
-  });
-
-  test("an Ultra worker accepts its built-in Z.ai explorer with an inherited key", () => {
-    const seats = withWorker(PI_ULTRA_SEATS, PI_ULTRA_WORKER_NEON);
-    withHome(seats, home => {
-      const bin = join(home, ".quota-bin");
-      const packageDirectory = join(home, "pi-subagents");
-      mkdirSync(packageDirectory);
-      writeFileSync(join(packageDirectory, "package.json"), JSON.stringify({ name: "pi-subagents" }));
-      const packages = `User packages:\n  npm:pi-subagents\n    ${packageDirectory}`;
-      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nif (process.argv[2] === 'list') console.log(${JSON.stringify(packages)});\n`, { mode: 0o755 });
-      const key = "synthetic-zai-key";
-      const { status, stdout, stderr } = run({ ...registryEnv(home), PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, ZAI_API_KEY: key }, ["worker-pi-neon-high", "--json"]);
-      expect(status, stderr).toBe(0);
-      expect(stdout).not.toContain(key);
-      const launch = JSON.parse(stdout);
-      expect(launch.argv).toContain("pi");
-      expect(launch.argv).toContain(packageDirectory);
-      const roles = launch.argv.find((arg: string) => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS=")).split("=", 2)[1];
-      expect(readFileSync(join(roles, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}`);
-
-      const pi: SeatPoolProbe = { ...emptySeatPoolProbe("pi", "available"), platform: "darwin", zaiEnvAuth: true,
-        piProviders: { zai: "available", "google-ai-ultra": "available" } };
-      const configured = (probe: SeatPoolProbe, config = seats) => buildSeatPool(config, [probe], new Date().toISOString()).workers
-        .find(row => row.seat === "worker-pi-neon-high")?.configured;
-      expect(configured(pi)).toMatchObject({ in_pool: true, reason: "available" });
-      expect(configured({ ...pi, zaiEnvAuth: false })).toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
-      expect(configured(pi, { ...seats, pi_sub_agent_models: { explorer: "zai/custom-model" } }))
-        .toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
     });
   });
 
@@ -1282,19 +1250,19 @@ describe("rh seats argv", () => {
     try {
       const env = registryEnv(home);
       mkdirSync(env.REPO_HARNESS_HOME);
-      const workerNeon = { ...PI_ULTRA_WORKER_NEON, fleet: [] };
+      const workerNeon = { ...PI_ULTRA_WORKER_NEON };
       const workerId = workerSeatId(workerNeon);
       writeFileSync(join(env.REPO_HARNESS_HOME, "config.json"), JSON.stringify({ seats: PI_ULTRA_SEATS }));
       const configuration = readSeatsConfiguration(env);
-      const probes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "available" } }];
+      const probes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), piProviders: { "google-ai-ultra": "available" } }];
       const pool = decodeSeatPool(buildSeatPool(configuration.seats, probes, new Date().toISOString()));
       expect(pool.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "available", in_pool: true } });
       expect(pool.models).toContainEqual(expect.objectContaining({ runtime: "pi", model: workerNeon.model, status: "available" }));
-      const missingPiProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "not_installed"), platform: "win32" }];
+      const missingPiProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "not_installed") }];
       const missingPiPool = decodeSeatPool(buildSeatPool(configuration.seats, missingPiProbes, new Date().toISOString()));
       expect(missingPiPool.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "not_installed", in_pool: false } });
       expect(missingPiPool.models).toContainEqual(expect.objectContaining({ runtime: "pi", model: workerNeon.model, status: "not_installed" }));
-      const unknownAuthProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "unknown" } }];
+      const unknownAuthProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), piProviders: { "google-ai-ultra": "unknown" } }];
       const unknown = buildSeatPool(configuration.seats, unknownAuthProbes, new Date().toISOString());
       expect(unknown.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "unknown", in_pool: false } });
       expect(seatModelBlock(workerId, workerNeon, configuration.seats, probes)).toBeNull();
@@ -1322,100 +1290,15 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     });
   });
 
-  test.each([
-    ["npm:pi-subagents@0.89.1", "npm/node_modules/pi-subagents", true],
-    ["git:github.com/nicobailon/pi-subagents", "git/github.com/nicobailon/pi-subagents", true],
-    ["./fleet-package", "fleet-package", true],
-    ["npm:pi-subagents", "npm/node_modules/pi-subagents", false],
-  ] as const)("a Pi worker resolves %s at %s only when installed (%s)", (source, relativePath, installed) => {
-    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "pi", model: "zai/glm-5.3-flash" } as const;
-    withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
-      const agentDir = join(home, "worker-pi");
-      mkdirSync(agentDir);
-      writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ shellPath: join(home, "good-shell") }));
-      const packagePath = join(agentDir, relativePath);
-      if (installed) {
-        mkdirSync(packagePath, { recursive: true });
-        writeFileSync(join(packagePath, "package.json"), JSON.stringify({ name: "pi-subagents" }));
-      }
-      const list = `User packages:\n  ${source}\n    ${packagePath}\n`;
-      writeFileSync(join(home, ".quota-bin", "pi"), `#!${process.execPath}
-if (process.argv[2] !== 'list' || process.env.PI_CODING_AGENT_DIR !== ${JSON.stringify(agentDir)}) process.exit(1);
-process.stdout.write(${JSON.stringify(list)});
-`, { mode: 0o755 });
-      const result = run({ HOME: home, PI_CODING_AGENT_DIR: "~/worker-pi" }, [workerSeatId(worker), "--json"]);
-      expect(result.status, result.stderr).toBe(0);
-      const args = bare(childJson(result).argv) as string[];
-      expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
-        "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
-        ...(installed ? ["-e", packagePath] : []), "--no-prompt-templates", "--no-mcp",
-      ]);
-    });
-  });
-
-  test("a Pi seat gets its own read-only role on the default or overridden model", () => {
-    const worker = { ...PI_WORKER_LIGHT, fleet: ["explorer"] };
-    const id = workerSeatId(worker);
-    const seats = { ...PI_ULTRA_SEATS, ...workerMap(worker) };
-    withHome(seats, home => {
-      const launched = launch(home, id);
-      const roleDirectory = (value: { argv: string[] }) => {
-        const assignment = (bare(value.argv) as string[]).find(arg => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS="));
-        return assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
-      };
-      const directory = roleDirectory(launched);
-      expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect((bare(launched.argv) as string[]).slice(2, 7)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
-      expect(readdirSync(directory)).toEqual(["rh-explorer.md"]);
-      const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
-      expect(explorer).toContain("name: rh-explorer\n");
-      expect(explorer).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}\nthinking: high\ntools: read, grep, find, ls, bash\n`);
-      // Every role name in the brief is the generated rh- name.
-      expect(launched.brief).toContain("`rh-explorer`");
-      expect(launched.brief).not.toMatch(/`explorer`/u);
-      expect(launched.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
-
-      const override = "magpie/group/deepseek-v4.1-flash";
-      writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats: { ...seats, pi_sub_agent_models: { explorer: override } } }));
-      const overridden = roleDirectory(launch(home, id));
-      expect(overridden).not.toBe(directory);
-      expect(readFileSync(join(overridden, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
-    });
-  });
-
   test("Pi workers export seat/repository without reset-only or edit-scope env", () => {
-    const piWorker = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const piWorker = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"] }, "seats", { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
     expect(workerBare.slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "REPO_HARNESS_SEAT_REPOSITORY=12345", "pi"]);
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
     expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
-    const unlabeled = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: ["explorer"] }, "seats", [], { piRoleDirectory: "/tmp/pi-fleet" });
-    expect(bare([...unlabeled.argv]).slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
-  });
-
-  test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const worker = { ...PI_WORKER_LIGHT, fleet: ["explorer"] };
-    const id = workerSeatId(worker);
-    const override = "synthetic/example-private-model";
-    withHome({ ...PI_ULTRA_SEATS, ...workerMap(worker), pi_sub_agent_models: { explorer: override } }, home => {
-      const previousUmask = process.umask(0o022);
-      try {
-        const directory = (bare(launch(home, id).argv) as string[]).find(arg => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS="))!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
-        const explorer = join(directory, "rh-explorer.md");
-        expect(readFileSync(explorer, "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
-        expect(statSync(directory).mode & 0o777).toBe(0o700);
-        expect(statSync(explorer).mode & 0o777).toBe(0o600);
-
-        chmodSync(directory, 0o755);
-        chmodSync(explorer, 0o644);
-        expect(bare(launch(home, id).argv)).toContain(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
-        expect(statSync(directory).mode & 0o777).toBe(0o700);
-        expect(statSync(explorer).mode & 0o777).toBe(0o600);
-      } finally {
-        process.umask(previousUmask);
-      }
-    });
+    const unlabeled = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"] }, "seats");
+    expect(bare([...unlabeled.argv]).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "pi"]);
   });
 
   test("Claude advisor flags follow the setting and disappear in saving mode", () => {
@@ -1530,29 +1413,27 @@ process.stdout.write(${JSON.stringify(list)});
     }));
   });
 
-  test("an explicit Pi seat keeps its limits and a Claude seat its fleet", () => {
+  test("an explicit Pi seat keeps its limits and Claude keeps native tools", () => {
     withHome(undefined, () => {
-      withHome({ ...PI_ULTRA_SEATS, reviewer: { ...PI_ULTRA_ORCHESTRATOR, tools: ["net", "read", "shell"], fleet: [] } }, piHome => {
+      withHome({ ...PI_ULTRA_SEATS, reviewer: { ...PI_ULTRA_ORCHESTRATOR, tools: ["net", "read", "shell"] } }, piHome => {
         const pi = launch(piHome, "reviewer", "--pr", "42");
         expect(pi.source).toBe("seats");
         expect(bare(pi.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=reviewer", "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
         expect(pi.argv.at(-1)).toBe(pi.brief);
       });
-      withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...CLAUDE_READONLY, tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] }) }, claudeHome => {
+      withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...CLAUDE_READONLY, tools: ["mcp", "net", "read", "shell"] }) }, claudeHome => {
         const claude = launch(claudeHome, "worker-opus-high");
         expect(tools(claude.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
           "Bash", "Monitor", "TaskStop", "Agent"]);
-        expect(denied(claude.argv)).toEqual(expect.arrayContaining(["Agent(fast-worker)", "Agent(general-purpose)", "Agent(fork)",
-          "Agent(nested-auditor)", "Agent(demo:helper)", "Agent(demo:review:security)", "Bash(gh pr create *)"]));
-        expect(denied(claude.argv)).not.toContain("Agent(explorer)");
-        expect(claude.limits).toContainEqual({ subject: "fleet", level: "named_types_only" });
+        expect(denied(claude.argv)).toContain("Bash(gh pr create *)");
+        expect(denied(claude.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
         expect(claude.limits).toContainEqual({ subject: "edit", level: "common_commands" });
         expect(claude.brief).toContain("The host refuses only common commands for these limits. Keep them yourself. Do not edit files. Do not write to GitHub.");
       });
     });
   });
 
-  test("a Claude Opus worker excludes task and MCP tools and blocks other agent roles by name", () => {
+  test("a Claude Opus worker excludes task and MCP tools without RH agent-role restrictions", () => {
     withHome(FIXED_SEATS, home => {
       const worker = launch(home, "worker-opus-high");
       expect(worker.argv).toContain("--strict-mcp-config");
@@ -1562,21 +1443,18 @@ process.stdout.write(${JSON.stringify(list)});
       expect(workerMcp.mcpServers["repo-harness-mailbox"]!.args.slice(1)).toEqual(["mail", "mcp"]);
       expect(workerMcp.mcpServers["repo-harness-mailbox"]!.args[0]).toEndWith("/src/cli/index.ts");
       expect(tools(worker.argv)).toEqual(["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "Bash", "Monitor", "TaskStop", "Agent"]);
-      expect(denied(worker.argv)).toEqual(expect.arrayContaining([
-        "Agent(deep-reasoner)", "Agent(deep-worker)", "Agent(fast-worker)", "Agent(gatekeeper)", "Agent(harness-evaluator)", "Agent(root-cause-prover)",
-      ]));
-      expect(denied(worker.argv)).not.toContain("Agent(explorer)");
-      expect(worker.brief).toContain("You may call these sub-agents: `explorer`.");
+      expect(denied(worker.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
+      expect(worker.brief).not.toContain("You may call these sub-agents");
     });
   });
 
-  test("an empty Claude fleet refuses every agent type, and a Pi seat says it has no sub-agents", () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer: { ...CLAUDE_READONLY, fleet: [] }, ...workerMap({ runtime: "pi", model: null, advisor_model: null, effort: null, tools: ["edit", "read", "shell"], fleet: [] }) };
+  test("native Claude Agent remains available and Pi has no RH child-agent prompt", () => {
+    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer: { ...CLAUDE_READONLY }, ...workerMap({ runtime: "pi", model: null, advisor_model: null, effort: null, tools: ["edit", "read", "shell"] }) };
     withHome(seats, (home) => {
       const reviewer = launch(home, "reviewer", "--pr", "42");
       expect(reviewer.source).toBe("seats");
-      expect(reviewer.brief).toContain("You have no sub-agents.");
-      expect(tools(reviewer.argv)).not.toContain("Agent");
+      expect(reviewer.brief).not.toContain("You have no sub-agents.");
+      expect(tools(reviewer.argv)).toContain("Agent");
       expect(denied(reviewer.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
       const worker = launch(home, "worker-pi-default-default");
       expect(bare(worker.argv)).toEqual([
@@ -1584,7 +1462,7 @@ process.stdout.write(${JSON.stringify(list)});
         "pi", "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
         "--no-prompt-templates", "--no-mcp", "--append-system-prompt", worker.brief,
       ]);
-      expect(worker.brief).toContain("You have no sub-agents.");
+      expect(worker.brief).not.toContain("You have no sub-agents.");
       expect(worker.limits).toContainEqual({ subject: "gh", level: "instructions_only" });
       expect(worker.limits).toContainEqual({ subject: "mcp", level: "enforced" });
       expect(worker.brief).toContain("These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the network. Do not use the task list tools. Do not write to GitHub.");
@@ -1607,7 +1485,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("the schedule group changes no Codex or Pi worker argv", () => {
     for (const runtime of ["codex", "pi"] as const) {
-      const base = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model: runtime === "pi" ? "magpie/codex/gpt-6-astra" : "gpt-6.3-astra", effort: null, fleet: [] };
+      const base = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model: runtime === "pi" ? "magpie/codex/gpt-6-astra" : "gpt-6.3-astra", effort: null };
       const id = workerSeatId(base);
       withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...base, tools: ["edit", "mcp", "net", "read", "shell"] }) }, home => {
         const withoutSchedule = launch(home, id).argv;
@@ -1620,7 +1498,7 @@ process.stdout.write(${JSON.stringify(list)});
     }
   });
 
-  test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
+  test("the Codex argv holds only flags that Codex applies", () => {
     const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const workerId = workerSeatId(codexWorker);
     const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) };
@@ -1645,7 +1523,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(
         "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub.",
       );
-      expect(result.stderr).toContain("limit fleet: instructions_only (written into the launch instructions only)");
+      expect(result.stderr).not.toContain("limit fleet: instructions_only (written into the launch instructions only)");
       expect(result.stderr).toContain("limit mcp: instructions_only (written into the launch instructions only)");
       const outsideTask = run(registryEnv(home), [workerId], repo);
       expect(outsideTask.status, outsideTask.stderr).toBe(0);
@@ -1657,11 +1535,11 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("without net, Codex disables web search; an MCP path keeps edit and net partial, and the fleet is always instructions only", () => {
+  test("without net, Codex disables web search; an MCP path keeps edit and net partial", () => {
     const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["read", "shell"], fleet: [] },
+      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["read", "shell"] },
       ...workerMap(codexWorker),
     };
     withHome(seats, (home) => {
@@ -1675,7 +1553,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(bare(readOnly.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=reviewer", "codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
       expect(readOnly.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "edit", level: "common_commands" });
-      expect(readOnly.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
+      expect(readOnly.limits.some((limit: { subject: string }) => limit.subject === "fleet")).toBe(false);
     });
   });
 
@@ -1691,7 +1569,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(worker.brief).not.toContain("Do not use the network.");
     });
     const editNet = ["edit", "net", "read", "shell"] as const;
-    const claudeWorker = { runtime: "claude", model: null, advisor_model: null, effort: null, tools: editNet, fleet: [] } as SeatConfigV1;
+    const claudeWorker = { runtime: "claude", model: null, advisor_model: null, effort: null, tools: editNet } as SeatConfigV1;
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...codexWorker, tools: editNet }) }, (home) => {
       expect(launch(home, codexId).argv).toEqual(expect.arrayContaining(
         ["workspace-write", "sandbox_workspace_write.network_access=true"],
@@ -1699,7 +1577,7 @@ process.stdout.write(${JSON.stringify(list)});
     });
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["net", "read"], fleet: [] },
+      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["net", "read"] },
       ...workerMap(claudeWorker),
     };
     withHome(seats, (home) => {
@@ -1718,12 +1596,12 @@ process.stdout.write(${JSON.stringify(list)});
   test("on Claude, an mcp seat keeps its servers and adds the mailbox server; a seat without mcp gets only the mailbox server behind strict config", () => {
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      reviewer: { runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["read"], fleet: [] },
-      ...workerMap({ runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["mcp", "read"], fleet: [] }),
+      reviewer: { runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["read"] },
+      ...workerMap({ runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["mcp", "read"] }),
     };
     withHome(seats, (home) => {
       const worker = launch(home, "worker-claude-default-default");
-      expect(tools(worker.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "Read", "Glob", "Grep"]);
+      expect(tools(worker.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "Read", "Glob", "Grep", "Agent"]);
       expect(worker.argv).not.toContain("--strict-mcp-config");
       const workerMcp = JSON.parse(worker.argv[worker.argv.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, { command: string; args: string[] }> };
       expect(Object.keys(workerMcp.mcpServers)).toEqual(["repo-harness-mailbox"]);
@@ -1732,7 +1610,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(worker.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(worker.brief).toContain("Keep them yourself. Do not edit files.");
       const strict = launch(home, "reviewer", "--pr", "42");
-      expect(tools(strict.argv)).toEqual(["Read", "Glob", "Grep"]);
+      expect(tools(strict.argv)).toEqual(["Read", "Glob", "Grep", "Agent"]);
       expect(strict.argv).toContain("--strict-mcp-config");
       const strictMcp = JSON.parse(strict.argv[strict.argv.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, { command: string; args: string[] }> };
       expect(Object.keys(strictMcp.mcpServers)).toEqual(["repo-harness-mailbox"]);
@@ -1741,89 +1619,6 @@ process.stdout.write(${JSON.stringify(list)});
       expect(strict.argv).not.toContain("--disallowedTools");
       expect(strict.limits).toContainEqual({ subject: "edit", level: "enforced" });
       expect(strict.limits).toContainEqual({ subject: "net", level: "enforced" });
-    });
-  });
-
-  test("the agent types come from CLAUDE_CONFIG_DIR when it is set", () => {
-    withHome(FIXED_SEATS, (home) => {
-      const root = join(home, "alternate");
-      mkdirSync(join(root, "agents"), { recursive: true });
-      writeFileSync(join(root, "agents", "other.md"), "---\nname: alternate-auditor\ndescription: Demo\n---\nBody\n");
-      const worker = childJson(run({ HOME: home, CLAUDE_CONFIG_DIR: root }, ["worker-opus-high", "--json"]));
-      expect(denied(worker.argv)).toContain("Agent(alternate-auditor)");
-      expect(denied(worker.argv)).not.toContain("Agent(nested-auditor)");
-    });
-  });
-
-  test("an agent file with list and nested frontmatter fields is read by its name", () => {
-    withHome(FIXED_SEATS, (home) => {
-      writeFileSync(join(home, ".claude", "agents", "api.md"),
-        "---\nname: api-developer\ndescription: Builds APIs: REST and RPC\nskills:\n  - api-design\n  - testing\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nBody\n");
-      expect(denied(launch(home, "worker-opus-high").argv)).toContain("Agent(api-developer)");
-    });
-  });
-
-  test("an empty CLAUDE_CONFIG_DIR fails closed", () => {
-    withHome(FIXED_SEATS, (home) => {
-      const result = run({ HOME: home, CLAUDE_CONFIG_DIR: "" }, ["worker-opus-high", "--json"]);
-      expect(result.status).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(childJson(result, "stderr").error).toBe("claude_agent_types_unreadable");
-    });
-  });
-
-  test("an agent name that does not parse fails closed", () => {
-    withHome(FIXED_SEATS, (home) => {
-      writeFileSync(join(home, "plugin", "agents", "bad.md"), "---\nname: [oops\ndescription: Demo\n---\nBody\n");
-      const result = argv(home, "worker-opus-high", "--json");
-      expect(result.status).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(childJson(result, "stderr").error).toBe("claude_agent_types_unreadable");
-    });
-  });
-
-  test("an enabled plugin without a manifest uses its entry name even when marked orphaned", () => {
-    withHome(FIXED_SEATS, (home) => {
-      rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
-      writeFileSync(join(home, "plugin", ".orphaned_at"), "1793467681012");
-      const result = argv(home, "worker-opus-high", "--json");
-      expect(result.status).toBe(0);
-      expect(denied(childJson(result).argv)).toEqual(expect.arrayContaining(["Agent(demo:helper)", "Agent(demo:review:security)"]));
-    });
-  });
-
-  test("a scoped npm plugin without a manifest fails closed with the missing name cause and repair", () => {
-    const key = "@scope/pkg@npm";
-    withHome(FIXED_SEATS, (home) => {
-      rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
-      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { [key]: true } }));
-      writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { [key]: [{ installPath: join(home, "plugin") }] } }));
-      const result = argv(home, "worker-opus-high", "--json");
-      expect(result.status).toBe(1);
-      expect(result.stdout).toBe("");
-      const error = childJson(result, "stderr");
-      expect(error.error).toBe("claude_agent_types_unreadable");
-      expect(error.message).toContain(`entry ${key} has no manifest and its key gives no plugin name. Add a .claude-plugin/plugin.json with a name, or reinstall the plugin from a marketplace.`);
-    });
-  });
-
-  test("a present plugin manifest without a name fails closed with a repair", () => {
-    withHome(FIXED_SEATS, (home) => {
-      const manifestPath = join(home, "plugin", ".claude-plugin", "plugin.json");
-      writeFileSync(manifestPath, "{}");
-      const result = argv(home, "worker-opus-high", "--json");
-      expect(result.status).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(childJson(result, "stderr")).toEqual({ ok: false, error: "claude_agent_types_unreadable", message: `${manifestPath} has no plugin name. Reinstall or disable demo@market.` });
-    });
-  });
-
-  test("a present plugin manifest name takes precedence over its entry name", () => {
-    withHome(FIXED_SEATS, (home) => {
-      writeFileSync(join(home, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "manifest-name" }));
-      const rules = denied(launch(home, "worker-opus-high").argv);
-      expect(rules).toContain("Agent(manifest-name:helper)");
-      expect(rules).not.toContain("Agent(demo:helper)");
     });
   });
 
@@ -1858,9 +1653,9 @@ process.stdout.write(${JSON.stringify(list)});
         for (const name of ["hc", "pi"]) chmodSync(join(bin, name), 0o755);
         const label = "hc label --json -- t5 repo-harness.seat=worker-pi-astra-medium repo-harness.repository=1186405141 repo-harness.issue=1473 repo-harness.parent=1000 repo-harness.notify=on";
         for (const [env, error, calls] of [
-          // A worker started from a reset seat's env does not inherit the parent's seat identity, started_at, or Pi role directory (#1975, #1977).
-          [{ HC_TERMINAL_ID: "t5", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141", REPO_HARNESS_SEAT_STARTED_AT: "123456789", PI_SUBAGENT_EXTRA_AGENT_DIRS: "/parent/pi-fleet" }, null,
-            [label, `pi --provider magpie --model worker-pi-astra-medium unset ${join(realpathSync(home), ".repo-harness", "seats", "pi-fleet")}`]],
+          // A worker started from a reset seat's env does not inherit the parent's seat identity or started_at; preserves native Pi configuration (#1975, #1977).
+          [{ HC_TERMINAL_ID: "t5", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141", REPO_HARNESS_SEAT_STARTED_AT: "123456789", PI_SUBAGENT_EXTRA_AGENT_DIRS: "/user/native-agents" }, null,
+            [label, `pi --provider magpie --model worker-pi-astra-medium unset /user/native-agents`]],
           [{ HC_TERMINAL_ID: "t5", FAKE_HC_FAIL: "1" }, "label_failed", [label]],
           [{}, "terminal_unknown", []],
         ] as const) {
@@ -1872,7 +1667,7 @@ process.stdout.write(${JSON.stringify(list)});
           if (error === null) {
             expect(result.status).toBe(0);
             expect(lines[0]).toBe(label);
-            expect(lines[1]).toStartWith("pi --provider magpie --model worker-pi-astra-medium unset ");
+            expect(lines[1]).toBe("pi --provider magpie --model worker-pi-astra-medium unset /user/native-agents");
           } else {
             expect([result.status === 0, failure?.error ?? null, failure?.message.startsWith("The seat did not start: ") ?? null, lines])
               .toEqual([false, error, true, [...calls]]);
@@ -1883,7 +1678,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("registered Pi argv gives a direct pane launch bun, rh and hc on PATH", () => {
-    const piWorker = { ...PI_ASTRA_WORKER, fleet: [] } as const;
+    const piWorker = { ...PI_ASTRA_WORKER } as const;
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(piWorker) }, home => withRepository(home, "rh", repo => {
       startLaunchedMailboxService(home);
       const launchBin = join(home, "launch-bin"), bunBin = join(home, "bun-bin"), paneBin = join(home, "pane-bin");
@@ -1949,7 +1744,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("Council historical configuration across hosts cannot create fresh launch or labels", () => {
     for (const [runtime,model] of [["pi","magpie/codex/gpt-6.3-astra"],["codex","gpt-6.3-astra"],["claude","fable"]] as const) {
-      const council={...DEFAULT_SEATS_CONFIG.reviewer,runtime,model,fleet:["explorer"]};
+      const council={...DEFAULT_SEATS_CONFIG.reviewer,runtime,model};
       withHome({...DEFAULT_SEATS_CONFIG,council},home=>{
         const path=join(home,".repo-harness","config.json"),before=readFileSync(path,"utf8");
         const result=argv(home,"council","--repository-id","1","--issue","42","--json");
@@ -2404,7 +2199,7 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
 
 describe("rh seats overrides (#3641)", () => {
   test("the google-ai-ultra migration replaces base and override models in one write", () => {
-    const orchestrator = { ...PI_ULTRA_ORCHESTRATOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
+    const orchestrator = { ...PI_ULTRA_ORCHESTRATOR, model: "magpie/agy-cli/gemini-4-neon" };
     const gatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-neon" };
     withHome({ ...PI_ULTRA_SEATS, orchestrator, gatekeeper }, home => {
       const path = join(home, ".repo-harness", "config.json");
@@ -2414,7 +2209,7 @@ describe("rh seats overrides (#3641)", () => {
       };
       // The retired shape: the worker seats are top-level keys, and the section has no lists.
       const { workers: _workers, routing: _routing, ...roles } = PI_ULTRA_SEATS;
-      const retiredWorker = { runtime: "pi" as const, advisor_model: null, effort: "medium", tools: WORKER_TOOLS, fleet: ["explorer"] };
+      const retiredWorker = { runtime: "pi" as const, advisor_model: null, effort: "medium", tools: WORKER_TOOLS };
       const seats = { ...roles, orchestrator, gatekeeper,
         worker: { ...retiredWorker, model: "antigravity-acp/gemini-4-neon" },
         'worker-deep': { ...retiredWorker, model: "magpie/agy-cli/gemini-4-hydrogen" },
@@ -2429,8 +2224,7 @@ describe("rh seats overrides (#3641)", () => {
       ];
       const [neonMedium, hydrogenMedium, neonHigh] = ultraWorkers.map(workerSeatId);
       const migratedSeats = { ...roles, orchestrator, gatekeeper: { ...gatekeeper, model: "google-ai-ultra/gemini-4-neon" }, ...workerMap(...ultraWorkers),
-        routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList(hydrogenMedium!), normal: routeList(neonMedium!, neonHigh!), fast: routeList(neonMedium!), frontend: routeList(neonHigh!) },
-        pi_sub_agent_models: { explorer: "google-ai-ultra/gemini-4-hydrogen" } };
+        routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList(hydrogenMedium!), normal: routeList(neonMedium!, neonHigh!), fast: routeList(neonMedium!), frontend: routeList(neonHigh!) } };
       const historicalOverride = { ...override, model: "magpie/agy-cli/claude-opus-5-5" };
       const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { orchestrator: historicalOverride, gatekeeper: { ...override, model } }, other: true }, null, 2);
       const unsupported = legacyConfig("magpie/agy-cli/claude-opus-5-5");
@@ -2538,7 +2332,6 @@ describe("rh seats overrides (#3641)", () => {
       advisor_model: null,
       effort: null,
       tools: ["net", "read", "shell"] as const,
-      fleet: ["explorer"] as const,
     };
     const seatsWithCouncil = { ...DEFAULT_SEATS_CONFIG, council: councilBase };
     const authorizedAt = "2026-11-27T15:30:00.000Z";
@@ -2575,9 +2368,9 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
       mkdirSync(dirname(path), { recursive: true });
       // The three advisor defaults of 0.43.0, one with the tools that an earlier release retired.
       for (const advisor of [
-        { runtime: "agy", model: "gemini-4-neon-xhigh", advisor_model: null, effort: null, tools: ["edit", "gh", "mcp", "net", "read", "schedule", "shell", "tasks"], fleet: [] },
-        { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] },
-        { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] },
+        { runtime: "agy", model: "gemini-4-neon-xhigh", advisor_model: null, effort: null, tools: ["edit", "gh", "mcp", "net", "read", "schedule", "shell", "tasks"] },
+        { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"] },
+        { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell"] },
       ]) {
         const kept = { seats: DEFAULT_SEATS_CONFIG, seat_overrides: { gatekeeper: override }, other: true };
         for (const stored of [
@@ -2630,7 +2423,7 @@ describe("rh seats tiers (#4469)", () => {
     const { workers, routing } = JSON.parse(readFileSync(configPath, "utf8")).seats;
     expect(Object.keys(workers)).toEqual(["worker-astra-medium", "worker-neon-high", "worker-opus-high"]);
     expect(workers["worker-neon-high"].tools).toEqual(["edit", "net", "read", "shell"]);
-    expect(workers["worker-astra-medium"]).toEqual({ runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: [...WORKER_TOOLS], fleet: ["explorer"] });
+    expect(workers["worker-astra-medium"]).toEqual({ runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: [...WORKER_TOOLS] });
     expect([routing.deep, routing.normal, routing.fast, routing.frontend]).toEqual([
       routeList("worker-neon-high"), routeList("worker-astra-medium", "worker-neon-high"), [], [],
     ]);
@@ -2798,7 +2591,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     // The cached pool gives the same defaults as the live probes.
     expect(resolveDefaultSeatsFromPool(outsidePool, { enabledRuntimes: ["claude", "codex"] }).seats).toEqual(claudeCodex.seats);
 
-    // Only the fleet-free Helium defaults can use Google AI Ultra.
+    // The Helium review route uses native Google AI Ultra when available.
     const ultraOnly = resolveDefaultSeats([
       emptySeatPoolProbe("claude", "not_installed"),
       emptySeatPoolProbe("codex", "not_installed"),
@@ -2939,7 +2732,7 @@ console.log(JSON.stringify({ terminals: [] }));
         const piLightMissing = runIsolated(["argv", "gatekeeper-light", "--pr", "4031", "--json"]);
         expect([piLightMissing.status, childJson(piLightMissing, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
 
-        // Ultra can run a fleet-free light review. The default orchestrator has a fleet.
+        // Ultra can run a light review on its verified native provider.
         writeFakePi({ zaiReady: false, ultraReady: true });
         mkdirSync(join(home, ".repo-harness"), { recursive: true });
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
@@ -3080,9 +2873,9 @@ process.exit(0);
       for (const platform of ["darwin", "linux", "win32"]) {
         for (const [seat, expected] of [["reviewer", "read-only"], ["worker-astra-medium", "workspace-write"]] as const) {
           const config = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "codex" as const,
-            tools: expected === "read-only" ? ["read" as const, "shell" as const] : WORKER_TOOLS, fleet: [] };
+            tools: expected === "read-only" ? ["read" as const, "shell" as const] : WORKER_TOOLS };
           const { launch } = await effectiveSeatLaunch(seat, seat === "reviewer" ? { pr: "1" } : {}, env, home, {
-            configuredOverride: config, platform, prepareFleet: false, providerUnavailable: reason => new Error(reason),
+            configuredOverride: config, platform, prepareRuntime: false, providerUnavailable: reason => new Error(reason),
           });
           expect(launch.argv[0]).toBe("env");
           expect(launch.argv[launch.argv.indexOf("-s") + 1]).toBe(expected);
@@ -3094,9 +2887,9 @@ process.exit(0);
 });
 
 describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
-  const claudeWorker = { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
-  const piWorker = { runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
-  const codexWorker = { runtime: "codex" as const, model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
+  const claudeWorker = { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS };
+  const piWorker = { runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: WORKER_TOOLS };
+  const codexWorker = { runtime: "codex" as const, model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: WORKER_TOOLS };
   const agyOpts = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
   const startedAtMs = 1_760_000_000_000;
 
@@ -3107,30 +2900,30 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       ["agy worker", "worker-neon-high", AGY_WORKER, agyOpts],
     ] as const) {
       // Deterministic when startedAtMs is omitted.
-      const withoutTs = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141" });
+      const withoutTs = buildSeatLaunch(seat, config, "seats", { ...extra, repositoryId: "1186405141" });
       expect(withoutTs.argv.slice(0, UNSET_SEAT.length), label).toEqual(UNSET_SEAT);
       expect(withoutTs.argv, label).toContain(`REPO_HARNESS_SEAT=${seat}`);
       expect(withoutTs.argv, label).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
       expect(withoutTs.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), label).toBe(false);
 
       // Without repositoryId: exports REPO_HARNESS_SEAT but omits REPO_HARNESS_SEAT_REPOSITORY.
-      const unlabeled = buildSeatLaunch(seat, config, "seats", [], extra);
+      const unlabeled = buildSeatLaunch(seat, config, "seats", extra);
       expect(unlabeled.argv, label).toContain(`REPO_HARNESS_SEAT=${seat}`);
       expect(unlabeled.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY=")), label).toBe(false);
 
       // Valid positive safe integer startedAtMs emits REPO_HARNESS_SEAT_STARTED_AT.
-      const withTs = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs });
+      const withTs = buildSeatLaunch(seat, config, "seats", { ...extra, repositoryId: "1186405141", startedAtMs });
       expect(withTs.argv, label).toContain(`REPO_HARNESS_SEAT_STARTED_AT=${startedAtMs}`);
 
       // Invalid startedAtMs values fail closed (omitted from argv).
       for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
-        const rejected = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs: bad });
+        const rejected = buildSeatLaunch(seat, config, "seats", { ...extra, repositoryId: "1186405141", startedAtMs: bad });
         expect(rejected.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), `${label} bad=${bad}`).toBe(false);
       }
     }
 
     // Codex workers keep -u REPO_HARNESS_SEAT_STARTED_AT and emit no started_at env.
-    const codexLaunchResult = buildSeatLaunch(workerSeatId(codexWorker), codexWorker, "seats", [], { repositoryId: "1186405141", startedAtMs });
+    const codexLaunchResult = buildSeatLaunch(workerSeatId(codexWorker), codexWorker, "seats", { repositoryId: "1186405141", startedAtMs });
     expect(codexLaunchResult.argv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
     expect(codexLaunchResult.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
 
@@ -3139,7 +2932,7 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       ["reviewer", CLAUDE_READONLY, {}],
       ["gatekeeper", { ...piWorker, tools: ["net", "read", "shell"] as const }, {}],
     ] as const) {
-      const nonWorker = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs });
+      const nonWorker = buildSeatLaunch(seat, config, "seats", { ...extra, repositoryId: "1186405141", startedAtMs });
       expect(nonWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), seat).toBe(false);
     }
   });
@@ -3188,20 +2981,20 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       const providerUnavailable = (message: string) => new Error(message);
 
       const deterministic = await effectiveSeatLaunch("worker-opus-high", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
-        platform: "win32", prepareFleet: false, providerUnavailable,
+        platform: "win32", prepareRuntime: false, providerUnavailable,
       });
       expect(deterministic.launch.argv).toContain("REPO_HARNESS_SEAT=worker-opus-high");
       expect(deterministic.launch.argv).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
       expect(deterministic.launch.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
 
       const explicitTs = await effectiveSeatLaunch("worker-opus-high", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
-        platform: "win32", prepareFleet: false, providerUnavailable, startedAtMs,
+        platform: "win32", prepareRuntime: false, providerUnavailable, startedAtMs,
       });
       expect(explicitTs.launch.argv).toContain(`REPO_HARNESS_SEAT_STARTED_AT=${startedAtMs}`);
 
       const liveDispatch = await effectiveSeatLaunch("worker-opus-high", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
         platform: "win32",
-        prepareFleet: false,
+        prepareRuntime: false,
         checkAvailability: true,
         providerUnavailable,
         preflight: {

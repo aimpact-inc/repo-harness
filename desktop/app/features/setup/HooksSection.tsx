@@ -3,7 +3,7 @@ import {
   SETUP_HOSTS,
   type SetupHookMismatch,
   type SetupHost,
-  type SetupSnapshotV3,
+  type SetupSnapshotV4,
 } from "@rh/core/setup/types";
 import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { t } from "../../i18n";
@@ -21,7 +21,7 @@ function mismatchText(mismatch: SetupHookMismatch): string {
 }
 
 /** The managed hook entries on each host, the hook routes and their use. */
-export function HooksSection(props: { readonly setup: SetupSnapshotV3 | null }) {
+export function HooksSection(props: { readonly setup: SetupSnapshotV4 | null }) {
   return (
     <If when={props.setup}>
       {(setup) => {

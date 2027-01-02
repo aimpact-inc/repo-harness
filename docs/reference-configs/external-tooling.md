@@ -3,8 +3,6 @@
 Generated repos route external tooling by host/runtime shape. Task-level
 skill routing lives in `docs/reference-configs/agentic-development-flow.md`.
 
-- repo-harness's packaged `agent_fleet` supplies the delegation loop's global agent definitions (`explorer`, `deep-reasoner`, `harness-evaluator`) for both hosts.
-
 `rh install` is allowed to bootstrap the workflow-owned global runtime
 in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, and Mermaid.
 The bootstrap path must not silently install unrelated toolchains or Claude
@@ -120,15 +118,11 @@ reported as unavailable review evidence, not as a pass.
 ## Detect Safely
 
 Use `rh run check-agent-tooling` for a read-only tooling report.
-Init and migration reports run the detector without update checks by default;
-set `REPO_HARNESS_CHECK_TOOLING_UPDATES=1` when that advisory pass should
-also compare upstream versions.
 
 Supported flags:
 
 - `--host claude|codex|both`
 - `--json`
-- `--check-updates`
 - `--strict-readiness`
 
 The detector intentionally avoids side-effecting commands. It does not run:
@@ -495,102 +489,7 @@ outside that repo, and keep the repo's own AGENTS/CLAUDE/repo-harness routing in
 control. Treat this as activation and DX isolation, not a complete security
 boundary for untrusted repositories.
 
-## Agent Fleet
-
-`agent_fleet` is a repo-harness-owned package surface detected by
-`check-agent-tooling.sh`. It is a setting of the host: a repository policy has
-no key for it. The single authored source is
-`package:agents/fleet`; it ships inside the npm package and never requires a
-network fetch. The managed list is `explorer`, `deep-reasoner` and
-`harness-evaluator`.
-
-Use `explorer` for concurrent read-only work. Claude uses `haiku` or
-`sonnet`, and `agy` uses `gemini-4-carbon` or `gemini-4-neon`. Pi uses
-the configured role model. Code writes and formal acceptance reviews run in the configured task seats. Choose independent review by risk and actual evidence, not mandatory cross-family pairing.
-
-### Two targets, one source
-
-- Claude Code: `~/.claude/agents/<agent>.md` — the packaged source `.md` file
-  is installed byte-for-byte.
-- Codex: `~/.codex/agents/<agent>.toml` — generated deterministically from the
-  same packaged `.md`; there is no second authored copy for Codex.
-- The fleet holds sub-agent roles only. The project PM is a configured logical
-  Bot, not a native Orchestrator or Council seat. Reconcile historical bindings
-  through the existing cutover path; there is no fresh launch for either role.
-  Only an already-bound historical pane can use `rh seats input-checked` to
-  settle its actual pending owner input before cutover, never to start a seat.
-
-### `.md` -> `.toml` mapping
-
-The generator validates `name`, `description`, `model` and `effort` in the
-packaged frontmatter. It then selects the explicit Codex target for each role
-from `src/core/board/model-catalog.ts`. An unknown model or effort, a missing
-description label or a missing role target stops generation. The generator
-replaces the source model and effort label in the description with the Codex
-model and reasoning level.
-
-| Role | Source model and effort | Codex `model` | Codex `model_reasoning_effort` |
-|---|---|---|---|
-| `explorer` | `haiku` / `high` | `gpt-6.3-astra` | `medium` |
-| `deep-reasoner` | `opus` / `xhigh` | `gpt-6.3-astra` | `high` |
-| `harness-evaluator` | `opus` / `high` | `gpt-6.3-astra` | `medium` |
-
-Pi seats with `deep-reasoner` use `magpie/codex/gpt-6.3-astra` with `high`
-thinking by default. A saved `seats.pi_sub_agent_models` entry selects the
-model for that Pi role.
-
-`harness-evaluator` receives `sandbox_mode = "workspace-write"`; every other role receives
-`sandbox_mode = "read-only"`. Harness-evaluator runs existing skill/adoption surfaces only when both repo and
-HOME pass the runner's disposable boundary: skills uses `--require-disposable`,
-while adoption uses one `--run-adoption-profile` invocation that injects the
-validated repo/HOME into inspector and init dry-run. Guarded skills overrides
-the ordinary sibling workspace default with a repo-internal workspace, and both
-profiles scrub inherited repo-harness source/helper overrides. The guard rejects source
-checkout and real HOME in either argument position; the role returns BLOCKED
-when the guard fails and must fail closed on requests for the retired `evals/bdd2/**` corpus.
-
-These files define the desired installed role configuration for Codex native
-MultiAgent `agent_type` selection. On Codex CLI 0.147, the supported repository
-fleet roots use the live v2 native spawn surface. `agent_type` is the only fleet
-identity/lifecycle authority, and a repository fleet dispatch packet must also
-pass `fork_turns="none"` and remain self-contained. If the live schema cannot
-accept the requested installed `agent_type` and v2 packet shape, the fleet
-dispatch fails closed instead of translating fields or selecting an App thread,
-`codex-exec`, a generic subagent, or the main thread.
-
-The native multi-agent tool surface is routed per root model by the Codex model
-catalog (`models_cache.json#multi_agent_version`, verified on CLI 0.147.0):
-`gpt-5.6-sol`/`sol-wm`/`terra` roots get v2 with `task_name`, `fork_turns`,
-`list_agents`, and `send_message`; `gpt-5.6-luna` and `codex-auto-review` roots
-get the v1 namespace. V1 still discovers configured custom agent TOMLs and
-accepts `agent_type`, but uses `fork_context=false`, `send_input`,
-`resume_agent`, `close_agent`, and `wait`; its tools may be deferred behind
-`tool_search`. A V1 root is outside this repository's v2 fleet packet contract,
-so dispatch from that surface fails closed as repository policy, not because
-Codex V1 can only create a generic built-in subagent.
-
-`features.multi_agent_v2 = true` is a global override that forces every root
-model onto v2. It is not a prerequisite for fleet dispatch from a sol/terra root
-and must not be enabled as a "fix" for a dispatch that failed to pass
-`agent_type`/`fork_turns`. The v2 `list_agents` tool enumerates live agent
-threads in the current task tree, not the installed role registry. Luna's v1
-marking has no official rationale (open upstream issue openai/codex#35097) and
-is treated as catalog state, not a model-capability claim.
-
-Installed files do not by themselves prove that Codex honored the configured
-model. Runtime selection claims stay behind official `SubagentStart`
-`agent_type`/`model` evidence. `SubagentStart` does not expose reasoning effort,
-so that field remains `configured_unverified` and is never promoted to a runtime
-claim.
-
-A 2026-08-11 Codex CLI 0.147 canary recorded `explorer` on its configured
-`gpt-5.6-luna` model and `deep-reasoner` on its configured `gpt-5.6-terra`
-model in one session. The strict tooling check aggregated both official
-observations as `verified`. This closes the older flat-V2 limitation for the
-versioned native surface; it does not turn missing future `agent_type` or model
-readback into a compatibility fallback.
-
-### Local merge gate
+## Local merge gate
 
 The local merge gate calls GitHub through the trusted host `gh`. It reads the
 PR of the current branch and refuses the candidate unless the automatic merge
@@ -629,139 +528,9 @@ This is a same-user local control for bounded agents, not a defense against the
 machine owner or an unrestricted same-user process. Hosted branch protection
 and CI remain the remote merge authority.
 
-For Codex, repo-harness keeps configuration readiness and runtime routing
-readiness separate:
+## Host-native delegation
 
-- `UserPromptSubmit.delegation` is an explicit command adapter only: `/delegate`
-  or `/parallel` injects the bounded dispatch contract. Natural-language prompt
-  classification and SessionStart standing authorization are not authorities.
-- `SubagentStart.context` consumes Codex's official `agent_type` and `model`
-  fields plus `turn_id` and `agent_id`. It enumerates project custom-agent TOML
-  files first, then user files, parses them with `Bun.TOML.parse`, selects by
-  the schema-authoritative `name`, and writes one atomic observation per child
-  under the event-scoped directory referenced by
-  `.ai/harness/delegation/native-role-routing.json`, even when no prompt advisor
-  state exists. It does not read Codex transcripts. The filename is only a
-  convention; an unrelated valid profile may inherit its model, while the selected profile
-  must pin one before repo-harness can verify model routing.
-- `check-agent-tooling.sh` deterministically aggregates the current native
-  event scope only; it never revives a historical scope. The hook retains at
-  most 32 observations in that scope and removes older managed scope evidence
-  under a dedicated native-evidence lock. Each verified or mismatched
-  observation carries the selected TOML SHA-256, so later config drift
-  invalidates stale evidence. `--strict-readiness` fails after `unverified`,
-  `unavailable`, `mismatch`, `invalid`, structurally malformed evidence, an
-  empty current scope, or a missing current pointer target.
-
-The official [Codex Subagents documentation](https://developers.openai.com/codex/subagents)
-documents `model_reasoning_effort` in each agent file, and the official
-[Configuration Reference](https://developers.openai.com/codex/config-reference)
-also documents `agents.default_subagent_reasoning_effort` plus explicit spawn
-effort precedence. `SubagentStart` does not expose the effective
-`model_reasoning_effort`, so repo-harness records `reasoning_effort_status =
-"configured_unverified"` and never promotes a configured or requested value to
-runtime proof. A missing, default,
-mismatched, invalid, or unverified native observation blocks a role-routing
-claim and authorizes no alternate fleet runner. repo-harness must not scrape
-rollout JSONL or SQLite as a compatibility path.
-
-`developer_instructions` is the packaged `.md` role body only. The child hook reports observed role and model routing and the return channel. It does not add execution policy.
-
-`sandbox_mode` is required in every custom-agent TOML and validated
-fail-closed. Writability is read from the selected profile, never inferred from
-the agent name and never defaulted: a profile missing `sandbox_mode`, or
-declaring anything other than `read-only` or `workspace-write`, routes the child
-to native-role-routing `invalid`.
-
-### Install / update
-
-`rh install` and `rh update` install the fleet inside the host transaction.
-`rh init` never installs it. To install only the fleet:
-
-```bash
-rh run install-agent-fleet
-```
-
-The installer resolves `agents/fleet` from its authoritative helper source path,
-not from the target repository's current working directory. There is no source
-override, curl path, remote fallback, or alternate authority. It validates all
-three source files before mutating any target; a missing, malformed, mismatched,
-or unmapped source makes the whole run fail closed and leaves installed files
-untouched.
-
-The installer requires Bun >= 1.4.0, matching repo-harness's package runtime
-contract and its verified subprocess environment-inheritance behavior.
-The CLI entry rejects older or unparseable Bun runtimes before command dispatch.
-The top-level Unix and Windows bootstrap installers upgrade an older detected
-Bun before installing repo-harness, rather than relying on package-engine
-metadata that older Bun releases do not enforce.
-The shared global runtime setup used by mutating `rh install` and
-`update` binds every Bun subprocess to the exact executable it probes. It
-runs and verifies `bun upgrade` only for Bun self-installer-owned binaries;
-older Homebrew, Scoop, npm, or other package-manager-owned binaries fail closed
-with an actionable manager upgrade command. This covers direct
-`bunx`/`bun add`/`npx` entrypoints without overwriting manager-owned files;
-read-only update checks bypass this mutation.
-Installed Codex identity checks use `Bun.TOML.parse` rather than text matching,
-so quoted keys, tables, and multiline strings retain TOML semantics before any
-stale managed target can be deactivated.
-
-The installer is **never-clobber by default**: an existing target file that
-differs from the newly resolved content is reported as `drift` and left
-untouched. Pass `--force` to overwrite drifted files.
-
-An operator who intentionally owns a customized, complete fleet can acknowledge
-the current bytes once:
-
-```bash
-rh run install-agent-fleet --accept-user-managed
-```
-
-The acknowledgement validates all six target files before writing
-`user_managed` path records into the host-config ledger
-(`~/.repo-harness/config/ledger.json`). Claude files must have
-well-formed frontmatter with the target role identity, model, effort, and body;
-Codex files must be valid TOML with a pinned model, supported reasoning effort,
-and developer instructions. Symlinks, missing files, malformed files, or
-role-name mismatches fail closed without changing the records.
-
-Only customized files are recorded, by absolute path and SHA-256. Later
-installer and full-profile runs report those exact bytes as `user-managed`
-and do not claim transaction ownership over them. Any subsequent byte change
-invalidates the acknowledgement and returns to `drift` until the operator
-reviews and accepts the new content. `--force` restores packaged content and
-drops the fleet's `user_managed` records. An uninstall releases a
-`user_managed` record and never removes its file. Re-running with no packaged-source changes
-reports packaged files as `up-to-date`.
-
-### Readiness
-
-`rh run check-agent-tooling --host both --strict-readiness` reports
-`agent_fleet`. With `--check-updates`, it compares each
-installed Claude-side `.md` against the packaged source hash without network
-access. When a file differs from that source, it consults the ledger's
-`user_managed` records that `--accept-user-managed` wrote: a record whose
-SHA-256 still matches the file's current installed content reports
-`user-managed` on its own report line instead of drift, while an unreadable
-ledger, no record for that path, or a stale hash still reports `drift`,
-fail-closed. The per-host rollup is `up-to-date` once
-nothing is left in drift. The Codex `.toml` side is a generated artifact and
-is checked for presence; installer golden tests prove the deterministic
-generation.
-
-### Uninstall
-
-There is no uninstall command. Removing the fleet means deleting the six
-managed files by hand:
-
-```text
-~/.claude/agents/explorer.md
-~/.claude/agents/deep-reasoner.md
-~/.claude/agents/harness-evaluator.md
-~/.codex/agents/explorer.toml
-~/.codex/agents/deep-reasoner.toml
-~/.codex/agents/harness-evaluator.toml
-```
+The selected harness owns its native child-agent tools and permissions. RH does not install or configure global child-agent personas, select their models, or require evidence from a particular child-agent type. Give native read-only helpers a self-contained question and the evidence to return. For code writers and receipt-bearing acceptance, follow [EDD role boundaries](agentic-development-flow.md#bot-and-worker) and the existing task scope; host-native helpers imply no additional project authority.
 
 ## ArchContext Capability Source
 

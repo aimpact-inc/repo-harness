@@ -125,10 +125,8 @@ and each command declares where it runs (`local`, `cloud` or `both`).
 | Secrets | Stay on this machine | Not added to the container |
 
 A cloud session hands local work to your machine through Remote Control, with
-the `repo-harness-cloud-bridge` skill. Two commands let the cloud see local
-capacity without a connection: `rh capacity publish` writes an hourly
-snapshot of the provider quota windows to a private control repository, and
-`rh capacity show` reads it over GitHub REST.
+the `repo-harness-cloud-bridge` skill. Quota is read locally and machine
+load is observed through connected Herdr resources.
 
 ```bash
 rh commands --json   # every command with its plugin and environment
@@ -250,7 +248,6 @@ Use [Evidence-Driven Development (EDD)](docs/reference-configs/agentic-developme
 | Clean up after a merge | `rh board closeout --pr <n>` |
 | Ask the owner without blocking | `rh ask "<question>" --boundary ordinary` |
 | Seats and quota | `rh seats pool` · `rh seats argv <seat>` · `rh quota` |
-| Capacity snapshot for the cloud | `rh capacity publish` (local) · `rh capacity show` |
 | Acceptance review | `rh board review` · `rh review publish\|collect` ([details](docs/usage.md#persistent-acceptance-review)) |
 | Merge an accepted PR | `rh publication merge` ([policy](docs/control-bot-boundary.md#bot-modes-and-merge)) |
 | Architecture facts and review prompt | `rh arch module list --json` · `rh arch module review-prompt <capability> --json` |

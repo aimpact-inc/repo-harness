@@ -49,43 +49,12 @@ describe("Bootstrap Script Contracts", () => {
     expect(metadata).toContain("default_prompt:");
   });
 
-  test("Codex fleet subagent TOML definitions should exist with required keys", () => {
+  test("retired Fleet files and installer are not packaged, while EDD boundaries remain", () => {
     const packageManifest = JSON.parse(read("package.json"));
     expect(packageManifest.files).toContain("agents/");
-    const specs: Array<{ name: string; model: string; effort: string; sandboxMode?: string }> = [
-      { name: "explorer", model: "gpt-6.3-astra", effort: "medium", sandboxMode: "read-only" },
-      { name: "deep-reasoner", model: "gpt-6.3-astra", effort: "high", sandboxMode: "read-only" },
-      { name: "harness-evaluator", model: "gpt-6.3-astra", effort: "medium", sandboxMode: "workspace-write" },
-    ];
-
-    for (const spec of specs) {
-      const path = `.codex/agents/${spec.name}.toml`;
-      expect(existsSync(join(ROOT, path))).toBe(true);
-
-      const toml = read(path);
-      expect(toml).toContain(`name = "${spec.name}"`);
-      expect(toml).toContain("description = ");
-      expect(toml).toContain(`model = "${spec.model}"`);
-      expect(toml).toContain(`model_reasoning_effort = "${spec.effort}"`);
-      expect(toml).toContain("developer_instructions = '''");
-      // Persona owns role identity only. The execution boundary is injected once
-      // by the runtime task packet (SubagentStart context), contract- and
-      // writability-aware, so a read-only persona is never told to implement.
-      expect(toml).not.toContain(
-        "Execution boundary: implement exactly the Goal, In scope items, Allowed Paths, and Exit Criteria in this brief."
-      );
-      expect(read(`agents/fleet/${spec.name}.md`)).toContain(`name: ${spec.name}`);
-      if (spec.sandboxMode) {
-        expect(toml).toContain(`sandbox_mode = "${spec.sandboxMode}"`);
-      }
-    }
-
-    expect(existsSync(join(ROOT, "agents/fleet/explore.md"))).toBe(false);
-
-    const evaluator = read("agents/fleet/harness-evaluator.md");
-    expect(evaluator).toContain("fail closed");
-    expect(evaluator).toContain("disposable clone/worktree");
-    expect(evaluator).toContain("Workspace-write is disposable-only");
+    expect(existsSync(join(ROOT, "agents/openai.yaml"))).toBe(true);
+    expect(packageManifest.files).not.toContain("scripts/install-agent-fleet.sh");
+    expect(existsSync(join(ROOT, "scripts/install-agent-fleet.sh"))).toBe(false);
     const routing = read("docs/reference-configs/agentic-development-flow.md");
     expect(routing).toContain("For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner.");
     expect(routing).toContain("The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool.");

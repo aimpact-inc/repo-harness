@@ -7,7 +7,7 @@ import {
   type SkillTier,
 } from "@rh/core/skill-surface/plugin-manifest";
 import type { SetupNativeTools } from "@rh/core/setup/native-tools";
-import { groupOtherSkills, type SetupHost, type SetupHostSkillRoot, type SetupSkill, type SetupSnapshotV3 } from "@rh/core/setup/types";
+import { groupOtherSkills, type SetupHost, type SetupHostSkillRoot, type SetupSkill, type SetupSnapshotV4 } from "@rh/core/setup/types";
 import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { ToolGroup } from "../../components/ToolGroup";
@@ -152,7 +152,7 @@ export function NativeMcp(props: { readonly tools: SetupNativeTools }) {
 }
 
 /** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
-export function SkillsSection(props: { readonly setup: SetupSnapshotV3 | null }) {
+export function SkillsSection(props: { readonly setup: SetupSnapshotV4 | null }) {
   return (
     <View class="gap-4">
       <If when={props.setup}>

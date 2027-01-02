@@ -627,6 +627,7 @@ export function ArchitectureMap(props: {
   readonly plan?: EntryPlan | null;
   readonly onPlanEnd?: () => void;
   readonly onBoard?: () => void;
+  readonly onAskPm?: import("./ArchitectureStewardPanel").ArchitectureStewardProps["onAskPm"];
 }) {
   const base = signal<ArchitectureBaseMap>("modules");
   const activeView = (): ArchitectureBaseMap => 
@@ -793,6 +794,7 @@ export function ArchitectureMap(props: {
             get repositoryId() { return props.repositoryId; },
             get origin() { return props.origin; },
             get refreshGeneration() { return props.refreshGeneration; },
+            get onAskPm() { return props.onAskPm; },
             onFocusFinding: (focus) => {
               if (focus?.primaryNodeId) {
                 const targetView = focus.visualLens === "layers" ? "layers" : "modules";
