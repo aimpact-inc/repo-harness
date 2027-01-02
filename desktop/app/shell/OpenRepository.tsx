@@ -69,7 +69,7 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
   };
 
   /** Creates only a new local Git/RH project in a user-selected parent. No remote or stack is created. */
-  const create = async (name:string):Promise<void> => {
+  const create = async (name:string, onCreated: (id:string) => void = onOpened):Promise<void> => {
     if(picking||!validLocalProjectName(name))return;
     const expected=host();if(!expected)return;
     picking=true;
@@ -87,7 +87,7 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
          !observed.repositories.some(row=>row.repository_id===reply.data.repository_id)){
         problem.set({code:"repository_create_incomplete",path:reply.data.path,detail:null});return;
       }
-      problem.set(null);onOpened(reply.data.repository_id);
+      problem.set(null);onCreated(reply.data.repository_id);
     }catch{
       if(host()===expected)problem.set({code:"repository_create_incomplete",path:null,detail:null});
     }finally{picking=false;}
