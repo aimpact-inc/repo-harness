@@ -19,6 +19,7 @@ import { DocsReadError } from './docs-reader';
 import { githubGet } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
+import type { PmResources } from './pm-resources';
 import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { runOperatorWrite } from './write-run';
@@ -48,6 +49,7 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
   readonly docs: () => DocsRepositoryCache;
+  readonly read_resources?: (signal: AbortSignal) => Promise<PmResources | null>;
   readonly read_bbs?: (since: string | undefined, signal: AbortSignal) => Promise<BbsContextV1 | null>;
   readonly run_process?: DevActivityProcessRunner;
   /** The board text that this session saw last; the PM changes only a text that it saw. */
@@ -255,6 +257,22 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
+  const readResources: HostTool = {
+    name: 'read_resources',
+    description: 'Read owner-local private scheduling facts on demand: observed account allowances and machine load/connection. Unknown is not capacity. No provider probe, remote action or dispatch authority. Never copy raw resource data into public project records.',
+    inputSchema: toolInput({}, []),
+    handler: async (input, { signal }) => {
+      const attempt = context.attempt_id();
+      if (Object.keys(input).length !== 0) return refuse('invalid_input');
+      if (github() === null || attempt === null || !context.read_resources) return refuse('resources_unavailable');
+      try {
+        const result = await context.read_resources(signal);
+        if (signal.aborted || github() === null || context.attempt_id() !== attempt || result === null) return refuse('resources_unavailable');
+        return readable(answer(result));
+      } catch { return refuse('resources_unavailable'); }
+    },
+  };
+
   const changeBoard: HostTool = {
     name: 'change_board',
     description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them. Pin a note with \`note\`; take one off with an edit that removes its line.`,
@@ -430,7 +448,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   };
 
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
-    { ...readBoard, name: 'read_board' }, { ...readBbs, name: 'read_bbs' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
+    { ...readBoard, name: 'read_board' }, { ...readBbs, name: 'read_bbs' }, { ...readResources, name: 'read_resources' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
     { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' }, { ...readArchitectureDrift, name: 'read_architecture_drift' },
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
