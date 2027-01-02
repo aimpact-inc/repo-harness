@@ -92,7 +92,7 @@ function Answer(props: { readonly references: readonly string[]; readonly facts:
   return (
     <ThreadItem
       testID={props.testID}
-      icon={<View class="size-8 overflow-hidden rounded-lg bg-rh-accent-tint"><PixelArt name="boss" rows={32} /></View>}
+      icon={<View class="size-8 overflow-hidden rounded-lg bg-rh-accent-tint"><PixelArt name="boss" crop={[0, 0, 32, 32]} /></View>}
       results={pmResults(props.references)}
       resultKey={(result) => result.key}
       result={(result) => <ResultItem result={result()} facts={props.facts} />}

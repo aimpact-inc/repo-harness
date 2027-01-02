@@ -187,8 +187,10 @@ conversation threads and the environment chat.
 - `ThreadItem`: the line leaves the mark of an item, runs down beside it and turns with a round corner into each result.
   A result is a thing to recognise: an icon, a title, a number. It is never a raw address.
 - `QuotedAbove`: a short line leaves a quoted row and turns down into the message or the input under it.
-- The PM shows as the carrot boss of the factory (`PixelArt` `boss`, `rows={32}`): head, collar and red tie in a `32pt` tile of
-  `rh-accent-tint`, each cell `1pt`, never scaled down. The line starts under the tile. An agent keeps its own tile. The
+- The PM shows as the carrot boss of the factory (`PixelArt` `boss`, `crop`): head, collar and red tie in a `32pt` tile of
+  `rh-accent-tint`, each cell `1pt`, never scaled down. The line starts under the tile. An agent shows as its own character (`WorkerTile`, from the same pictures): whole
+  in a `36pt` tile, or its face at `24pt` without a frame where a row is one line. A green ring says that it runs. An agent without a
+  picture gets none of the others. The
   environment chat is not the PM and keeps the `bot` icon.
 - The line is `1pt` in `border`, light and dark. It carries no state and no color. Without something at its end there is no line.
 - No colored bar stands at the left of a block, in a conversation or on any other page. A quote, a result or a note shows
