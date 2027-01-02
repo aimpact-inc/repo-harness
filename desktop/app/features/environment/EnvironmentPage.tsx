@@ -87,6 +87,8 @@ export interface EnvironmentPageProps {
   readonly initialProjectProfile?: ProjectProfileState;
   /** The environment chat; tests inject one with fixed ports. */
   readonly chat?: EnvironmentChatController;
+  readonly onRepairCheck?: (check:SetupCheck)=>Promise<boolean|{readonly text:string;readonly inspectOnly:boolean}>;
+  readonly repairState?: { readonly id:string; readonly state:"running"|"passed"|"unavailable"; readonly collectedAt:string|null } | null;
 }
 
 const AREA: Readonly<Record<EnvironmentArea, { readonly title: OperatorMessageKey; readonly icon: IconName }>> = {
@@ -197,7 +199,13 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     return handedChecks(!chat.historyMode() && read?.state === "ok" ? read.view : null);
   });
   const repair: CheckRepair = {
-    onRepair: (check: SetupCheck) =>
+    direct:props.onRepairCheck!==undefined,
+    onRepair: (check: SetupCheck) => {void (async()=>{
+      const result=props.onRepairCheck?await props.onRepairCheck(check):false;
+      if(result===true)return;
+      if(typeof result==="object"){
+        chat.prefill(result.text,result.inspectOnly?null:{action_id:check.id,title:checkWords(check.id)});return;
+      }
       chat.prefill(
         environmentRepairPrefill(check, {
           issue: t("environment.chat.prefill.issue"),
@@ -206,12 +214,17 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           expected_text: t("environment.chat.prefill.expectedText"),
         }),
         { action_id: check.id, title: checkWords(check.id) },
-      ),
+      );
+    })();},
+    blocked: (checkId) => props.repairState?.state === "running",
     recheck: (checkId: string) => {
+      const direct=props.repairState;
+      if(direct?.id===checkId&&direct.state!=="passed")return direct.state;
+      if(direct?.id===checkId&&direct.state==="passed"&&direct.collectedAt&&Date.parse(direct.collectedAt)>Date.parse(setup()?.collected_at??""))return "passed";
       const state = chat.rechecks().get(checkId)?.state ?? null;
       return state === "passed" && !fixed().has(checkId) ? null : state;
     },
-    fixed: (checkId: string) => fixed().has(checkId),
+    fixed: (checkId: string) => fixed().has(checkId)|| (props.repairState?.id===checkId&&props.repairState.state==="passed"&&props.repairState.collectedAt!==null&&Date.parse(props.repairState.collectedAt)>Date.parse(setup()?.collected_at??"")),
   };
 
   const headline = () =>

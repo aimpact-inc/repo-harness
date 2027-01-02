@@ -51,4 +51,4 @@ extensions:
   lspProfile: "typescript-lsp"
   verification:
     - "bun run check:type"
-    - "bun run test:files tests/acceptance-receipt.test.ts tests/change-assessment.test.ts tests/cli/cross-review.test.ts tests/unit/module-review-prompt.test.ts tests/effects/task-session-admission.test.ts --timeout 60000 --max-concurrency 1"
+    - "bun run test:files tests/acceptance-receipt.test.ts tests/change-assessment.test.ts tests/unit/module-review-prompt.test.ts tests/effects/task-session-admission.test.ts --timeout 60000 --max-concurrency 1"

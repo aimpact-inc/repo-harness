@@ -1,56 +1,29 @@
-# Product Mode: PRD
+# Optional product requirements draft
 
-Use to generate an upper-layer PRD under `docs/prds/`. PRDs
-(`docs/prds/*.prd.md`) and Design Briefs (`docs/prds/DESIGN-*.md`) are
-point-in-time intake artifacts bound to their baseline commit and parent
-issue. They capture product intent and implementation guidance; they are not
-a Sprint backlog and do not start task execution. Omit any prose `Status`
-field from PRDs and Design Briefs. GitHub issues and PRs own task identity,
-approval, claim, execution state, and dependencies. `docs/spec.md`,
-`interfaces/`, and `docs/adr/` own durable post-delivery truth. When an
-existing issue is named, read its current state, assignees, all comments and
-linked PRs before preparing the PRD. Preserve its active claim and scope. Run the shared preflight in `../SKILL.md` first, then
-also read the PRD template: the repository's own `docs/prds/prd.template.md`
-when present, otherwise the file that `rh docs path prd.template`
-prints. Run a direction pass before
-drafting so the PRD starts from a high-altitude direction judgment. Prefer
-Claude CLI (`claude -p --model opus`) for PRD drafting; use Codex only as a
-fallback when Claude is unavailable, fails, or the user explicitly asks for
-Codex.
+Create a PRD only when the user requests one or a design exploration needs a
+working artifact. A PRD is temporary intake material, never a second
+authority, dispatch prerequisite or approval gate. The Whiteboard holds
+unsettled direction and owner decisions; the Feature Tree holds settled
+user behavior; the parent Issue Brief defines execution scope. For projects
+without a tree, use the existing product contract rather than invent one.
 
-## Protocol
-
-1. Accept a one-line or vague product idea and default to writing the PRD. Separate technical choices that an experiment can settle from preference choices. Probe or prototype what an experiment can settle and recommend from observed evidence. Ask the user only for product, risk, or preference choices that no experiment can settle. When a vague idea can name 2–3 distinct problems, list those candidates with one precise term and an observable distinguishing sign before selecting the primary problem. Ask only when the answer would materially change platform, safety, legal risk, budget, data ownership, or scope tier. When such high-impact unknowns exist and the session is interactive, run the `$interview` minimum-effective-interview pass before drafting: one batched round of at most 3 questions, each with a recommended default and 2-3 options stating what each choice changes, plus an accept-all-defaults path; open a second round only when the first answers expose a contradiction the agent cannot resolve safely. In non-interactive runs ask nothing and record the items per step 10 instead of simulating answers.
-2. Choose `compact` by default. Use `standard` only for multi-module products, explicit user request, commercialization, or frontend/backend deepening.
-3. Run a direction pass in the current agent before PRD drafting. Produce a compact direction framing with Thesis, Direction, Bold Takes, What Not To Do, First Proof Point, and Falsifier. This framing is input to the PRD, not a replacement for the PRD.
-4. Apply the prior-art trigger rule before assembling the prompt: triggers are UI/taste decisions, market-convention patterns, library/framework selection, architecture precedent, or any `[UNVERIFIED]` external assumption. On a hit, `## Adjacent Patterns` becomes required for this PRD — name concrete mature components or projects with an adopt/port/wrap-vs-build reason, or cite an existing `docs/researches/<file>` report — and route new research through the existing `sidecar_research` mechanism (policy default true). For each borrowed pattern, state what carries over and where the analogy breaks. Verify every external link or cited behavior directly, and cut any citation that cannot be confirmed. Exempt pure bugfix ideas, pure internal-refactor ideas, and ideas where no trigger condition hits.
-5. Apply the negative-scenario rule for every P0 module: `## Acceptance Scenarios` must carry at least one negative or non-goal scenario per P0 module — a Given/When/Then that asserts what must NOT happen — tied to an entry in `## Non-goals`.
-6. Prepare a Claude prompt that includes the product idea, repo path, relevant `docs/spec.md` excerpt, PRD template path/content, selected tier, output language, evidence rules, non-goals, target filename, the direction framing, and the prior-art/negative-scenario decisions from steps 4-5. Tell Claude to apply that framing and return complete PRD Markdown only, not implementation code.
-7. Prefer Claude for PRD drafting: if `command -v claude` succeeds, run `claude -p --model opus "$(<prompt-file>)"` or an equivalent safely quoted prompt invocation. Capture stdout as the PRD draft. The current agent still owns writing the file, fixing validation failures, and reporting the result.
-8. Use Codex fallback only when Claude CLI is missing, exits non-zero, returns an unusable PRD, or the user explicitly asks for Codex. Reuse the same direction framing and prompt, and disclose the fallback reason in the final response.
-9. Write a new `docs/prds/<YYYYMMDD>-<HHMM>-<slug>.prd.md`. Bind the document to its baseline commit and parent issue, and omit any prose `Status` field (GitHub issues and PRs own approval and execution state; `docs/spec.md`, `interfaces/`, and `docs/adr/` own durable post-delivery truth). Fill every core section; include optional sections only when tier or user request requires them, or when the prior-art trigger rule (step 4) makes `## Adjacent Patterns` required. Read `.ai/harness/policy.json#documentation.language` before writing prose: section headings, field keys, and technical terms stay English, and body prose follows that language, where `follow-user` means the language the user is currently writing in.
-10. Use evidence rules: do not invent competitor facts, API behavior, platform limits, model capabilities, package sizes, or current market facts. Mark unverifiable details as `[UNKNOWN]` or `[UNVERIFIED]`. Keep a decision ledger: record every reversible engineering judgment the agent adopted on the user's behalf as an `[ASSUMED]` row in `## Known Unknowns` (Item = the adopted default with a one-line why; Resolution Path = confirm or veto during PRD review), so asking fewer questions never degrades into silent deciding.
-11. Apply five canonical-term disciplines while drafting and reviewing the draft: challenge user or PRD terms against `docs/spec.md` `## Canonical Terms` and flag conflicts (for example, "spec defines X as A, this usage means B — which is correct?"); sharpen fuzzy or overloaded words into one canonical term before writing the section that depends on them; stress-test concept boundaries with concrete edge scenarios; cross-reference claimed behavior against existing code and cite the paths; record each newly resolved term inline into `docs/spec.md` `## Canonical Terms` as a one-line glossary entry, never implementation detail.
-12. Inline response should include only the AI Quick-Read Card, the PRD file path, whether Claude or Codex fallback drafted the PRD, and the one-sentence direction thesis; do not paste the full document.
-13. When the PRD carries a `## Frontend Perspective` section or the downstream work is expected to execute under the `frontend` task profile, first read `rh docs show ux-feature-guard` and produce `docs/prds/DESIGN-<slug>.md` from the repository's own `.claude/templates/design-brief.template.md` when present, otherwise from `rh docs path design-brief.template`. Read `.ai/harness/policy.json#documentation.language` before writing the brief's prose: section headings, field keys, and technical terms stay English, and body prose follows that language, where `follow-user` means the language the user is currently writing in. Fill the template's UX Feature Guard completely, including stable IDs for its positive, negative/non-goal, and authority-failure scenarios; do not restate or replace that field schema in the PRD. Get explicit human confirmation against every applicable Confirmation Checklist item only when the task explicitly requests design approval; this checklist is not a plan or contract gate. imagegen-type skills (for example `imagegen-frontend-web`, `design-taste-frontend`) are optional preview enhancers for the brief, never a substitute for the checklist. When available, `design-proposal` is the recommended optional orchestration for this pipeline (peer research -> draft boundary -> STIMULUS preview -> human choice -> taste refinement); it composes the same optional enhancer skills and never replaces this mode or the design brief's own authority.
-
-## Failure Modes
-
-- If `docs/prds/` is missing, report the missing catalog and route to `repo-harness-setup` (`init` or `repair` mode).
-- If the idea is a single ambiguous word with no product category, ask for one clarifying sentence before writing.
-- If `$interview` is unavailable, still perform the same compact minimum-effective-interview pass in the current agent through the runtime's structured question tool (Claude `AskUserQuestion`, Codex `request_user_input`) or plain-text numbered questions, and report the missing skill as a fallback condition.
-- If `claude -p --model opus` fails or hangs, retry at most once with a smaller prompt; then fall back to Codex and report the fallback reason.
-- If Claude returns prose, implementation steps, or an incomplete PRD instead of PRD Markdown, repair the draft locally or rerun once before falling back.
-- If a matching PRD filename already exists, preserve it and create a new timestamped file.
-
-## Boundaries
-
-- Does not edit `docs/spec.md` beyond appending resolved terms to `## Canonical Terms`; does not otherwise reinterpret repo product truth.
-- Does not write outside `docs/prds/` except for verification artifacts produced by existing workflow checks or appending resolved terms to `docs/spec.md` `## Canonical Terms` per step 11.
-- Does not skip the direction pass; the PRD must carry a clear target model before section writing starts.
-- Does not treat the direction framing as delegation authority. Before implementation, copy the approved direction into the GitHub issue brief, including its reason, first proof point and falsifier. The issue and PR govern task scope and status. Further exploration cannot expand the approved work.
-- Does not make Codex the primary PRD author when Claude CLI is available and usable.
-- Never fabricates facts for `Adjacent Patterns`; use adjacent workflow patterns or mark claims `[UNVERIFIED]`.
-- Approval gating for this mode: see `../SKILL.md` Boundaries (the PRD is never self-approved).
-
-Rigor rules in steps 1 and 4 are adapted from pstack (`cursor/plugins`, MIT): `pstack/skills/sharpen/SKILL.md` (`bf0c7cd80abd`) and `pstack/skills/reframe/SKILL.md` (`9e278fe4d4ec`).
+- Read the current owner goal and actual issue scope. Identify the user outcome,
+  why it matters, possible alternatives, non-goals and first evidence that
+  could challenge the idea. Use experiments to settle technical questions;
+  ask only for material product or preference choices that evidence cannot settle.
+- Name sources, distinguish facts from unknowns, and cite actual code or
+  observed behavior. Do not invent competitor capabilities, measurements or
+  platform limits. Capture useful design precedents without repeating a
+  research report.
+- Draft concise requirements using the repository's existing format if useful,
+  or `rh docs path prd.template` for an explicitly requested document. A
+  frontend exploration can use `rh docs show ux-feature-guard` and an optional
+  design preview; no Guard Card or mandatory DESIGN file. Use the current
+  documentation language and relevant existing scenario IDs; state observable
+  acceptance and actual non-goals in the Issue Brief or Feature Tree.
+- Record agreed direction in the Whiteboard and current implementation scope
+  in the issue; the PM moves settled behavior to its canonical tree. Do not
+  rewrite active scope or declare acceptance from a draft.
+- If the user requested a file, save it at the chosen path and share the link.
+  After its decisions and evidence have been distilled and active consumers
+  no longer need it, retire the draft. Git history keeps the reference.

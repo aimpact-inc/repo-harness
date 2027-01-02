@@ -31,7 +31,7 @@ const REVIEW = Object.freeze([...REVIEW_LEAD, ...FLASH, GLM_FLASH]);
 /**
  * The models that rh recommends for each role seat, derived from `model-catalog.ts` (ADR-0006 §1).
  * The settings page offers them; the user can set any other id (#3250). A release that moves a model
- * line changes its entry in `model-catalog.ts`. `rh update` rewrites a stored value only when `RETIRED_SEAT_MODELS` names it.
+ * line changes its entry in `model-catalog.ts`. Explicit clean reinstall resets a retired stored route; normal updates do not rewrite user selections.
  */
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<CurrentRoleSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   gatekeeper: Object.freeze([...REVIEW_LEAD, AGY_CARBON_ENTRY, ...FLASH, GLM_FLASH]),

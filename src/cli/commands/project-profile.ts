@@ -42,8 +42,8 @@ function run(command: (repoRoot: string) => CommandOutcome): void {
 
 export function buildProjectProfileCommand(): Command {
   const profile = declareCommandEnvironment(new Command('project-profile'), 'both')
-    .description('Who uses the product of this repository, and how a change treats them');
-  profile.command('show').description('The saved value and its rule')
+    .description('Who uses the product of this repository');
+  profile.command('show').description('The saved consumer facts and current decision boundary')
     .option('--json', 'Output the state as JSON')
     .action((opts: { json?: boolean }) => run((root) => showProjectProfile(root, new Date(), opts.json)));
   profile.command('set').description("Save the user's answer, or confirm the same value again")

@@ -71,6 +71,22 @@ describe("Verification Plan schema", () => {
     })).toThrow("forbidden evidence producer");
     expect(() => validateVerificationPlan({
       protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "repo-harness install" }],
+    })).toThrow("forbidden evidence producer");
+    expect(() => validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "rh init" }],
+    })).toThrow("forbidden evidence producer");
+    expect(validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "npm install --no-audit" }],
+    }).checks).toHaveLength(1);
+    expect(validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "bun install --frozen-lockfile" }],
+    }).checks).toHaveLength(1);
+    expect(() => validateVerificationPlan({
+      protocol: 1,
       checks: [
         { ...currentCheck, id: "later", phase: "verification" },
         {

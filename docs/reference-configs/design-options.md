@@ -169,13 +169,12 @@ direction's frozen scope does not expand by taste judgment. This ceiling
 applies to any refinement-provider skill invoked after Step 4, including but
 not limited to the two named above.
 
-## Design-Brief Hand-off
+## Decision hand-off
 
-The chosen direction feeds the design-brief template (the repository's own
-`.claude/templates/design-brief.template.md` when present, otherwise
-`rh docs path design-brief.template`) /
-frontend `task_profile` gate as its decided direction — this convention does
-not duplicate that checklist.
+Record the chosen direction in the current Whiteboard decision or Issue Brief.
+The PM updates settled behavior in the Feature Tree. An optional preview or
+design brief can explore presentation, but it is not a second authority or
+implementation gate.
 
 ## Worked Example
 

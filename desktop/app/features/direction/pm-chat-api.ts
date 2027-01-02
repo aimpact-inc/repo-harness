@@ -124,6 +124,8 @@ export interface PmChat {
   readonly unquote: (id: string) => void;
   readonly clearQuotes: () => void;
   readonly send: () => Promise<boolean>;
+  /** Explicit repair request uses the same durable admission and never consumes a separate draft. */
+  readonly sendRepair: (text: string) => Promise<boolean>;
   readonly pendingDisposition:Accessor<PendingDisposition|null>;
   readonly previewUnknown:(receipt:PmInputReceipt)=>Promise<PmUnknownDispositionPreview|null>;
   readonly disposeUnknown:(receipt:PmInputReceipt,preview:Extract<PmUnknownDispositionPreview,{state:'ready'}>,evidence:readonly string[],recommendation:string,attested:boolean)=>Promise<boolean>;
@@ -176,9 +178,9 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
 
   const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
   const acknowledge = () => {
+    const preserve=pending()?.preserveDraft===true;
     pending.set(null);
-    draft.set("");
-    quotes.set([]);
+    if(!preserve){draft.set("");quotes.set([]);}
     failure.set(null);
   };
 
@@ -264,6 +266,32 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       &&head.repository_id===receipt.repository_id&&head.pm_id===receipt.pm_id&&matchesPmStopTarget(head,stopTarget(receipt));
   };
   const proveDisposition=(receipt:PmInputReceipt,own:PendingDisposition)=>receipt.repository_id===own.repository_id&&receipt.pm_id===own.pm_id&&matchesUnknownDecision(receipt,own.id,own.target);
+  const send = async (repair?:string):Promise<boolean> => {
+      if (ended || untracked(() => busy())) return false;
+      let request = untracked(() => pending());
+      if(repair!==undefined && request!==null)return false;
+      if (request === null) {
+        if (untracked(() => unread() || view() === null)) return false;
+        const text = pmChatText(repair??untracked(() => draft()));
+        if (text === "" || pmChatTooLong(text)) return false;
+        try { request = { id: ports.requestId(), text, quotes: repair===undefined?[...untracked(() => quotes())]:[], ...(repair===undefined?{}:{preserveDraft:true as const}) }; }
+        catch { failure.set({ state: "unreachable" }); return false; }
+        set(() => pending.set(request));
+      }
+      const own = request;
+      return write(async () => {
+        const answer = await ports.send(own.id, own.text, own.quotes);
+        return answer.state === "ok" && answer.value.turn_id !== own.id ? { state: "unreadable" } as const : answer;
+      }, () => {
+        if (untracked(() => pending()?.id) === own.id) acknowledge();
+        before.set(null);
+      }, (why) => {
+        // Only explicit pre-admission refusals permit a new identity. Keep the exact original input on uncertainty.
+        if (untracked(() => pending()?.id) !== own.id) { failure.set(null); return; }
+        if (!admissionUncertain(why)) pending.set(null);
+      });
+  };
+
   return {
     repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
@@ -280,30 +308,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     }),
     unquote: (id) => { if (!untracked(() => pending() || busy())) set(() => quotes.set(untracked(() => quotes()).filter((each) => each !== id))); },
     clearQuotes: () => { if (!untracked(() => pending() || busy())) set(() => quotes.set([])); },
-    send: async () => {
-      if (untracked(() => busy())) return false;
-      let request = untracked(() => pending());
-      if (request === null) {
-        if (untracked(() => unread() || view() === null)) return false;
-        const text = pmChatText(untracked(() => draft()));
-        if (text === "" || pmChatTooLong(text)) return false;
-        try { request = { id: ports.requestId(), text, quotes: [...untracked(() => quotes())] }; }
-        catch { failure.set({ state: "unreachable" }); return false; }
-        set(() => pending.set(request));
-      }
-      const own = request;
-      return write(async () => {
-        const answer = await ports.send(own.id, own.text, own.quotes);
-        return answer.state === "ok" && answer.value.turn_id !== own.id ? { state: "unreadable" } as const : answer;
-      }, () => {
-        if (untracked(() => pending()?.id) === own.id) acknowledge();
-        before.set(null);
-      }, (why) => {
-        // Only explicit pre-admission refusals permit a new identity. Keep the exact original input on uncertainty.
-        if (untracked(() => pending()?.id) !== own.id) { failure.set(null); return; }
-        if (!admissionUncertain(why)) pending.set(null);
-      });
-    },
+    send: () => send(), sendRepair: (text) => send(text),
     decideApproval: async (receipt,decision)=>{
       if(untracked(()=>busy()||approvalsUnread())||receipt.state!=="pending"||!receipt.decisions.includes(decision))return false;
       const target:PmApprovalTarget={relay_id:receipt.relay_id,attempt_id:receipt.attempt_id,native_seq:receipt.native_seq,action_sha256:receipt.action_sha256,decision};

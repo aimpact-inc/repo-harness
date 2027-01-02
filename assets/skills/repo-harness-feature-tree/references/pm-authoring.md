@@ -95,7 +95,12 @@ aliases.
   statement that the behavior passed. Use the real scenario, tested source
   and immutable run record. Cite an `evidence` entry only after examining the
   record using the canonical v2 format, with its exact behavior revision and
-  commits. If the record is absent, incomplete or historical, say so.
+  commits. For a new or changed behavior revision, first land the agreed
+  definition (alone or with implementation), then attach evidence that cites its
+  exact reachable tree commit. Never substitute a placeholder or the earlier
+  revision. Verify the actual tested source and receipt; report the observed
+  result to the owner even if the link must follow. The PM owns that follow-up.
+  If the record is absent, incomplete or historical, say so.
 - Use `references/journey.md` for an independent user-journey run. The simulated
   user should stop at friction rather than receive hints or solve the
   product's mistakes. Paper evidence can challenge the design but cannot prove

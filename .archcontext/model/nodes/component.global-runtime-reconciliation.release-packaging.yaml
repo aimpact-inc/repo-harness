@@ -20,6 +20,7 @@ source:
     - desktop/scripts/macos-minimum.mjs
     - desktop/scripts/package.mjs
     - desktop/scripts/smoke-cli.mjs
+    - desktop/scripts/windows-setup.mjs
     - bun.lock
     - tsconfig.json
     - scripts/check-npm-release.sh
