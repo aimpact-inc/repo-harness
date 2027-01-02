@@ -79,9 +79,9 @@ export interface CandidateReconciliationRequest {
   readonly sync_skill: boolean;
   readonly host_adapters: boolean;
   readonly external_skills: boolean;
-  /** Protocol 3 wire field (parent sends `false`, candidate ignores it); retired at the next protocol bump. */
+  /** Read-only wire compatibility for released 0.46/0.47 parents; never emitted by the current parent. */
   readonly obsidian_skills?: boolean;
-  /** Protocol 3 wire field (parent sends `false`, candidate ignores it); retired at the next protocol bump. */
+  /** Read-only wire compatibility for the released 0.46 parent; never emitted by the current parent. */
   readonly codegraph?: boolean;
   readonly report_language?: ReportLanguageFlag;
   /** The user's `--override` selection, paths resolved by the parent; the candidate checks it against its own requests. */
@@ -299,10 +299,8 @@ export function encodeCandidateRequest(request: CandidateReconciliationRequest):
 }
 
 /**
- * A released parent that predates request protocol 2 still sends a profile.
- * Its own update re-reads the install state after this candidate returns and
- * cannot read protocol 3, so the cutover cannot run under it. The candidate
- * refuses before any write and names the direct bootstrap.
+ * Parents using retired request protocols 1 or 2 cannot drive this candidate.
+ * The candidate refuses before any write and names the direct bootstrap.
  */
 export class CandidateRequestProtocolRetiredError extends Error {
   readonly code = 'candidate_request_protocol_retired';
@@ -338,8 +336,9 @@ export function parseCandidateRequest(encoded: string, candidateVersion: string)
   const booleans = [
     'sync_skill', 'host_adapters', 'external_skills',
   ];
-  // A field that this version does not read (a retired one, or one of a newer parent) is refused, not dropped.
-  // Protocol 3 wire fields: accept optional `obsidian_skills` and `codegraph` booleans and ignore their values until the next protocol bump.
+  // Unknown fields are refused, not dropped. The two obsolete optional Protocol 3
+  // booleans remain accepted because the supported 0.46/0.47 parents emit them;
+  // neither affects reconciliation behavior or belongs in new requests.
   const known = new Set([...requiredStrings, ...booleans, 'protocol', 'candidate', 'target', 'obsidian_skills', 'codegraph', 'report_language', 'overrides']);
   if (
     request.protocol !== CANDIDATE_RECONCILIATION_PROTOCOL
