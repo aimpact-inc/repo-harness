@@ -1,3 +1,4 @@
+import { runOperatorWrite } from '../../src/effects/operator/write-run';
 import { SETUP_REPAIR_PATH,decodeSetupRepairResult,setupRepairPmMessage } from '../../src/core/setup/repair';
 import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
@@ -770,6 +771,37 @@ describe('direct setup repair',()=>{
     expect(await replay.json()).toEqual(result);
     expect(h.ran).toEqual([['install','--target','claude','--location','global']]);
     expect(reads).toBe(2);expect(h.opened).toHaveLength(0);
+  });
+  test('a lost repair receipt survives native server restart; only fresh clear or a new later drift permits another CLI action',async()=>{
+    let checks=[REPAIR];let launches=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');});
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const old=randomUUID(),input={check_id:REPAIR.id};
+    const fixtureFile=join(h.home,'partial-repair-fixture');
+    const lost=await runOperatorWrite(old,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{
+      writeFileSync(fixtureFile,'partially applied');throw new Error('lost outcome');
+    }},env);
+    expect(lost.status).toBe(409);
+    expect(readFileSync(fixtureFile,'utf8')).toBe('partially applied');
+    await h.server.close();
+    h.server=await startOperatorServer({port:0,env,environment_chat:{home:h.home,tools:{
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+      shared_settings_refusal:async()=>null,code_roots:()=>[],
+    }}});
+    const unresolved=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(unresolved).toMatchObject({outcome:'prior_unknown',observation:REPAIR});
+    expect(launches).toBe(0);
+    checks=[];
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    // A later genuine drift after a verified clear is not forever fenced by an old unknown receipt.
+    checks=[REPAIR];
+    const repaired=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(repaired.outcome).toBe('verified');expect(launches).toBe(1);
+    // The historic unresolved receipt remains immutable, not forged into an old success.
+    const audit=readOperatorAuditRecords(operatorAuditPath(env));
+    expect(audit.filter(row=>row.request_id===old).map(row=>row.phase)).toEqual(['intent']);
   });
   test('complex and failed repair return fresh evidence for the current PM; arbitrary command is never executed',async()=>{
     let checks=[INIT];

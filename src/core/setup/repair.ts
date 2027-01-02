@@ -3,7 +3,7 @@ import type { SetupCheck } from './types';
 export const SETUP_REPAIR_PATH = '/api/v1/environment/repair';
 export const SETUP_REPAIR_ROUTE = /^\/api\/v1\/environment\/repair$/u;
 export const setupRepairCheckId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(id);
-export const REPAIR_OUTCOMES = ['already_clear','verified','check_unavailable','not_deterministic','repair_refused','command_failed','still_present','readback_unavailable'] as const;
+export const REPAIR_OUTCOMES = ['already_clear','verified','check_unavailable','not_deterministic','repair_refused','command_failed','still_present','readback_unavailable','prior_unknown'] as const;
 export type SetupRepairOutcome = typeof REPAIR_OUTCOMES[number];
 export interface SetupRepairResult {
   readonly check_id:string; readonly outcome:SetupRepairOutcome;

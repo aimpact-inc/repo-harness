@@ -401,7 +401,7 @@ export async function startOperatorServer(
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
-    setupRepairWriteRoute(options.environment_chat?.tools ?? environmentChatToolPorts(options.env), () => setup?.wake()),
+    setupRepairWriteRoute(options.environment_chat?.tools ?? environmentChatToolPorts(options.env), () => setup?.wake(), options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
       read_setup: readSetupCache,
