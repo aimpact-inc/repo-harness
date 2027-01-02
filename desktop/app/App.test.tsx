@@ -184,6 +184,7 @@ describe("workspace location round-trip and validation", () => {
       expect(parseWorkspaceLocation(retired)).toEqual(DEFAULT_LOCATION);
     }
     expect(parseWorkspaceLocation("#tools/missing-tool-id")).toEqual(DEFAULT_LOCATION);
+    expect(parseWorkspaceLocation("#chat")).toEqual(DEFAULT_LOCATION);
     expect(parseWorkspaceLocation(`#chat/${REPO_ID}`)).toEqual(DEFAULT_LOCATION);
   });
 
@@ -246,7 +247,7 @@ describe("workspace location round-trip and validation", () => {
   });
 
   test("an address of a project page without a sidebar entry still opens it", () => {
-    for (const workspace of ["pm", "chat"] as const) {
+    for (const workspace of ["pm"] as const) {
       expect(parseWorkspaceLocation(`#${workspace}`)).toEqual({ workspace, module: null, item: null });
       expect(parseWorkspaceLocation(`#${workspace}/extra`)).toEqual(DEFAULT_LOCATION);
     }

@@ -56,14 +56,11 @@ export const conversationStopped = (answer: ConversationRead): boolean =>
 export interface ConversationController {
   readonly conversation: Accessor<OperatorConversationV1 | null>;
   readonly problem: Accessor<ConversationProblem | null>;
-  /** A read runs for too long. Nothing can be sent until it answers. */
+  /** A read runs for too long. Native focus waits until it answers. */
   readonly stale: Accessor<boolean>;
   readonly workerId: Accessor<string | null>;
   readonly pickWorker: (threadId: string | null) => void;
   readonly reconnect: () => void;
-  readonly focus: Accessor<ActionState>;
-  readonly canFocus: Accessor<boolean>;
-  readonly openPane: () => void;
   readonly workerFocus: Accessor<ActionState>;
   readonly canObserveWorker: Accessor<boolean>;
   readonly canFocusWorker: Accessor<boolean>;
@@ -72,7 +69,7 @@ export interface ConversationController {
   readonly dismissDepartedWorkerFocus: () => void;
 }
 
-/** The opened thread, kept by the shell: the sidebar opens a thread too, before its conversation is read. */
+/** The current Worker selection, kept in the PM side panel while its transcript is read. */
 export interface OpenThread {
   readonly current: Accessor<ThreadPick | null>;
   readonly pick: (pick: ThreadPick | null) => void;
@@ -89,7 +86,6 @@ export function createConversation(selected: Accessor<string | null>, open: Open
   const problem = signal<ConversationProblem | null>(null);
   const stale = signal(false);
   const connection = signal(0);
-  const focused = signal<{ readonly target: ConversationTarget; readonly action: ActionState } | null>(null);
   const workerFocused = signal<Readonly<Record<string, { readonly target: ConversationTarget; readonly action: ActionState }>>>({});
   const workerNotice = signal<{
     readonly repository_id: string;
@@ -182,21 +178,6 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     const shown = view();
     return shown !== null && shown.repository_id === repositoryId() ? shown.conversation : null;
   });
-  const target = computed<ConversationTarget | null>(() => {
-    const id = repositoryId();
-    const orchestrator = conversation()?.orchestrator ?? null;
-    return id === null || orchestrator === null ? null : { repository_id: id, binding: orchestrator.binding };
-  });
-
-  const focus = computed<ActionState>(() => {
-    const last = focused();
-    if (last === null || last.target.repository_id !== repositoryId()) return IDLE;
-    // A failure takes the page away, so its note does not depend on the binding that shows next.
-    const failed = last.action.state === "refused" || last.action.state === "unknown";
-    return failed || last.target.binding === target()?.binding ? last.action : IDLE;
-  });
-  const canFocus = computed(() => target() !== null && !stale() && focus().state !== "running");
-
   const openWorker = computed(() => threadOf(conversation(), open.current()));
   const workerTarget = computed<ConversationTarget | null>(() => {
     const id = repositoryId();
@@ -231,21 +212,6 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     pickWorker: (threadId) =>
       open.pick(conversation()?.workers.find((worker) => worker.thread_id === threadId) ?? null),
     reconnect: () => connection.update((n) => n + 1),
-    focus,
-    canFocus,
-    openPane: () => {
-      const now = target();
-      if (now === null || !canFocus()) return;
-      const failed = actionFailed;
-      const request = { target: now, action: RUNNING };
-      latestFocus = request;
-      workerNotice.set(null);
-      focused.set(request);
-      void focusPane(now).then((action) => {
-        if (focused() === request) focused.set({ target: now, action });
-        failed(action);
-      });
-    },
     workerFocus,
     canObserveWorker,
     canFocusWorker,

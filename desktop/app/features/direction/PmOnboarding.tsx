@@ -79,7 +79,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   /** The project that is already open, or the only one: nobody has to choose it again. */
   const openProject=computed(()=>{
     const rows=registered(),at=props.store.location().workspace;
-    const open=at==="pm"?props.store.selectedRepoId():at==="chat"?props.store.conversationRepoId():null;
+    const open=at==="pm"?props.store.selectedRepoId():null;
     return rows?.find(row=>row.repository_id===open)?.repository_id??(rows?.length===1?rows[0]!.repository_id:null);
   });
   let loaded:Host|null=null;

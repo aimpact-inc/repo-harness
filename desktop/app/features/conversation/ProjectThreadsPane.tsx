@@ -7,8 +7,8 @@ import { Badge, Button, Empty, EmptyDescription, EmptyHeader, Icon, Item, ItemCo
 import { QuestionsSection } from "../questions/QuestionsSection";
 import type { QuestionFeedView } from "../questions/question-feed";
 import { createConversation } from "./conversation-state";
-import { ProblemNote } from "./ConversationView";
-import { ThreadsPane } from "./ThreadsPane";
+import { ProblemNote } from "./ProblemNote";
+import { ConversationPages, ThreadsPane } from "./ThreadsPane";
 import type { ThreadFacts } from "./thread-facts";
 import { chatRows, pullOf, THREAD_GROUPS, type ChatRow, type ThreadRow } from "./thread-list";
 
@@ -29,14 +29,14 @@ export interface ProjectThreadsPaneProps {
 
 /** The threads of a project that somebody works on. */
 export const projectThreads = ({ repositoryId, facts }: Pick<ProjectThreadsPaneProps, "repositoryId" | "facts">): readonly ChatRow[] =>
-  chatRows(repositoryId, facts).filter((row) => row.seat_ref !== null);
+  chatRows(repositoryId, facts);
 
 
 /** An explicit seat pick owns the existing repository conversation lease. Unmount releases only that lease. */
 function ProjectWorker(props: ProjectThreadsPaneProps) {
   const chat = createConversation(() => props.repositoryId, { current: props.pick, pick: props.onPick });
   return (
-    <If when={chat.workerId() !== null} else={
+    <If when={chat.workerId() !== null || (chat.conversation() !== null && chat.departedWorkerFocus() !== null)} else={
       <View class="flex-1 min-h-0 gap-3">
         <Button testID="project-thread-back" size="sm" variant="ghost" class="self-start" onPress={() => props.onPick(null)}>
           <Icon name="arrow-left" />{t("conversation.back")}
@@ -50,6 +50,7 @@ function ProjectWorker(props: ProjectThreadsPaneProps) {
         </If>
       </View>
     }>
+      <If when={chat.stale()}><Text testID="conversation-stale" accessibilityLiveRegion="polite" class="text-xs text-warning-text">{t("conversation.stale")}</Text></If>
       <ThreadsPane
         conversation={chat.conversation()} facts={props.facts} activity={props.activity}
         workerId={chat.workerId()} workerFocus={chat.workerFocus()}
@@ -89,6 +90,8 @@ export function ProjectThreadsPane(props: ProjectThreadsPaneProps) {
             </If>
           </View>
           <ScrollArea class="flex-1 min-h-0" contentClass="gap-4">
+            <If when={props.facts.pages !== null && props.facts.pages.length > 0}><ConversationPages pages={props.facts.pages} onOpen={props.onOpenPage} /></If>
+            <If when={props.facts.waits === null}><Text testID="conversation-waits-unread" class="px-2 text-xs text-muted-foreground">{t("conversation.waits.unread")}</Text></If>
             <Each of={groups()} key={(group) => group.id}>
               {(group) => <View class="gap-1">
                 <Text role="header" class="px-2 text-xs font-medium text-muted-foreground">{t(`conversation.group.${group().id}`, { count: group().rows.length })}</Text>

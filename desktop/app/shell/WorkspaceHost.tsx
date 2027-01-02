@@ -15,7 +15,7 @@ import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { CodeShell } from "../features/conversation/code-dock";
 import { openShell, useConversation } from "../features/conversation/conversation-api";
-import { ConversationPage } from "../features/conversation/ConversationPage";
+import { CodeWorkspace } from "../features/conversation/CodeWorkspace";
 import { ProjectPmPage } from "../features/conversation/ProjectPmPage";
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
@@ -94,7 +94,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   });
 
   // The store outlives this shell. A console that comes back after a host restart must not open a grant by itself.
-  cleanup(props.store.closeConversation);
+  cleanup(() => props.store.setCode(null));
 
   const setupFailedReason = computed(() => {
     const d = setupLoader.data();
@@ -213,24 +213,15 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       <If when={props.onboardingHost!==undefined}>
         <PmOnboarding store={props.store} host={props.onboardingHost!} home={props.home} onShown={guiding.set} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
       </If>
-      <If when={!guiding() && (workspace() === "chat" || props.store.code() !== null)}>
-        <ConversationPage
-          openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
-          code={props.store.code()}
+      <If when={!guiding() ? props.store.code() : null}>
+        {(selection) => <CodeWorkspace
+          selection={selection()}
           layouts={layouts}
-          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId)}
-          onCode={props.store.setCode}
-          selection={selectedRepository()}
-          onConnect={props.store.openConversation}
-          questions={props.questions}
-          activity={props.store.devActivity()}
-          facts={props.threads}
-          thread={{ current: props.store.openThread, pick: props.store.pickThread }}
-          onOpenPage={(item) => props.store.navigate({ workspace: "pages", module: null, item })}
-        />
+          writable={props.store.repositories().some(r => r.repository_id === selection().repositoryId)}
+        />}
       </If>
 
-      <View class="flex-1 min-h-0" style={{ display: guiding() || props.store.code() || workspace() === "chat" ? "none" : "flex" }}>
+      <View class="flex-1 min-h-0" style={{ display: guiding() || props.store.code() ? "none" : "flex" }}>
         <If when={workspace() === "environment" && props.onRepairInstallation !== undefined &&
           setupLoader.data()?.status === "ready" && setupLoader.data()?.checks.some(check => check.id === "doctor.install-profile-retired") === true}>
           <View class="gap-2 p-4">

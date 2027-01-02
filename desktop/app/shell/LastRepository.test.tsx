@@ -50,7 +50,7 @@ test("an explicit one-project choice is still saved when it was already selected
   const app = await openFixture(() => ({ body: registry(A) }));
   await app.press("id:start");
   await app.waitFor(`text:home:${A}:none`);
-  await app.press("id:open-a-conversation");
+  await app.press("id:choose-a");
   await app.waitFor(`text:saved:${A}`);
   await app.press("id:start");
   await app.waitFor(`text:pm:${A}:none`);

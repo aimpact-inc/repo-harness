@@ -34,7 +34,7 @@ interface ProjectChatsProps {
 }
 
 const workerRows = (repositoryId: string, facts: ChatFacts) =>
-  chatRows(repositoryId, facts).filter((row) => row.seat_ref !== null);
+  chatRows(repositoryId, facts);
 
 /** The live seats of one project. The list itself asks for no grant. */
 function ProjectChats(props: ProjectChatsProps) {

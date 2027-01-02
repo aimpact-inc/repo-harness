@@ -28,9 +28,8 @@ mount(() => {
       <Button testID="refresh" onPress={() => void active().refresh(ORIGIN)}>Refresh</Button>
       <Button testID="choose-a" onPress={() => active().openProjectPm(A)}>Choose A</Button>
       <Button testID="choose-b" onPress={() => active().openProjectPm(B)}>Choose B</Button>
-      <Button testID="open-a-conversation" onPress={() => active().openConversation(A)}>Open A conversation</Button>
       <Button testID="deep-link" onPress={() => active().navigateFragment("#home")}>Home address</Button>
-      <Text>{`${active().location().workspace}:${active().selectedRepoId() ?? "none"}:${active().conversationRepoId() ?? "none"}`}</Text>
+      <Text>{`${active().location().workspace}:${active().selectedRepoId() ?? "none"}:${active().code()?.repositoryId ?? "none"}`}</Text>
       <Text>{`saved:${saved() ?? "none"}`}</Text>
       <Text>{active().repositoriesError() ? "registry error" : active().registryRead() ? "registry settled" : "registry pending"}</Text>
     </View>
