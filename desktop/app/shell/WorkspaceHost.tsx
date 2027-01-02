@@ -223,9 +223,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             repository={selectedRepository()}
             projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
             projectLoading={projectToolsLoader.refreshing()}
-            origin={props.origin}
             active={props.store.code()===null}
-            refreshTick={props.store.refreshTick()}
             launchDeveloperAction={async (repositoryId,action)=>{
               const origin=props.origin;
               if(!origin||selectedRepository()?.id!==repositoryId||props.store.code()!==null)return false;

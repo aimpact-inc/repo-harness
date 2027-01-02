@@ -84,9 +84,7 @@ export function ToolsPage(props:{
   readonly failedReason:string|null;
   readonly refreshFailed:boolean;
   readonly repository?: { readonly id: string; readonly label: string } | null;
-  readonly origin?: string | null;
   readonly active?: boolean;
-  readonly refreshTick?: number;
   readonly launchDeveloperAction?: (repositoryId:string, action:RepositoryOnboardingToolAction)=>Promise<boolean>;
   readonly projectDeclarations?: ProjectToolsV1 | null;
   readonly projectLoading?: boolean;
@@ -125,7 +123,7 @@ export function ToolsPage(props:{
         <If when={props.tab === "connectors"}>
           <If when={props.repository} else={<Text class="text-sm text-muted-foreground">{t("tools.project.none")}</Text>}>
             {repo=><Each of={[repo().id]} key={id=>id}>{id=><DeveloperConnections repositoryId={id()} origin={props.origin??null}
-              active={props.active!==false} refreshTick={props.refreshTick} launch={props.launchDeveloperAction===undefined?undefined:action=>props.launchDeveloperAction!(id(),action)}/>}</Each>}
+              active={props.active!==false} refreshTick={props.refreshGeneration} launch={props.launchDeveloperAction===undefined?undefined:action=>props.launchDeveloperAction!(id(),action)}/>}</Each>}
           </If>
           <Text class="text-sm text-muted-foreground">{t("tools.connectors.unavailable")}</Text>
         </If>
