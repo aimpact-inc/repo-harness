@@ -204,7 +204,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
     try {
       const input = { cwd: root, conversationId: 'agy-seat' };
       const tools = ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const;
-      expect(() => agySeatBrief('orchestrator' as never, { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] }))
+      expect(() => agySeatBrief('orchestrator' as never, { runtime: 'agy', model: null, effort: null, advisor_model: null, tools }))
         .toThrow('Retired or unknown seat cannot launch.');
       const run = (extraEnv: NodeJS.ProcessEnv) => {
         const start = host(root, 'antigravity', 'SessionStart', 'default', input, extraEnv);

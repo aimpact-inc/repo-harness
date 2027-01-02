@@ -6,10 +6,9 @@ import {
   writeReportingLanguage,
   type ReportingHost,
 } from "../../api/reads";
-import type { SetupHost, SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupHost, SetupSnapshotV4 } from "@rh/core/setup/types";
 import { REPORTING_LANGUAGES, REPORTING_PRESETS } from "@rh/core/host-config/reporting-languages";
 import { CommandLine } from "../../components/CommandLine";
-import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { settingRefusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
@@ -41,15 +40,15 @@ import {
   QUOTA_TONE,
 } from "../board/SeatsPage";
 import { hostName, Row, SectionHeading, StatusMark } from "./SetupParts";
-import { fleetHosts, SETUP_CHECK_COMMAND } from "./setup-api";
+import { SETUP_CHECK_COMMAND } from "./setup-api";
 
-export function readySetup(snapshot: SetupSnapshotV3 | null): SetupSnapshotV3 | null {
+export function readySetup(snapshot: SetupSnapshotV4 | null): SetupSnapshotV4 | null {
   return snapshot && snapshot.status !== "unavailable" ? snapshot : null;
 }
 
 /** The setup read's wait and failure, shown only in the blocks that need the setup snapshot. */
 export function SetupNotice(props: {
-  readonly snapshot: SetupSnapshotV3 | null;
+  readonly snapshot: SetupSnapshotV4 | null;
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly icon: IconName;
@@ -83,7 +82,7 @@ export function SetupNotice(props: {
 
 /** The age notes of a shown setup snapshot: stale collection or a failed refresh. */
 export function SetupFreshness(props: {
-  readonly snapshot: SetupSnapshotV3 | null;
+  readonly snapshot: SetupSnapshotV4 | null;
   readonly refreshFailed: boolean;
 }) {
   const now = () => Date.now();
@@ -317,58 +316,5 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
         )}
       </If>
     </Card>
-  );
-}
-
-const FLEET_PURPOSE: Readonly<Record<string, OperatorMessageKey>> = {
-  "deep-reasoner": "setup.fleet.purpose.deepReasoner",
-  explorer: "setup.fleet.purpose.explorer",
-  "harness-evaluator": "setup.fleet.purpose.harnessEvaluator",
-};
-
-/** The subagent roles that repo-harness installs, with the hosts that report them. */
-export function FleetCard(props: { readonly setup: SetupSnapshotV3 | null }) {
-  return (
-    <If when={props.setup}>
-      {(setup) => {
-        const hosts = () => fleetHosts(setup().fleet);
-        return (
-          <Card testID="fleet-card" size="sm">
-            <SectionHeading title={t("setup.fleet.title")} subtitle={t("setup.fleet.lead")} />
-            <If
-              when={setup().fleet.length > 0}
-              else={<Text class="text-sm text-muted-foreground">{t("setup.fleet.empty")}</Text>}
-            >
-              <View class="gap-1.5">
-                <HostMatrixHead hosts={hosts()} />
-                <View>
-                  <Each of={setup().fleet} key={(role) => role.name}>
-                    {(role) => {
-                      const purpose = () => FLEET_PURPOSE[role().name];
-                      return (
-                        <HostMatrixRow
-                          name={role().name}
-                          tag={`${role().model ?? t("setup.unknown")} · ${role().effort ?? t("setup.unknown")}`}
-                          detail={purpose() ? t(purpose()!) : (role().description ?? t("setup.fleet.noDescription"))}
-                          hosts={hosts()}
-                          cell={(host) => {
-                            const state = role().hosts[host];
-                            if (state === null) return { tone: "muted", label: t("setup.fleet.notReported") };
-                            return {
-                              tone: state === "installed" ? "success" : "warning",
-                              label: t(`setup.fleet.${state}`),
-                            };
-                          }}
-                        />
-                      );
-                    }}
-                  </Each>
-                </View>
-              </View>
-            </If>
-          </Card>
-        );
-      }}
-    </If>
   );
 }

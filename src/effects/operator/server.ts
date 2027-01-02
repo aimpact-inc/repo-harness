@@ -6,7 +6,7 @@ import { architecturePullRequestsSource } from '../../core/dev-activity/architec
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { collectSetupSnapshot, runSetupProcess, startSetupCollector } from '../setup/collector';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
-import type { SetupSnapshotV3 } from '../../core/setup/types';
+import type { SetupSnapshotV4 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
@@ -199,7 +199,7 @@ export interface OperatorServerOptions {
   /** Start the in-process Dev Activity collector (operator serve). Ignored when a cache reader is injected. */
   readonly dev_activity_collector?: boolean;
   /** Setup snapshot cache reader. GET serves only this cache; it never runs setup check. */
-  readonly read_setup?: () => SetupSnapshotV3;
+  readonly read_setup?: () => SetupSnapshotV4;
   /** Start the in-process setup collector (operator serve). Ignored when a cache reader is injected. */
   readonly setup_collector?: boolean;
   /** Bot access cache reader. GET serves only this cache; it never runs the doctor or Herdr. */
@@ -362,7 +362,7 @@ export async function startOperatorServer(
   const readDocsCache = (id: string) => (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(id);
   const readFeatureTreeCache = (id: string) => (options.read_feature_tree ?? featureTree?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const))(id);
   const whiteboard = createWhiteboardStore({ env: options.env, read_github: readGithub });
-  const readSetupCache = (): SetupSnapshotV3 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
+  const readSetupCache = (): SetupSnapshotV4 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
   const injectedDriftRead = options.architecture_steward?.read_drift;
   // Close aborts the evidence reads of running repairs; each drift read also has the archctx view budget.
   const stewardReads = new AbortController();

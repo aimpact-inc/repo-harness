@@ -65,7 +65,6 @@ import {
   type SurfaceOwner,
 } from '../../core/skill-surface/plugin-manifest';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot, syncSkillRoots, type SkillHost } from '../../effects/host-skill-roots';
-import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { hashManagedTree } from '../../effects/managed-tree';
 import { readWorkflowPolicyDocument } from '../../effects/state/state-policy';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
@@ -89,10 +88,6 @@ import {
 } from '../../effects/host-config/install-state';
 
 export const INSTALL_HOSTS = ['claude', 'codex', 'pi'] as const;
-const AGENT_FLEET_FILE = new RegExp(
-  `/(?:\\.claude/agents/(?:${MANAGED_AGENTS.join('|')})\\.md|\\.codex/agents/(?:${MANAGED_AGENTS.join('|')})\\.toml)$`,
-);
-
 /** The recorded state after the source check of each Pi package. Host path ownership lives in the ledger's path records. */
 export type InstallState = RecordedInstallState;
 
@@ -225,7 +220,6 @@ export function ownerForInstallPath(path: string, env: NodeJS.ProcessEnv = proce
     if (pkg?.name === 'herdr') return pkg.owner;
     if (selectionOwnedSkillNames(catalog).includes(name)) return pkg!.owner;
   }
-  if (AGENT_FLEET_FILE.test(normalized)) return 'core';
   if (normalized.endsWith('/bin/archctx')) return 'architecture';
   if (normalized.endsWith('/bin/rh')) return 'core';
   // The retired 0.32 CLI link; `rh update` removes it inside the host transaction.
@@ -240,12 +234,8 @@ function fleetTargets(home: string, roles: readonly string[]) {
   ]);
 }
 
-/** Generated agent fleet targets written by scripts/install-agent-fleet.sh. */
-export function agentFleetTargetPaths(env: NodeJS.ProcessEnv = process.env): readonly string[] {
-  return fleetTargets(requireHome(env), MANAGED_AGENTS).map(({ path }) => path);
-}
-
-const RETIRED_AGENT_ROLES = ['fast-worker', 'deep-worker', 'root-cause-prover', 'gatekeeper'];
+// Exact former package-owned role names only. Never scan or adopt arbitrary user agents.
+const RETIRED_AGENT_ROLES = ['fast-worker', 'deep-worker', 'root-cause-prover', 'gatekeeper', 'explorer', 'deep-reasoner', 'harness-evaluator'];
 
 // #3306 keeps these exact historical paths readable while older installs or their vault copies can still name them.
 export function retiredAgentFleetTargets(env: NodeJS.ProcessEnv) {
@@ -362,7 +352,6 @@ export function installProfileHostMutationPaths(env: NodeJS.ProcessEnv = process
   for (const skill of externalSkills) {
     paths.push(join(stagedSkillRoot(home), skill));
   }
-  paths.push(...agentFleetTargetPaths(env));
   // Install and update rewrite the managed Global Working Rules block. A path
   // whose copy would fail (unreadable or special file) stays out of the
   // backup; the rules plan skips that file and never writes it.
@@ -443,7 +432,6 @@ export function supportedPathRecord(env: NodeJS.ProcessEnv): (key: string, recor
     agents: antigravityAgentsDirHostPath(env),
   });
   const allowed = keys([...installProfileHostMutationPaths(env), ...effectiveSkillRoots(PLUGIN_IDS, env).flatMap(root => repoHarnessSkills.map(name => join(root, name)))]);
-  const fleet = keys(agentFleetTargetPaths(env));
   const facadeRoots = new Set([...keys(hostSkillRoots(requireHome(env), env).map((root) => join(root, FACADE_NAME_PREFIX)))].map((key) => dirname(key)));
   const isRetiredPluginSkill = retiredPluginSkillRecordCheck(env);
   return (key, record) => {
@@ -458,9 +446,7 @@ export function supportedPathRecord(env: NodeJS.ProcessEnv): (key: string, recor
       }
       return isAntigravitySeatAgentRecord(agents, key, record);
     }
-    return record.kind === 'user_managed'
-      ? fleet.has(key)
-      : allowed.has(key) || (basename(key).startsWith(FACADE_NAME_PREFIX) && facadeRoots.has(dirname(key)));
+    return record.kind !== 'user_managed' && (allowed.has(key) || (basename(key).startsWith(FACADE_NAME_PREFIX) && facadeRoots.has(dirname(key))));
   };
 }
 
@@ -1139,14 +1125,6 @@ function completeHostSkillSetEvidence(home: string, hosts: readonly SkillHost[],
   return [];
 }
 
-function completeAgentFleetEvidence(home: string): string[] {
-  for (const [root, extension] of [[join(home, '.codex', 'agents'), '.toml'], [join(home, '.claude', 'agents'), '.md']] as const) {
-    const paths = MANAGED_AGENTS.map((agent) => join(root, `${agent}${extension}`));
-    if (paths.every(existsSync)) return paths;
-  }
-  return [];
-}
-
 function probe(checks: Readonly<Record<string, readonly string[]>>): OwnerProbe {
   const missing = Object.entries(checks).filter(([, evidence]) => evidence.length === 0).map(([name]) => name);
   return { status: missing.length === 0 ? 'present' : 'missing', evidence: Object.values(checks).flat(), missing };
@@ -1171,7 +1149,6 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
     { path: join(home, '.claude', 'settings.json'), host: 'claude' },
   ] as const).filter(({ path, host }) =>
     (profile === 'local' || host === 'codex') && existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
-  const fleet = completeAgentFleetEvidence(home);
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
     'cli': executableEvidence('rh', env),
@@ -1180,7 +1157,6 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
     ...(profile === 'local' || adapters.length > 0 ? { 'host-adapters': adapters } : {}),
     'workflow': canonicalEvidence(home, hosts, ['src/core/workflow/profile.ts'], env),
     'core-skills': completeHostSkillSetEvidence(home, hosts, coreFacades, env, refused),
-    'agent-fleet': fleet,
     'release-gates': allOrNone(home, hosts, ['scripts/verify-sprint.sh', 'scripts/ship-worktrees.sh'], env),
   });
 }

@@ -127,7 +127,7 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
     return { ...section, content: `[SeatBrief] Invalid ${SEAT_HARNESS_ENV}. Start the seat with rh seats launch.` };
   }
   return { ...section, content: agySeatBrief(seat, {
-    runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools, fleet: [],
+    runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools,
     ...(harness === undefined ? {} : { harness }),
   }, undefined) };
 }
@@ -164,10 +164,6 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
     id: 'subagent-context',
     run: (context: HookHandlerContext) => runSubagentContext({
       repoRoot: context.repoRoot,
-      payload: context.payload,
-      identity: context.identity,
-      env: context.env,
-      now: () => context.now,
     }),
   },
   // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.

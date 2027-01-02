@@ -11,17 +11,16 @@ export type SeatLaunchSource = 'seats' | 'defaults';
 
 /**
  * - `enforced`: the argv blocks every path to the effect.
- * - `named_types_only`: the host refuses the agent types that the argv names; other types are not refused.
  * - `common_commands`: the argv blocks the direct tools, but a shell command or an MCP tool can still reach the same effect.
  * - `instructions_only`: written into the launch instructions only; the host does not refuse it.
  */
-export type SeatLimitLevel = 'enforced' | 'named_types_only' | 'common_commands' | 'instructions_only';
+export type SeatLimitLevel = 'enforced' | 'common_commands' | 'instructions_only';
 
 /** A tool group that a seat can turn off. `read` is always on. */
 type SeatGroup = Exclude<SeatTool, 'read'>;
 
 export interface SeatLimitV1 {
-  readonly subject: SeatGroup | 'fleet' | 'hook';
+  readonly subject: SeatGroup | 'hook';
   readonly level: SeatLimitLevel;
 }
 
@@ -37,18 +36,6 @@ export interface SeatLaunchV1 {
   readonly limits: readonly SeatLimitV1[];
 }
 
-/** Built-in Claude Code agent types (Claude Code 2.1.316 and 2.1.317 init events and Agent tool), and `fork`. */
-export const CLAUDE_BUILTIN_AGENT_TYPES = ['claude', 'claude-code-guide', 'Explore', 'fork', 'general-purpose', 'Plan', 'statusline-setup', 'web-fetch'] as const;
-
-/** pi-subagents reads this variable per process for extra role directories. */
-export const PI_EXTRA_AGENT_DIRS_ENV = 'PI_SUBAGENT_EXTRA_AGENT_DIRS';
-
-/**
- * pi-subagents 0.87.0 ranks the extra role directory below the user and project role directories, so a
- * hand-written `explorer` there would shadow a generated one. The generated roles carry this prefix instead.
- */
-export const piRoleName = (role: string): string => `rh-${role}`;
-
 type RuntimeLaunch = Pick<SeatLaunchV1, 'argv' | 'brief' | 'limits'>;
 
 const AGY_OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
@@ -61,7 +48,6 @@ export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readon
       subject: group,
       level: group === 'edit' || group === 'mcp' ? 'common_commands' : 'instructions_only',
     })),
-    { subject: 'fleet', level: 'instructions_only' },
   ];
 }
 
@@ -69,7 +55,7 @@ export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositor
   if(!isLaunchSeatId(seat))throw new Error("Retired or unknown seat cannot launch.");
   const limits = agySeatLimits(seat, config);
   return [
-    brief(seat, config, [], limits, undefined, repositoryId),
+    brief(seat, config, limits, repositoryId),
     'Never read auth or credential files.',
   ].join('\n\n');
 }
@@ -124,7 +110,7 @@ function agyLaunch(
   const limits = agySeatLimits(seat, config);
   return {
     argv: [
-      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv, unsetMailboxKey), input.executable, '--model', model,
+      ...seatEnv(env, extraUnsetEnv, unsetMailboxKey), input.executable, '--model', model,
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--settings', settings,
     ],
@@ -136,10 +122,8 @@ function agyLaunch(
 export interface SeatLaunchOptions {
   readonly paneName?: string;
   readonly repositoryId?: string;
-  readonly piRoleDirectory?: string;
   readonly piHookExtension?: string;
   readonly piProviderExtension?: string;
-  readonly piSubagentsExtension?: string;
   readonly claudeSaving?: boolean;
   readonly agy?: AgyLaunchInputs;
   readonly extraUnsetEnv?: readonly string[];
@@ -152,14 +136,14 @@ export interface SeatLaunchOptions {
   readonly mailboxCliArgv?: readonly string[];
 }
 
-function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
+function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
-    case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
+    case 'claude': return claudeLaunch(seat, config, options.paneName, options.repositoryId, options.claudeSaving ?? false, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
+    case 'codex': return codexLaunch(seat, config, {
       reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
       repositoryId: options.repositoryId,
     });
-    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.startedAtMs, options.unsetMailboxKey !== false);
+    case 'pi': return piLaunch(seat, config, options.piHookExtension, options.repositoryId, options.piProviderExtension, options.startedAtMs, options.unsetMailboxKey !== false);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
       return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.routeClass);
@@ -168,11 +152,11 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
   }
 }
 
-export function buildSeatLaunch(seat: LaunchSeatId, config: SeatConfigV1, source: SeatLaunchSource, claudeAgentTypes: readonly string[], options: SeatLaunchOptions = {}): SeatLaunchV1 {
+export function buildSeatLaunch(seat: LaunchSeatId, config: SeatConfigV1, source: SeatLaunchSource, options: SeatLaunchOptions = {}): SeatLaunchV1 {
   if(!isLaunchSeatId(seat))throw new Error("Retired or unknown seat cannot launch.");
   return {
     protocol: 1, kind: 'seat_launch', seat, runtime: config.runtime, source,
     ...(isWorkerSeat(seat) ? { harness: workerHarness(config) } : {}),
-    ...runtimeLaunch(config.runtime, seat, config, claudeAgentTypes, options),
+    ...runtimeLaunch(config.runtime, seat, config, options),
   };
 }

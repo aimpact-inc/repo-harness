@@ -478,7 +478,7 @@ describe('magpie readiness', () => {
       if (status !== 'ok') {
         const solMedium = { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' } as const;
         const solXhigh = { ...solMedium, effort: 'xhigh' } as const;
-        const nonMagpie = { runtime: 'claude' as const, model: 'opus', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools, fleet: [] };
+        const nonMagpie = { runtime: 'claude' as const, model: 'opus', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools };
         const seats = {
           ...DEFAULT_SEATS_CONFIG,
           workers: workerSeats(solMedium, solXhigh, { runtime: 'claude', model: 'opus', effort: 'high' }),

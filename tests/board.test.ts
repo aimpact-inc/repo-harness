@@ -1298,10 +1298,10 @@ test('worker briefs batch read-only probes across runtimes', () => {
   const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
   const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
   for (const brief of [
-    buildSeatLaunch('worker-opus-high', workers['worker-opus-high']!, 'defaults', []).brief,
-    buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-opus-high', workers['worker-opus-high']!, 'defaults').brief,
+    buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults').brief,
     agySeatBrief('worker-neon-high', workers['worker-neon-high']!),
-    buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults').brief,
   ]) expect(brief).toContain(instructions);
 });
 
