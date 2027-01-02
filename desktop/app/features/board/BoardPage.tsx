@@ -72,6 +72,7 @@ import {
 import { TaskMap, TaskMapTabs, type TaskMapMode } from "./TaskMap";
 import { TaskDrawer } from "./TaskDrawer";
 import { FactoryLine } from "./FactoryLine";
+import { FactoryLive } from "./FactoryLive";
 
 const INFLIGHT_PREVIEW = 4;
 const SKILL_UPDATE_COMMAND = "rh update";
@@ -152,6 +153,7 @@ export function BoardPage(props: BoardPageProps) {
   const inflightExpanded = signal(false);
   const shippedOpen = signal(false);
   const view = signal<"list" | "line" | "campus">("list");
+  const factoryMode = signal<"live" | "replay">("live");
 
   const parentsRead = signal<{ readonly key: string; readonly read: BoardParentsRead } | null>(
     null,
@@ -292,7 +294,18 @@ export function BoardPage(props: BoardPageProps) {
       </If>
 
       <If when={place() === null && view() !== "list"}>
-        <FactoryLine origin={props.origin} repositoryId={listRepository()} repositories={repoOptions()} campus={view() === "campus"} onLine={() => view.set("line")} />
+        <Tabs value={factoryMode()} onValueChange={next => factoryMode.set(next === "replay" ? "replay" : "live")}>
+          <TabsList accessibilityLabel={t("factory.mode.label")}>
+            <TabsTrigger value="live" testID="factory-mode-live">{t("factory.mode.live")}</TabsTrigger>
+            <TabsTrigger value="replay" testID="factory-mode-replay">{t("factory.mode.replay")}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <If when={factoryMode() === "live"} else={
+          <FactoryLine origin={props.origin} repositoryId={listRepository()} repositories={repoOptions()} campus={view() === "campus"} onLine={() => view.set("line")} />
+        }>
+          <FactoryLive campus={view() === "campus"} repositoryId={listRepository()} repositories={repoOptions()} home={props.home} seats={curSeats()}
+            onLine={id => { props.onOpen(boardRepositoryLocation(id)); view.set("line"); }} />
+        </If>
       </If>
 
       <If when={place() === null && view() === "list"}>
