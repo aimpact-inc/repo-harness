@@ -7,7 +7,7 @@ import {
   type SetupHostFacts,
   type SetupSkill,
   type SetupSkillHostRow,
-  type SetupSnapshotV3,
+  type SetupSnapshotV4,
 } from "@rh/core/setup/types";
 
 export const SETUP_CHECK_COMMAND = "rh setup check";
@@ -15,8 +15,8 @@ export const SETUP_CHECK_COMMAND = "rh setup check";
 export async function fetchSetupSnapshot(
   origin: string,
   signalAbort?: AbortSignal,
-): Promise<SetupSnapshotV3> {
-  const answer = await getJson<SetupSnapshotV3>(
+): Promise<SetupSnapshotV4> {
+  const answer = await getJson<SetupSnapshotV4>(
     origin,
     "/api/v1/setup",
     decodeSetupSnapshot,
@@ -64,11 +64,6 @@ export type SkillCell =
 /** The hosts that the setup check judged a skill on. A host that repo-harness does not manage has no judgment. */
 export function judgedSkillHosts(skills: readonly SetupSkill[]): readonly SetupHost[] {
   return SETUP_HOSTS.filter((host) => skills.some((skill) => skill.hosts[host] !== null));
-}
-
-/** The hosts that report an installed or missing state for a subagent role. */
-export function fleetHosts(fleet: SetupSnapshotV3["fleet"]): readonly SetupHost[] {
-  return SETUP_HOSTS.filter((host) => fleet.some((role) => role.hosts[host] !== null));
 }
 
 export function skillCell(skill: SetupSkill, host: SetupHost): SkillCell {

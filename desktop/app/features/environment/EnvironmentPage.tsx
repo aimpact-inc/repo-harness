@@ -5,7 +5,7 @@ import { PENDING_READ_MS } from "../../api/observation";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
 import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
-import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupSnapshotV4 } from "@rh/core/setup/types";
 import { StatusMark } from "../../components/StatusMark";
 import type { WorkspaceLocation } from "../../api/location";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -55,7 +55,6 @@ import {
 import { HooksSection } from "../setup/HooksSection";
 import { checkWords, type CheckRepair } from "../setup/SetupParts";
 import {
-  FleetCard,
   QuotaSectionCard,
   readySetup,
   ReportingLanguageCard,
@@ -64,7 +63,7 @@ import {
 } from "../setup/SetupSections";
 
 export interface EnvironmentPageProps {
-  readonly snapshot: SetupSnapshotV3 | null;
+  readonly snapshot: SetupSnapshotV4 | null;
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly refreshFailed: boolean;
@@ -365,8 +364,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
             <If when={area() === "seats"}>
               {/* A seat can turn on a runtime that is off, so the edits of the agents save here too. */}
               <EnvironmentPanel id="seats" foot={<><AgentsSaveBar form={agentsForm} /><SeatsSaveBar form={seatsForm} /></>}>
-                <SeatsSection form={seatsForm} overrides={seatOverrides} agents={agentsForm} setup={setup()} quota={quota} />
-                <FleetCard setup={setup()} />
+                <SeatsSection form={seatsForm} overrides={seatOverrides} agents={agentsForm} quota={quota} />
               </EnvironmentPanel>
             </If>
 

@@ -27,7 +27,7 @@ Run `rh doctor --json` and inspect the `install-profile` check (`profile` and
 ## Command Boundaries on the Cloud Profile
 
 The `cloud` profile installs `core` plus the fixed plugins `architecture` and
-`product`, the agent fleet, and Mermaid. It installs no hook adapters. A
+`product`, and Mermaid. It installs no hook adapters. A
 switch from `local` reverts the intact Claude hook and status-line entries that
 rh provably wrote, and keeps user-edited and unproved entries. It refuses
 `--plugins` and `--no-plugins`.

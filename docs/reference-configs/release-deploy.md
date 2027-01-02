@@ -200,7 +200,7 @@ before the update.
 | --- | --- |
 | Claude hook entries with a different JSON member order | Both |
 | One skill link without a ledger record and another recreated with the same target | Both |
-| A fleet file without a ledger record | Both |
+| A previously managed agent file without a ledger record | Both |
 | A different device number in the remaining recorded identities | macOS |
 | A user hook, a line outside the managed block in `CLAUDE.md` and a user agent file | Both |
 

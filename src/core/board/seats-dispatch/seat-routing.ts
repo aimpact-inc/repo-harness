@@ -366,8 +366,6 @@ export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: Seat
     : { id, seat, line: `${id}: ${id} (${launchText(id, seat, overrides)}${accountSuffix(id, seat, quota, overrides)})` };
 }
 
-const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
-
 /** One line for each worker route and review seat; the saving threshold reserves Claude. */
 export function formatSeatRoutes(
   seats: SeatsConfigV1,
@@ -377,14 +375,10 @@ export function formatSeatRoutes(
   runningWorkers?: RunningWorkersByAccount,
   unavailableDefaults?: UnavailableDefaultSeats,
 ): string {
-  const reserved = claudeReserved(quota);
   const unavailable = (id: SeatId): string | null => unavailableDefaultSeatReason(id, unavailableDefaults, overrides);
   const routeBlock: SeatModelCheck = (id, seat) =>
     unavailable(id) ?? disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
   const lines: string[] = ROUTING_CLASSES.map(task => selectSeatRoute(task, seats, quota, { modelBlock: routeBlock, runningWorkers }).line);
-  lines.push(reserved
-    ? `explorer: ${modelText(EXPLORER_FIELD, seats.routing.low_quota_explorer)} (claude ${quota.claude.state === 'exhausted' ? 'exhausted' : quota.claude.mode}; pass model ${shownModel(EXPLORER_FIELD, seats.routing.low_quota_explorer.model)} when you call the explorer)`
-    : 'explorer: default');
   const gatekeeperUnavailable = unavailable('gatekeeper');
   lines.push(gatekeeperUnavailable === null
     ? effectiveGatekeeper(seats, quota, overrides).line

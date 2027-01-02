@@ -65,7 +65,6 @@ export interface ToolingReport {
   generated_at?: string;
   repo_root?: string;
   hosts?: string[];
-  check_updates?: boolean;
   runtime_capabilities?: Record<string, RuntimeCapability>;
   tools?: Record<string, ToolingTool>;
 }
@@ -664,7 +663,7 @@ function commandForToolGap(tool: ToolingTool, target: InitHookTarget): string | 
   );
 }
 
-function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookTarget, checkUpdates: boolean,
+function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookTarget,
   env?: NodeJS.ProcessEnv, runtime: ToolingRuntime = {}): {
   report?: ToolingReport;
   error?: string;
@@ -672,7 +671,6 @@ function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookT
 } {
   const script = join(sourceRoot, 'scripts', 'check-agent-tooling.sh');
   const args = [script, '--json', '--host', target];
-  if (checkUpdates) args.push('--check-updates');
   if (!existsSync(script)) return { command: ['bash', ...args], error: `script not found: ${script}` };
 
   const childEnv = { ...process.env, ...env };
@@ -908,7 +906,7 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
     runDoctor(ports, cwd, target as DoctorTarget, opts.statusReport ? undefined : statusReport));
   const toolingProbe = opts.toolingReport
     ? { report: opts.toolingReport, error: undefined }
-    : collectToolingReport(sourceRoot, cwd, target, checkUpdates, opts.env, opts.toolingRuntime);
+    : collectToolingReport(sourceRoot, cwd, target, opts.env, opts.toolingRuntime);
 
   const antigravityAdapter = target === 'both' ? antigravityAdapterCheck(statusReport) : null;
   const antigravityOptedIn = antigravityAdapter !== null && antigravityAdapter.status !== 'na';

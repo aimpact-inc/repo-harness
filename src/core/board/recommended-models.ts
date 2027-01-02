@@ -2,19 +2,12 @@ import {
   AGY_HELIUM_ENTRY,
   AGY_HELIUM_VARIANTS,
   AGY_NEON_VARIANTS,
-  CATALOG_AGENT_TARGET_OVERRIDES,
   catalogEntry,
   catalogModelIds,
   catalogRoutes,
-  type AgentTargetOverride,
 } from './model-catalog';
 import { PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS } from './seat-model-ids';
 import { DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, isCurrentRoleSeatId, isRoleSeatId, type CurrentRoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1 } from './seats-settings';
-
-// Per-agent Codex target overrides — the only model/effort remaps in the fleet.
-// Every role carries an explicit target so Codex model/effort never drift with
-// the Claude-side family default.
-export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...CATALOG_AGENT_TARGET_OVERRIDES };
 
 const OPUS = catalogEntry('opus', 'native');
 const PI_HELIUM = catalogEntry('helium', 'google-ai-ultra');
@@ -64,7 +57,7 @@ export function checkedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[] {
 }
 
 const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat();
-const defaults = [...CURRENT_ROLE_SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
+const defaults = [...CURRENT_ROLE_SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model)]
   .filter((model): model is string => typeof model === 'string');
 
 /**

@@ -3,7 +3,6 @@ import { boardLocation, type BoardPlace, type WorkspaceLocation } from "../../ap
 import {
   ageWords,
 } from "../../api/reads";
-import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
 import {
   itemPullRequests,
@@ -29,7 +28,8 @@ import {
   StatusIcon,
 } from "../../ui";
 import {
-  itemFindings,
+  itemHoldState,
+  itemSeatUnknown,
   itemStage,
   itemTerminals,
   type BoardStage,
@@ -88,7 +88,6 @@ function acceptanceLabel(acceptance: BoardPullRequestV1["acceptance"]): string {
 
 export interface TaskDrawerProps {
   readonly board: BoardV1;
-  readonly attention: BoardAttentionV1;
   readonly item: BoardItemV1 | null;
   readonly issue: number | null;
   readonly order: readonly BoardItemV1[];
@@ -114,9 +113,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
   const stage = computed<BoardStage | null>(() =>
     props.item ? itemStage(props.board, props.item) : null,
   );
-  const findings = computed(() =>
-    props.item ? itemFindings(props.board, props.attention, props.item) : [],
-  );
+  const hold = computed(() => props.item ? itemHoldState(props.board, props.item) : "none");
   const terminals = computed(() =>
     props.item ? itemTerminals(props.board, props.item) : [],
   );
@@ -170,8 +167,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
           {(item) => (
             <View testID="task-drawer-body" class="gap-4">
               <View class="flex-row flex-wrap items-center gap-2">
-                <If when={findings()[0]}>
-                  {(f) => <Badge variant="warning">{t(`board.rule.${f().rule}`)}</Badge>}
+                <If when={hold() !== "none"}>
+                  <Badge variant="warning">{t(hold() === "held" ? "board.hold.held" : "board.hold.unknown")}</Badge>
                 </If>
                 <If when={stage()}>
                   {(st) => (
@@ -272,7 +269,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                             <View class="flex-row items-center gap-2">
                               <StatusIcon tone="success" />
                               <Text class="text-sm font-medium text-success-text">
-                                {t("board.drawer.mergeReady")}
+                                {t(hold() === "none" ? "board.drawer.mergeReady" : "board.drawer.readinessPassed")}
                               </Text>
                             </View>
                           </If>
@@ -321,13 +318,14 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 <SectionLabel>{t("board.drawer.owner")}</SectionLabel>
                 <If
                   when={terminals().length > 0}
-                  else={<Text class="text-xs text-muted-foreground">{t("board.seat.none")}</Text>}
+                  else={<Text class="text-xs text-muted-foreground">{t(itemSeatUnknown(props.board) ? "board.seat.unknown" : "board.seat.none")}</Text>}
                 >
                   <Each of={terminals()} key={(term) => term.address}>
                     {(term) => (
                       <Item variant="muted" size="sm">
                         <ItemContent>
                           <ItemTitle wrap>{`${term().name ?? term().address} (${term().seat})`}</ItemTitle>
+                          <Text class="text-xs text-muted-foreground">{term().state === "finished" ? t("board.seat.finished") : term().execution_slot === "held" ? t("board.seat.slotHeld") : term().execution_slot === "unknown" || term().status === null ? t("board.seat.unknown") : term().status}</Text>
                         </ItemContent>
                         <ItemActions>
                           <Text class="font-mono text-xs text-muted-foreground">{term().address}</Text>

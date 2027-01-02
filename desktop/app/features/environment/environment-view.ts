@@ -1,5 +1,5 @@
 import type { EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
-import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV4 } from "@rh/core/setup/types";
 import type { StatusTone } from "../../components/StatusMark";
 import { t } from "../../i18n";
 import type { BotAccessState } from "../bots/bots-api";
@@ -71,7 +71,7 @@ export function hostState(facts: SetupHostFacts, installed = false): Environment
   return check === "ok" ? "ok" : "attention";
 }
 
-export function hooksState(setup: SetupSnapshotV3 | null): AreaState {
+export function hooksState(setup: SetupSnapshotV4 | null): AreaState {
   const row = (tone: StatusTone, value: string): AreaState => ({ tone, value });
   const hosts = setup?.hosts ?? [];
   const named = (state: EnvironmentHostState) =>

@@ -185,7 +185,7 @@ describe('seat quota routing', () => {
     expect(selectSeatRoute('deep', seats, quota).id).toBe(reserved ? 'worker-neon-xhigh' : 'worker-opus-high');
     expect(selectSeatRoute('normal', seats, quota).id).toBe(reserved ? 'worker-astra-medium' : 'worker-opus-high');
     expect(selectSeatRoute('frontend', seats, quota).id).toBe(frontend);
-    expect(lines).toContain(reserved ? `explorer: haiku high (claude ${account.state === 'exhausted' ? 'exhausted' : mode}; pass model haiku when you call the explorer)` : 'explorer: default');
+    expect(lines.some(line=>line.startsWith('explorer:'))).toBe(false);
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toBeNull();
     if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, configured quota saving mode)`);
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
@@ -1119,7 +1119,7 @@ process.exit(1);
       const f = poolFixture();
       const free = 'private-free-id';
       const model = 'gemini-4-neon-high';
-      const worker = { runtime: 'agy', model: free, effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
+      const worker = { runtime: 'agy', model: free, effort: null, advisor_model: null, tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
       writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, workers: { 'worker-agy-custom-213c8691-default': worker } } }));
       const catalogs: Record<typeof branch, AgyCatalogFixture> = {
         present: [{ id: 'gemini-4-neon', efforts: ['high'] }, free], missing: [], signed_out: 'signed_out',
@@ -1367,7 +1367,7 @@ process.exit(1);
   test.skipIf(process.platform === 'win32').each(['default', 'override'])('a Magpie launch checks the %s agent path without executing Pi', (source) => {
     const f = poolFixture('pi');
     seedPiHookFixture(f.env.BUN_INSTALL);
-    const seats = { ...DEFAULT_SEATS_CONFIG, workers: { 'worker-deepseek-flash-default': { ...newWorkerSeat({ ...PI_GLM_FLASH, model: 'magpie/group/deepseek-v4.1-flash' }), fleet: [] } } };
+    const seats = { ...DEFAULT_SEATS_CONFIG, workers: { 'worker-deepseek-flash-default': { ...newWorkerSeat({ ...PI_GLM_FLASH, model: 'magpie/group/deepseek-v4.1-flash' }) } } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const agentDirectory = source === 'override' ? join(f.home, 'pi-override') : join(f.home, '.pi', 'agent');
     const env = source === 'override' ? { ...f.env, PI_CODING_AGENT_DIR: agentDirectory } : f.env;
@@ -2214,7 +2214,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     for (const expected of ['route fast: worker-astra-medium (codex gpt-6.3-astra medium',
       'route deep: worker-pi-astra-medium (pi magpie/codex/gpt-6.3-astra medium',
       'gatekeeper: gatekeeper (codex gpt-6.3-astra high']) expect(text.stdout).toContain(expected);
-    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route deep', 'route normal', 'route fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer']);
+    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route deep', 'route normal', 'route fast', 'route frontend', 'gatekeeper', 'gatekeeper-light', 'reviewer']);
   });
 
   test('rh quota removes the seat mailbox key before spawning host probes', () => {
