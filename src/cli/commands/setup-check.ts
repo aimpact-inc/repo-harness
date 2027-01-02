@@ -358,7 +358,7 @@ function adoptionRefreshCheck(
   }
 
   const { planAdoption } = require('../../effects/adoption/plan') as typeof import('../../effects/adoption/plan');
-  const plan = planAdoption({ repoRoot: report.repo.repoRoot, mode: 'standard', apply: false });
+  const plan = planAdoption({ repoRoot: report.repo.repoRoot, mode: 'standard', apply: false, retireObsoleteSeeds: false });
   if (plan.summary.plannedTotal === 0) {
     return {
       id,
@@ -549,12 +549,7 @@ function globalRulesChecks(
             ? `${inspection.synced.editedSelectors.join(', ')}: ${GLOBAL_RULES_EDITED}: ${filePath}`
             : inspection.missing.length
               ? `missing ${inspection.missing.join(', ')} at ${filePath}; run \`rh update\``
-              : inspection.legacySpan
-                ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
-                : `managed block is stale at ${filePath}; run \`rh update\``);
-        break;
-      case 'legacy-unmanaged':
-        check('warn', `legacy repo-harness rules without markers at ${filePath}; run ${flagCommand}`);
+              : `managed block is stale at ${filePath}; run \`rh update\``);
         break;
       case 'unbalanced':
         check('fail', `${GLOBAL_RULES_UNBALANCED}: ${filePath}`);

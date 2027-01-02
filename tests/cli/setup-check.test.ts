@@ -328,7 +328,7 @@ describe('setup check command', () => {
     });
   });
 
-  test('does not generate a Global Working Rules action when rules already exist', () => {
+  test('unmarked prose stays untouched and does not count as managed rules', () => {
     withTempHome((home, repo) => {
       const filePath = join(home, '.codex', 'AGENTS.md');
       mkdirSync(join(home, '.codex'), { recursive: true });
@@ -345,9 +345,9 @@ describe('setup check command', () => {
       });
 
       const globalRules = report.checks.find((entry) => entry.id === 'global-rules.codex');
-      expect(globalRules?.status).toBe('warn');
-      expect(globalRules?.detail).toContain('rh update --report-language <follow|zh-CN|en>');
-      expect(report.agent_actions.find((entry) => entry.id === 'global-rules.insert')).toBeUndefined();
+      expect(globalRules?.status).toBe('needs_agent');
+      expect(globalRules?.detail).toContain('not found in existing file');
+      expect(report.agent_actions.find((entry) => entry.id === 'global-rules.insert')).toBeDefined();
       expect(readFileSync(filePath, 'utf-8')).toBe(existing);
     });
   });
@@ -404,10 +404,10 @@ describe('setup check command', () => {
       { name: 'workflow marker only', content: '<!-- END: repo-harness harness-workflow -->', status: 'fail', detail: 'unbalanced' },
       { name: 'edited', content: block.replace('Rule 0:', 'Old rule 0:'), status: 'warn', detail: 'differs from every released block' },
       {
-        name: 'legacy span beside a recorded block',
+        name: 'unmarked user prose beside a recorded block',
         content: `${block}\n${RELEASED_SECTIONS.get('## Reporting')}\n`,
-        status: 'warn',
-        detail: 'legacy repo-harness sections outside the markers',
+        status: 'ok',
+        detail: 'matches the current template',
       },
       { name: 'unrecorded', content: unrecorded, status: 'warn', detail: '--report-language' },
       {

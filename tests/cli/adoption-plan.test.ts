@@ -6,7 +6,7 @@ import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { planAdoption } from "../../src/effects/adoption/plan";
 import { GITIGNORE_MANAGED_BLOCK_CONTENT } from "../../src/effects/adoption/gitignore-plan";
-import { planLegacyLeftovers, RETIRED_RUNTIME_IGNORE_RULES } from "../../src/effects/upgrade/legacy-inventory";
+import { planRetiredProjectSeeds } from "../../src/effects/upgrade/project-retired-seeds";
 import { isRepoHarnessSourceCheckout } from "../../src/effects/source-checkout";
 import { applyAdoptionPlan } from "../../src/effects/fs-transaction";
 import type { AdoptionOperation, AdoptionPlan } from "../../src/core/adoption/operations";
@@ -289,7 +289,7 @@ describe("canonical adoption plan", () => {
       const releasedRetired = [
         "",
         "# Retired runtime state that still exists; rh upgrade lists these files",
-        ...RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => ![".codegraph/", ".claude/.codegraph-state/", "tasks/.current.md.tmp.*"].includes(rule)),
+        ...oldRules.filter((rule) => ![".codegraph/", ".claude/.codegraph-state/", "tasks/.current.md.tmp.*"].includes(rule)),
       ];
       const end = "\n# END: repo-harness generated-runtime";
       writeFileSync(join(repo, ".gitignore"), RELEASED_PROJECT[".gitignore"]!.replace(end, `\n${releasedRetired.join("\n")}${end}`));
@@ -301,12 +301,7 @@ describe("canonical adoption plan", () => {
       expect(readFileSync(join(repo, ".gitignore"), "utf-8")).toBe(`${CURRENT_IGNORE_BLOCK}\n`);
       const excluded = readFileSync(join(repo, ".git/info/exclude"), "utf-8").split("\n");
       for (const rule of oldRules) expect(excluded).toContain(rule);
-      const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
-      for (const path of retired) {
-        expect(leftovers.find((item) => item.path === join(repo, path))).toEqual(expect.objectContaining({ action: "report", ownership: "unowned" }));
-      }
-      expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(retired.length);
-
+      for (const path of retired) expect(readFileSync(join(repo, path), "utf8")).toBe("old runtime state\n");
       // The basename-only retired directory rule (.codegraph/) also covers nested directories,
       // and the inventory never follows a link outside the repository.
       const externalDir = tempDir();
@@ -320,11 +315,8 @@ describe("canonical adoption plan", () => {
         refresh();
         const nestedStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/sub/.codegraph/codegraph.db"], { cwd: repo, env, encoding: "utf8" }).stdout;
         expect(nestedStatus).toBe("");
-        const nestedLeftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
-        expect(nestedLeftovers.find((item) => item.path === join(repo, "packages/sub/.codegraph/codegraph.db"))).toEqual(
-          expect.objectContaining({ action: "report", ownership: "unowned", retiredBy: "retired-runtime-ignore-rule" }),
-        );
-        expect(nestedLeftovers.some((item) => item.path.includes("external.db"))).toBe(false);
+        expect(readFileSync(join(repo, "packages/sub/.codegraph/codegraph.db"),"utf8")).toBe("nested runtime state\n");
+        expect(readFileSync(join(externalDir, ".codegraph/external.db"),"utf8")).toBe("external\n");
       } finally {
         cleanup(externalDir);
       }
@@ -359,7 +351,7 @@ describe("canonical adoption plan", () => {
         ...placeholders.flatMap(path => [["gitUntrack", path], ["remove", path]])];
       expect(planned(repo)).toEqual(expected);
       expect(planned(linked)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
-      const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home, packageRoot: ROOT, installOwnership: () => () => null }).items;
+      const leftovers = planRetiredProjectSeeds(repo).items;
       for (const path of placeholders) expect(leftovers.find((item) => item.path === join(repo, path))?.action).toBe("remove");
 
       git("add", "-f", "--", ...placeholders);
@@ -510,7 +502,7 @@ describe("canonical adoption plan", () => {
       const env = { HOME: home };
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);
-      expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modified}: `);
+      expect(renderApplyReport(init)).not.toContain(`Preserving ${modified}:`);
       expect(existsSync(join(repo, retired))).toBe(false);
       for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(readdirSync(join(home, ".repo-harness/config/repos"))).toHaveLength(1);
@@ -649,7 +641,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       ] as const) {
         write(path, `${JSON.stringify(content, null, 2)}\n`);
         commitAll();
-        const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: repo, packageRoot: ROOT, installOwnership: () => () => null }).items;
+        const leftovers = planRetiredProjectSeeds(repo).items;
         expect(leftovers.filter((item) => item.path === join(repo, path)).map((item) => item.action), JSON.stringify(content)).toEqual(["report"]);
       }
     } finally {
