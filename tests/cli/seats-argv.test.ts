@@ -1006,7 +1006,7 @@ describe("rh seats argv", () => {
       const steps = guided.brief.split("\n\n").find(p => p.startsWith("1. Before you edit,"))!;
       expect(steps.split("\n")).toHaveLength(5);
       expect(steps).toContain("After three failed fixes for one problem, stop and report the evidence.");
-      expect(lean.brief).toContain("Read the owning code and trace one real input before editing; make the smallest fix at the rule owner and prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.");
+      expect(lean.brief).toContain("Read the owning code and trace one real input before editing; follow the assigned intent and current contract: make the smallest sufficient fix or complete the authorized replacement or retirement, without presumptive compatibility; prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.");
       expect(lean.brief).not.toContain("1. Before you edit,");
       expect(lean.brief).toContain("rh mail send-pm --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --purpose report --body '<message>' --message-id '<stable-id>'");
       expect(lean.brief).toContain("targeted local checks once");

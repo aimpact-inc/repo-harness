@@ -69,13 +69,6 @@ function isDecisionComment(value: unknown): boolean {
     && new Set(value.applies_to).size === value.applies_to.length;
 }
 
-function isIssueBodyState(value: unknown): boolean {
-  if (!isBoardRecord(value) || Array.isArray(value)) return false;
-  if (value.status === 'unavailable') return isNonEmptyString(value.reason);
-  if (value.status !== 'observed' || typeof value.body !== 'string') return false;
-  return value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(label => typeof label === 'string'));
-}
-
 function isFileAdditionsMap(value: unknown): boolean {
   if (!isBoardRecord(value) || Array.isArray(value)) return false;
   return Object.values(value).every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
@@ -127,10 +120,7 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (generated !== undefined && (!Array.isArray(generated) || !generated.every(path => typeof path === 'string'))) {
     throw new Error('invalid board generated_artifact_paths');
   }
-  const issueBodies: unknown = board.issue_bodies;
-  if (issueBodies !== undefined && (!isBoardRecord(issueBodies) || Array.isArray(issueBodies) || !Object.values(issueBodies).every(isIssueBodyState))) {
-    throw new Error('invalid board issue_bodies');
-  }
+
 }
 
 function validSeatSubstitutions(value: unknown): boolean {
