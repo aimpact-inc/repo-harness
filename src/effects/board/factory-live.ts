@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
 import type { BbsHomeV1, FactoryLiveV1, FactoryPmV1, FactoryWorkerV1 } from '../../core/board/bbs';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
-import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
+import { resolveGitCommonDirectory } from '../git/common-directory';
+import { readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../repo-registry';
 import { repoHarnessHome } from '../repo-harness-home';
 import { hcReadSnapshot, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS } from '../terminal/herdr-labels';
@@ -59,7 +59,7 @@ function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number],
   try {
     const entry = registry.repos.find(repo => repo.id === card.operator_repository_id);
     if (!entry || entry.accessMode !== 'read_write') return UNOBSERVED_PM;
-    const repo_key = hostConfigRepositoryKey(realpathSync(join(entry.path, '.git')));
+    const repo_key = hostConfigRepositoryKey(resolveGitCommonDirectory(entry.path, undefined, 2_000, repoCheckoutProbeEnv(env)));
     const doc = readPmDocument({ config_home: realpathSync(repoHarnessHome(env)), registration_id: entry.id,
       checkout: entry.path, repo_key, github: '' });
     if (doc.pm === null || String(doc.pm.repository_database_id) !== card.repository_id) return UNOBSERVED_PM;

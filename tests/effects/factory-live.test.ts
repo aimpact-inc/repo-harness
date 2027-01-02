@@ -73,9 +73,10 @@ test.skipIf(process.platform === 'win32')('one scoped hc snapshot closes the str
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test.skipIf(process.platform === 'win32')('Factory PM observation follows the registered checkout configuration without provider reads', async () => {
+for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(`Factory PM observation follows the registered checkout configuration without provider reads (separate git-dir=${separate})`, async () => {
   const { realpathSync, mkdirSync } = await import('node:fs');
   const { gitExecFileSync } = await import('../../src/effects/git/runner');
+  const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
   const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
   const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
   const { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } = await import('../../src/effects/repo-registry');
@@ -87,14 +88,16 @@ test.skipIf(process.platform === 'win32')('Factory PM observation follows the re
   const store = new MailboxStore(':memory:');
   try {
     const path = join(home, 'project'); mkdirSync(path);
-    gitExecFileSync(['init', '-q', path], { env });
+    gitExecFileSync(['init', '-q', ...(separate ? ['--separate-git-dir', join(home, 'project-git')] : []), path], { env });
     gitExecFileSync(['-C', path, 'remote', 'add', 'origin', 'https://github.com/example/factory.git'], { env });
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{"version":1}');
     expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
     expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
     const operator_repository_id = repoHarnessRepoIdFor(path);
-    const repo_key = hostConfigRepositoryKey(realpathSync(join(path, '.git')));
+    const common = resolveGitCommonDirectory(path, undefined, undefined, env);
+    if (separate) expect(common).toBe(realpathSync(join(home, 'project-git')));
+    const repo_key = hostConfigRepositoryKey(common);
     const configDir = join(repoHarnessHome(env), 'repos', repo_key); mkdirSync(configDir, { recursive: true });
     const pm = { repository_database_id: 101, repository: 'example/factory', pm_id: 'pm', bot_id: null,
       brains: [{ harness: 'pi' as const, model: 'example/model' }] };
