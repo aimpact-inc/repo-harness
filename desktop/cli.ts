@@ -7,13 +7,17 @@ import { assertCommandRunsInEnvironment } from '../src/cli/installer/command-env
 import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 
 takeSeatMailboxKey(process.env);
-const selection = readRecordedSelection();
 const program = new Command('rh');
 program.addCommand(buildOperatorCommand());
 program.addCommand(buildWorktreesCommand());
 program.hook('preAction', (_, action) => {
   const name = `${action.parent?.name()} ${action.name()}`;
-  if (name !== 'operator serve' && name !== 'worktrees path') throw new Error('Unsupported Desktop command');
+  // The bundled host must open so a user can inspect and repair setup even
+  // when an earlier install state is unreadable or does not select the operator.
+  // Operation-level authorization and ownership checks still run in the server.
+  if (name === 'operator serve') return;
+  if (name !== 'worktrees path') throw new Error('Unsupported Desktop command');
+  const selection = readRecordedSelection();
   assertCommandRunsInEnvironment(recordedProfile(selection), action);
   if (selection.status !== 'none') assertPluginCommandSelected(selection, 'operator', name);
 });
