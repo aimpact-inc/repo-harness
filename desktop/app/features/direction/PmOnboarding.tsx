@@ -38,6 +38,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   const repo=signal<string|null>(null), busy=signal(false), failed=signal(false), done=signal(false), seats=signal<string|null>(null);
   const newProject=signal(false), completedProject=signal<string|null>(null);
   let live=true, sequence=0, pending:Pending|null=null;
+  let environmentReturn:{readonly host:Host;readonly repo:string}|null=null;
   const saveCheckpoint=async(value:Checkpoint|null)=>{await Storage.setItem(CHECKPOINT,value?JSON.stringify(value):"").catch(()=>{});};
 
   cleanup(()=>{live=false;sequence++;});
@@ -55,6 +56,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   let loaded:Host|null=null;
   const initialize=(host:Host)=>{
     loaded=host;
+    environmentReturn=null;
     busy.set(false);failed.set(false);repo.set(null);newProject.set(false);completedProject.set(null);seats.set(null);discovery.set(null);done.set(false);pending=null;
     const attempt=++sequence;
     void read(host,false).then(async value=>{
@@ -144,8 +146,27 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
     props.store.navigate({workspace:"home",module:null,item:null});
   };
   const workspace=()=>props.store.location().workspace;
+  const guidedWorkspace=()=>["home","pm","chat","board"].includes(workspace())&&props.store.code()===null;
+  // The explicit Environment visit may install or repair a native runtime.
+  // Re-observe the same project's choices when the user returns, without
+  // choosing a brain, replaying an unresolved write, or resetting their draft.
+  effect(()=>{
+    const host=props.host(),id=repo(),guided=guidedWorkspace(),working=busy();
+    if(!environmentReturn)return;
+    if(host!==environmentReturn.host||id!==environmentReturn.repo||deferred()!==false||done()){
+      environmentReturn=null;return;
+    }
+    if(!guided||working)return;
+    environmentReturn=null;
+    if(id&&!pending&&seats()===null&&discovery()?.brain===null)void choose(id);
+  });
+  const openEnvironment=()=>{
+    const id=repo(),host=props.host();
+    if(host&&id&&!pending&&seats()===null&&discovery()?.brain===null)environmentReturn={host,repo:id};
+    props.store.navigate({workspace:"environment",module:null,item:null});
+  };
   const visible=()=>!done()&&deferred()===false&&registered()!==null&&
-    (workspace()==="home"||workspace()==="pm"||workspace()==="chat"||workspace()==="board")&&props.store.code()===null&&
+    guidedWorkspace()&&
     (discovery()?.brain===null||failed()||seats()!==null);
   return <>
     <If when={workspace()==="environment"&&deferred()===true&&registered()!==null&& !done()}>
@@ -178,6 +199,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
           </If>
           <If when={!busy()&&!failed()&&discovery()?.choices.length===0}>
             <Text class="text-sm text-muted-foreground">{t("pm.connect.noBrains")}</Text>
+            <Button testID="pm-onboard-refresh-brains" size="sm" variant="outline" disabled={pending!==null} onPress={()=>{const id=repo();if(id)void choose(id);}}>{t("pm.refresh")}</Button>
           </If>
           <Button size="sm" variant="ghost" disabled={busy()||pending!==null} onPress={()=>{repo.set(null);failed.set(false);void saveCheckpoint(null);}}>{t("pm.onboard.back")}</Button>
         </>}>
@@ -203,7 +225,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
           <PmOnboardingSeats origin={props.host()!.origin} choices={(discovery()?.runtimes??[]).flatMap(row=>row.seat_runtime===null?[]:row.seat_models.map(model=>({harness:row.seat_runtime!,model,preferred:false})))} onDone={()=>{const id=seats(),host=props.host(),attempt=sequence;if(id&&registered()?.some(row=>row.repository_id===id)){done.set(true);completedProject.set(id);void saveCheckpoint({repo:id,stage:"intro"}).then(()=>{if(live&&sequence===attempt&&props.host()===host&&registered()?.some(row=>row.repository_id===id)){seats.set(null);props.onReady(id);}});}}}/>
         </If>
         <View class="flex-row gap-2">
-          <Button testID="pm-onboard-environment" size="sm" variant="outline" onPress={()=>props.store.navigate({workspace:"environment",module:null,item:null})}>{t("nav.environment")}</Button>
+          <Button testID="pm-onboard-environment" size="sm" variant="outline" onPress={openEnvironment}>{t("nav.environment")}</Button>
           <Button testID="pm-onboard-defer" size="sm" variant="ghost" disabled={busy()} onPress={skip}>{t("pm.onboard.later")}</Button>
         </View>
       </Card>
