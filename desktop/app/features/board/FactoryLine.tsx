@@ -6,7 +6,7 @@ import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
 import { PAGE_SIZE } from "./campus-layout";
-import { createDayFeeds, localDay, type DayRead } from "./day-api";
+import { createDayFeeds, localDay, recordedCoverageWords, type DayRead } from "./day-api";
 import type { FactoryArtName } from "../../theme/factory-art";
 import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
 import { agentOf } from "./factory-agents";
@@ -36,9 +36,7 @@ export function recordedActivitySummary(day: BoardDayV1, stale: boolean, label: 
     `${label} · ${localDay(Date.parse(day.from))}`,
     t("factory.replay.asOf", { time: localTimeWords(day.to, Date.parse(day.from)) }),
     t("factory.replay.status", { status: t(stale ? "factory.replay.stale" : "factory.replay.ready") }),
-    day.coverage.status === "measured"
-      ? t("factory.replay.coverage", { complete: day.coverage.complete, merged: day.coverage.merged })
-      : t("factory.replay.coverageUnknown", { reason: t(`factory.replay.coverage.${day.coverage.reason}`) }),
+    recordedCoverageWords(day),
     t("factory.replay.missing", { count: day.missing.length }),
     ...day.missing.map(gap => `- ${gap.source} · ${gap.reason}${gap.pull_request === null ? "" : ` · #${gap.pull_request}`}`),
     "",
@@ -299,6 +297,9 @@ export function FactoryLine(props: {
         </If>
       </View>
 
+      <If when={!props.campus && day() !== null}>
+        <Text testID="line-recorded-coverage" class="text-xs text-muted-foreground">{recordedCoverageWords(day()!)}</Text>
+      </If>
       <If when={props.campus}>
         <FactoryCampus repositories={visibleRepositories()} totalRepositories={props.repositories.length} page={visiblePage()} pages={campusPages()} onPage={campusPage.set} reads={reads()} at={play.at()} full={full()} enter={enter} words={eventWords} />
       </If>

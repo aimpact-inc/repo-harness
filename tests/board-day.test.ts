@@ -32,17 +32,23 @@ const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: '
 };
 
 /** `merged` is the separate search: its count and the pull requests that it returned. */
-async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean } = {}): Promise<BoardDayV1> {
+async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean; mergedPages?: readonly { issueCount: number; numbers: readonly number[]; more: boolean; cursor: string | null }[]; onMergedQuery?: (args: readonly string[]) => void; lifecycleText?: string } = {}): Promise<BoardDayV1> {
   const home = mkdtempSync(join(tmpdir(), 'rh-board-day-'));
   homes.push(home);
   mkdirSync(join(home, 'lifecycle'));
-  if (options.launches) writeFileSync(join(home, 'lifecycle', '42.jsonl'), options.launches.map(line => `${JSON.stringify(line)}\n`).join(''));
+  if (options.lifecycleText !== undefined) writeFileSync(join(home, 'lifecycle', '42.jsonl'), options.lifecycleText);
+  else if (options.launches) writeFileSync(join(home, 'lifecycle', '42.jsonl'), options.launches.map(line => `${JSON.stringify(line)}\n`).join(''));
   const [issueCount, numbers] = options.merged ?? [0, []];
+  let mergedPage = 0;
   return readBoardDay({
     repo_root: '/unused', now: NOW, date: options.date ?? '2027-01-01', env: { REPO_HARNESS_HOME: home },
     gh_runner: (args) => {
-      const answer = args.includes('graphql') ? { data: { search: args.some(arg => arg.includes('merged:'))
-          ? { issueCount, nodes: numbers.map(number => ({ number })) }
+      const merged = args.some(arg => arg.includes('merged:'));
+      const page = options.mergedPages?.[mergedPage];
+      if (merged) { options.onMergedQuery?.(args); mergedPage += 1; }
+      const answer = args.includes('graphql') ? { data: { search: merged
+          ? { issueCount: page?.issueCount ?? issueCount, nodes: (page?.numbers ?? numbers).map(number => ({ number })),
+            pageInfo: { hasNextPage: page?.more ?? false, endCursor: page?.cursor ?? null } }
           : { pageInfo: { hasNextPage: args.some(arg => arg.includes('is:open')) ? options.openMore ?? false : options.more ?? false, endCursor: 'next' }, nodes: args.some(arg => arg.includes('is:open')) ? options.openPulls ?? [] : pulls } } }
           : { id: 42, full_name: 'o/r' };
       return { status: 0, stdout: JSON.stringify(answer) };
@@ -164,6 +170,53 @@ describe('rh board day', () => {
     expect((await read(pulls, { merged: [3, [1, 2, 3]], more: true })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });
     expect((await read([])).coverage).toEqual({ status: 'unmeasurable', reason: 'no_merges' });
     expect((await read([], { date: '2027-01-02' })).coverage).toEqual({ status: 'unmeasurable', reason: 'day_not_finished' });
+  });
+
+  test('a high-throughput day uses all independently paged merged PRs, never a truncated or duplicate denominator', async () => {
+    const first = Array.from({ length: 100 }, (_, index) => index + 1);
+    const rest = Array.from({ length: 17 }, (_, index) => index + 101);
+    const valid = [
+      { issueCount: 117, numbers: first, more: true, cursor: 'second-page' },
+      { issueCount: 117, numbers: rest, more: false, cursor: null },
+    ];
+    const pullWithFacts = pull(117, {
+      mergedAt: at(13), closedAt: at(13),
+      commits: connection([commit(A, at(10), [run(117, 'SUCCESS', at(10), at(11))])]),
+    });
+    const mergedQueries: (readonly string[])[] = [];
+    expect((await read([pullWithFacts], { mergedPages: valid, onMergedQuery: args => mergedQueries.push(args) })).coverage).toEqual({
+      status: 'measured', merged: 117, github_facts: 1, work_start: 0, complete: 0,
+    });
+    expect(mergedQueries.length).toBe(2);
+    expect(mergedQueries[0]?.some(arg => arg.startsWith('after='))).toBe(false);
+    expect(mergedQueries[1]).toContain('after=second-page');
+    let unfinishedQueries = 0;
+    expect((await read([], { date: '2027-01-02', onMergedQuery: () => unfinishedQueries++ })).coverage).toEqual({ status: 'unmeasurable', reason: 'day_not_finished' });
+    expect(unfinishedQueries).toBe(0);
+    for (const invalid of [
+      [valid[0]!, { ...valid[1]!, numbers: [...rest.slice(0, -1), 100] }],
+      [valid[0]!, { ...valid[1]!, issueCount: 118 }],
+      [{ ...valid[0]!, cursor: null }],
+      [valid[0]!, { ...valid[1]!, more: true, cursor: 'second-page' }],
+      [{ ...valid[0]!, issueCount: 1001 }],
+    ]) {
+      expect((await read([pullWithFacts], { mergedPages: invalid })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });
+    }
+  });
+
+  test('an unreadable worker source preserves the independent GitHub facts and does not measure missing worker evidence as zero', async () => {
+    const done = pull(1, {
+      mergedAt: at(13), closedAt: at(13),
+      commits: connection([commit(A, at(10), [run(1, 'SUCCESS', at(10), at(11))])]),
+    });
+    const result = await read([done], { merged: [1, [1]], lifecycleText: 'corrupt local record\n' });
+    expect(result.coverage).toEqual({ status: 'measured', merged: 1, github_facts: 1, work_start: null, complete: null });
+    expect(result.missing).toContainEqual({ source: 'writers', pull_request: null, reason: 'not_read' });
+    expect(result.events.some(event => event.kind === 'merged')).toBe(true);
+    expect(result.events.some(event => event.kind === 'work_started')).toBe(false);
+    const { decodeBoardDay } = await import('../src/core/operator/board-day');
+    expect(decodeBoardDay(JSON.parse(JSON.stringify(result)))).toEqual(result);
+    expect(() => decodeBoardDay({ ...result, coverage: { ...result.coverage, complete: 0 } })).toThrow('board day invalid');
   });
 
   test('two records with the same time and commit stay two events', async () => {
