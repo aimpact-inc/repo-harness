@@ -13,8 +13,11 @@ import { changedUnits, mergeBoards, placeUnit, unitText, unitWords, type BoardCl
 export const WHITEBOARD_PM = 'PM chat (rh app)';
 export const LOCAL_BOARD_KIND = 'whiteboard_local' as const;
 const LANDED_KEPT = 20;
-/** A writer reads the board directly before it writes, and a call to GitHub ends after 30 s. */
-export const SENT_SETTLE_MS = 90_000;
+/** A writer reads the board directly before it writes, and a call ends after 30 s. An older text in this time is no decision. */
+const SENT_NEAR_MS = 90_000;
+/** A call without an answer can still arrive much later, so a change that went away in this time is shown to the owner. */
+const SENT_KEPT_MS = 24 * 60 * 60_000;
+const SENT_KEPT = 50;
 const MAX_AGAIN = 2;
 
 /** GitHub's web editor writes CRLF, and blank lines at the end say nothing. */
@@ -94,8 +97,8 @@ export const localText = (board: LocalBoardV1): string => board.pending.at(-1)?.
 export const firstBoard = (issue: DirectionIssue, collected_at: string, etag: string | null): LocalBoardV1 =>
   ({ protocol: 1, kind: LOCAL_BOARD_KIND, etag, collected_at, issue, gone: null, pending: [], choices: [], sent: [], landed: [], follow_up: null, withdrawn: [] });
 
-/** Nothing waits for GitHub, the PM or a comment. */
-export const isSettled = (board: LocalBoardV1) => board.pending.length === 0 && board.sent.length === 0 && board.follow_up === null && board.withdrawn.length === 0;
+/** Nothing waits for GitHub, the PM or a comment, and no other computer can be in the middle of a write. */
+export const isSettled = (board: LocalBoardV1, now: Date) => board.pending.length === 0 && !board.sent.some((each) => now.getTime() - Date.parse(each.at) < SENT_NEAR_MS) && board.follow_up === null && board.withdrawn.length === 0;
 
 const withChoices = (choices: readonly LocalChoice[], clashes: readonly BoardClash[], kind: LocalChoice['kind'], id: () => string): LocalChoice[] => {
   const keys = new Set(clashes.map(({ key }) => key));
@@ -120,9 +123,9 @@ export function withReport(board: LocalBoardV1, changeId: string, report: string
   };
 }
 
-/** Changes that are still there after a writer with an older text would be done. Call it only when GitHub has the same text. */
+/** Without the changes that stayed long enough. Call it only when GitHub has the same text. */
 export const withoutSettled = (board: LocalBoardV1, now: Date): LocalBoardV1 =>
-  ({ ...board, sent: board.sent.filter((each) => now.getTime() - Date.parse(each.at) < SENT_SETTLE_MS) });
+  ({ ...board, sent: board.sent.filter((each) => now.getTime() - Date.parse(each.at) < SENT_KEPT_MS) });
 
 export interface RebaseContext {
   readonly now: Date;
@@ -144,13 +147,13 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
   let sent: SentChange[] = [];
   for (const each of issue.number === board.issue.number ? board.sent : []) {
     const { change, units } = each;
-    const near = Date.parse(issue.updated_at) - Date.parse(each.updated_at) <= SENT_SETTLE_MS;
+    const near = Date.parse(issue.updated_at) - Date.parse(each.updated_at) <= SENT_NEAR_MS;
     // A newer change of this machine that says what GitHub has now is the reason itself.
     const own = (key: string) => board.pending.some(({ after }) => unitText(after, key) === unitText(text, key) && unitText(boardLines(board.issue.body), key) !== unitText(after, key));
     const gone = units.filter(({ key, mine }) => unitText(text, key) !== mine && !own(key));
     const back = gone.filter(({ key, before }) => unitText(text, key) === before);
     const other = gone.filter((unit) => !back.includes(unit));
-    // A later edit of the same words is no loss. One in the same moment can come from a writer that did not see these.
+    // Another value later is an edit that somebody made on top. In the same moment it can come from a writer that did not see these.
     const clashes = near ? other : [];
     if (back.length > 0 && near && change.again < MAX_AGAIN) {
       // Exactly the words before this change, directly after it: an older text went over it.
@@ -165,7 +168,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
     } else clashes.push(...back);
     choices = withChoices(choices, clashes.map(asClash), 'both_changed', new_id);
     const kept = units.filter((unit) => !gone.includes(unit));
-    if (kept.length > 0 && now.getTime() - Date.parse(each.at) < SENT_SETTLE_MS) sent.push({ ...each, units: kept });
+    if (kept.length > 0 && now.getTime() - Date.parse(each.at) < SENT_KEPT_MS) sent.push({ ...each, units: kept });
   }
   for (const change of board.pending) {
     if (old === text) {
@@ -184,7 +187,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
       const units = changedUnits(before, change.after).map((unit) => ({ ...unit, before: unitText(before, unit.key) }));
       // The words of the newer change are the ones that have to stay.
       sent = sent.map((each) => ({ ...each, units: each.units.filter(({ key }) => !units.some((unit) => unit.key === key)) })).filter((each) => each.units.length > 0);
-      sent.push({ change, units, at: collected_at, updated_at: issue.updated_at });
+      sent.push({ change: { ...change, after: '' }, units, at: collected_at, updated_at: issue.updated_at });
       if (change.again > 0) continue;
       landed.push({ id: change.id, report: change.report });
       if (change.goal) {
@@ -211,7 +214,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
   }
   // A choice between two equal texts is none.
   const open = choices.filter((each) => each.kind !== 'both_changed' || unitText(text, each.key) !== each.mine);
-  return { ...board, etag, collected_at, issue, gone: null, pending, choices: open, sent, landed: landed.slice(-LANDED_KEPT), follow_up, withdrawn };
+  return { ...board, etag, collected_at, issue, gone: null, pending, choices: open, sent: sent.slice(-SENT_KEPT), landed: landed.slice(-LANDED_KEPT), follow_up, withdrawn };
 }
 
 /** Takes the oldest change off the board, because GitHub cannot have it. The owner still sees its words. */
@@ -239,7 +242,7 @@ export function withoutFirst(board: LocalBoardV1, kind: 'not_public' | 'not_fit'
       kept = withChoices(kept, changedUnits(text, merged.text), 'not_fit', context.new_id);
     }
   }
-  return { ...board, pending, choices: kept };
+  return { ...board, pending, choices: kept, withdrawn: first.report === null ? board.withdrawn : [...board.withdrawn, first.report] };
 }
 
 /** The board text with the words of this machine in the place that a choice is about. */

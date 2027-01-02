@@ -380,10 +380,79 @@ test('a later undo on GitHub stands', async () => {
   m.clock.now += 120_000;
   await store.read('a', signal());
   expect(store.waits('a')).toBe(false);
+  m.world.board('owner/a').at += 600;
   m.world.edit('owner/a', 'holds notices', 'queues notices');
   await store.read('a', signal());
   expect(m.world.board('owner/a').body).toContain('queues notices');
+  // It can also be an older text that arrived late, so the owner sees it once. GitHub's words stand.
+  const { waiting, choices } = shown(store).local!;
+  expect([waiting, choices.map(({ kind, unit }) => [kind, unit])]).toEqual([0, [['both_changed', 'item']]]);
+  await store.choose('a', { choice: choices[0]!.id, keep: 'theirs' });
+  await store.read('a', signal());
   expect(shown(store).local).toBeUndefined();
+  // After a day it is an ordinary edit.
+  await edit(store, 'queues notices', 'keeps notices');
+  await store.read('a', signal());
+  m.clock.now += 25 * 60 * 60_000;
+  await store.read('a', signal());
+  m.world.edit('owner/a', 'keeps notices', 'queues notices');
+  await store.read('a', signal());
+  expect(shown(store).local).toBeUndefined();
+});
+
+test('an older write that arrives long after takes no change away in silence', async () => {
+  const a = machine();
+  const b = machine(a.shared, a.clock);
+  const [one, two] = [a.start(), b.start()];
+  await one.read('a', signal());
+  await two.read('a', signal());
+  await setGoal(one, 'From one.');
+  // The report is there, and the edit of the issue goes out without an answer.
+  a.world.hold = async (method) => { if (method === 'PATCH') a.world.late = []; };
+  await one.read('a', signal());
+  const [arrive] = a.world.late!;
+  a.world.hold = null;
+  a.world.late = null;
+  await one.read('a', signal());
+  await two.read('a', signal());
+  await edit(two, 'queues notices', 'holds notices');
+  await two.read('a', signal());
+  for (let round = 0; round < 3; round += 1) {
+    a.clock.now += 120_000;
+    await one.read('a', signal());
+    await two.read('a', signal());
+  }
+  a.world.board('owner/a').at += 600;
+  arrive!();
+  expect(a.world.board('owner/a').body).not.toContain('holds notices');
+  await two.read('a', signal());
+  const { choices } = shown(two).local!;
+  expect(choices.map(({ kind, unit, mine }) => [kind, unit, mine?.text.includes('holds notices')])).toEqual([['both_changed', 'item', true]]);
+  await two.choose('a', { choice: choices[0]!.id, keep: 'mine' });
+  await two.read('a', signal());
+  expect(a.world.board('owner/a').body).toContain('holds notices');
+  expect(onGithub(a.world).goal.sentence).toBe('From one.');
+});
+
+test('a change whose report is out is checked again before each write', async () => {
+  const m = machine();
+  const store = m.start();
+  await store.read('a', signal());
+  await setGoal(store, 'Goal to send.');
+  // The edit of the issue never arrives.
+  m.world.hold = async (method) => { if (method === 'PATCH') m.world.late = []; };
+  await store.read('a', signal());
+  m.world.hold = null;
+  m.world.late = null;
+  const folder = join(m.home, 'operator', 'whiteboard-boards');
+  const path = join(folder, readdirSync(folder)[0]!);
+  writeFileSync(path, readFileSync(path, 'utf8').replaceAll('Goal to send.', 'Mail someone@example.com.'));
+  await m.start().read('a', signal());
+  const { body, comments } = m.world.board('owner/a');
+  expect(JSON.stringify([body, comments])).not.toContain('someone@example.com');
+  expect(shown(store).local).toMatchObject({ waiting: 0, choices: [{ kind: 'not_public', unit: 'goal' }] });
+  // The report is out already, and a note takes it back.
+  expect(comments).toEqual([expect.stringContaining('Goal to send.'), 'The change in https://github.com/owner/a/issues/41#issuecomment-1 did not go on the whiteboard.']);
 });
 
 test('the confirmed board is the one on GitHub, not the one that still waits here', async () => {

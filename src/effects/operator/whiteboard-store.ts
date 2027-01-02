@@ -186,12 +186,15 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
       }
       const change = board.pending[0];
       if (change === undefined) break;
+      // Each write is checked, also one that is tried again: the text in the file is what becomes public.
+      const { report: text, fault } = publicReport(board, change);
+      if (text === null || fault !== null) {
+        await file.update(github, held => held && withoutFirst(held, fault === 'private' ? 'not_public' : 'not_fit', context()));
+        fresh = true;
+        continue;
+      }
       if (change.report === null) {
-        const { report: text, fault } = publicReport(board, change);
-        if (text === null || fault !== null) {
-          await file.update(github, held => held && withoutFirst(held, fault === 'private' ? 'not_public' : 'not_fit', context()));
-          fresh = true;
-        } else if (!await report(board, github, change, text, signal)) break;
+        if (!await report(board, github, change, text, signal)) break;
         continue;
       }
       // One try for each change in an exchange. After a lost answer the read above says whether GitHub has it.
@@ -319,7 +322,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     waits(id) {
       const { github } = nameOf(id);
       const board = github === undefined ? null : file.read(github);
-      return board !== null && board.gone === null && !isSettled(board);
+      return board !== null && board.gone === null && !isSettled(board, now());
     },
     send: (id: string) => void sync(id, closing.signal).catch(() => {}),
     close: async () => {

@@ -320,9 +320,10 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
         if (result.ok) {
           // The change is on the board of this machine. GitHub gets it now, or later by itself.
           possible();
-          const after = await context.store.read(context.repository_id, signal);
+          // A fault of the exchange does not undo the change, which then waits.
+          const after = await context.store.read(context.repository_id, signal).catch(() => context.store.local(context.repository_id));
           const outcome = context.store.outcome(context.repository_id, result.id);
-          const now = after.state === 'ready' ? boardLines(after.snapshot.issue.body) : result.text;
+          const now = after?.state === 'ready' ? boardLines(after.snapshot.issue.body) : result.text;
           if (outcome.state === 'off') {
             context.saw(now);
             return refuse('board_changed', `Somebody changed the same words on GitHub, and their words stand. Yours wait for the owner, who can choose them on the whiteboard page. To settle it yourself, change the words again. The board now:\n${now}`);
