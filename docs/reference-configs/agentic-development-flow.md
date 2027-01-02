@@ -32,6 +32,16 @@ The Whiteboard and Feature Tree are the durable project assets, not the task que
 
 When actual acceptance evidence establishes the user-facing result, PM distills it into the canonical Feature Tree (or revises the existing feature's contract/evidence). Delivery status remains derived from real Git/issue/PR/release facts; a merge alone is not behavioral acceptance. Internal fixes, performance improvements or simplifications that alter no user behavior do not become fake product features; update the existing relevant node, architecture or ADR only if a durable fact changed. PM verifies canonical write/readback before removing settled Whiteboard material; unresolved intent, contrary evidence and why a rejected direction changed remain where they belong. Issue reports, worker mail and brief are transient work evidence, not a second knowledge store.
 
+**Greenfield, brownfield and fixes.** Work intent selects the engineering evidence; the relationship to the product selects how PM curates the tree:
+
+| Product change | Accepted Feature Tree update |
+| --- | --- |
+| Greenfield | Add the verified new user outcome in the appropriate Need/Feature branch; make a new Need only for a truly independent user goal. Record actual scenarios and evidence. |
+| Brownfield | Extend, split, merge or revise the relevant existing branch according to the new verified outcome. Keep the stable ID for the same user outcome; retire superseded branches with intent, reason and evidence. Never preserve a duplicate tree or inherit acceptance across a changed behavior revision. |
+| Fix | Restore the existing contract; add the relevant verified evidence to that feature and a missed failure/edge scenario only if it clarifies the real contract. Do not invent a feature for a bug fix. |
+
+An internal change that does not affect any user outcome need not edit the tree. No new mandatory field, branch or write gate is implied; PM applies the existing authoring skill and the canonical writer to the appropriate current tree.
+
 ## Bot and worker
 
 PM is a coordination role. The configured project PM executes through the host’s project PM executor, not a new standalone runtime or grant. Follow the shared role boundary in the `repo-harness` Skill (`references/pm-boundary.md`). A host can assign or resume this role within its actual callable tools. Coding agents and direct Code sessions keep their own work scope. The PM uses read_bbs for verified project context. Bound Workers and reviewers can read rh board context or rh mail match within their project; Workers can send coordinate mail to another current Worker there. Reports and review results go to the project PM. These observations and messages do not grant new work or approval authority.
