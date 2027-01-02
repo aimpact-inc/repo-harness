@@ -120,11 +120,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(RETIRED_CLI_PROTOCOL_HEADERS).toEqual(expect.arrayContaining([...PROTOCOL_HEADERS, REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER]));
     for (const line of [...RETIRED_CLI_LINES.calls, RETIRED_CLI_LINES.prose]) expect([line, namesRetiredCli(line)]).toEqual([line, true]);
     for (const line of RETIRED_CLI_LINES.excluded) expect([line, namesRetiredCli(line)]).toEqual([line, false]);
-    // The shipped rules name this repository by its slug outside the markers, so a user who pastes that
-    // profile must not get a notice on every update (#2799).
-    const shipped = read("docs/reference-configs/global-working-rules.md").split("\n");
-    expect(shipped.some((line) => line.includes("aimpact-inc/repo-harness"))).toBe(true);
-    expect(shipped.filter((line) => /[A-Za-z0-9-]+\/repo-harness/u.test(line)).filter(namesRetiredCli)).toEqual([]);
+    // The old manually pasted profile is retired. Its repository slug and issue reference
+    // remain explicit false-positive cases in RETIRED_CLI_LINES.excluded (#2799).
   });
 
   test("repo package should expose workflow verification scripts", () => {
