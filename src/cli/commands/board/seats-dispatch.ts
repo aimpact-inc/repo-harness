@@ -64,7 +64,7 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
     .option('--seat <id>', 'Start this worker seat in place of the selected one, also outside the list of the task; the same gates apply (needs --issues and --reason)')
     .option('--reason <text>', 'Why the named seat takes the unit; the claim comment records it')
     .option('--early-start', 'Allow the plan unit selected by --issues to start before its blockers close')
-    .option('--machine <name|auto>', 'Start the unit on this Herdr machine (hc machine ls), or let rh choose: the machines with less than 10% free memory or 10 GiB free disk are out, a busy CPU goes last, then the most free memory wins (needs --issues). rh, the project and the logins of that machine do the work')
+    .option('--machine <name|auto>', 'Start the unit on this Herdr machine (hc machine ls), or let rh choose: this machine keeps the unit while it can take it, else the one with the most free memory gets it, a busy CPU last; less than 10% free memory or 10 GiB free disk is out (needs --issues). rh, the project and the logins of that machine do the work')
     .option('--as-machine <name>', 'Set by --machine on the other machine: start the seat here without Herdr.app, and let it report on its issue')
     .option('--repository <owner/name>', 'Use the registered checkout of this project in place of the current directory (needs --as-machine)')
     .option('--space <id>', 'The Herdr.app space of the other machine that shows the seat (needs --as-machine)')

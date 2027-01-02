@@ -14,20 +14,18 @@ const load = (freeMemory: number, extra: { cpu?: number; freeDisk?: number } = {
 const candidate = (name: string | null, value: MachineCandidate['load'], refusal: string | null = null): MachineCandidate => ({ name, load: value, refusal });
 
 describe('machine ranking', () => {
-  test('the most free memory goes first, a busy CPU goes last, and a tight or unread machine is out', () => {
+  test('of the other machines the most free memory goes first, a busy CPU goes last, and a tight or unread machine is out', () => {
     const { ranked, excluded } = rankMachines([
       candidate(null, load(10)), candidate('big', load(40)), candidate('busy', load(60, { cpu: 95 })),
       candidate('tight', load(3)), candidate('full', load(50, { freeDisk: 5 })), candidate('silent', null), candidate('off', null, 'it is unreachable'),
     ]);
-    expect(ranked).toEqual(['big', null, 'busy']);
+    expect(ranked).toEqual([null, 'big', 'busy']);
     expect(excluded.map(entry => entry.name)).toEqual(['tight', 'full', 'silent', 'off']);
   });
 
-  test('this machine keeps the work when its free memory is within 10% of the best', () => {
-    expect(rankMachines([candidate('a', load(40)), candidate(null, load(37))]).ranked).toEqual([null, 'a']);
-    expect(rankMachines([candidate('a', load(40)), candidate(null, load(30))]).ranked).toEqual(['a', null]);
-    // A busy machine gets no such preference over a free one.
-    expect(rankMachines([candidate('a', load(40)), candidate(null, load(40, { cpu: 99 }))]).ranked).toEqual(['a', null]);
+  test('this machine goes first while it has room, whatever the others have free', () => {
+    expect(rankMachines([candidate('a', load(60)), candidate(null, load(10, { cpu: 99 }))]).ranked).toEqual([null, 'a']);
+    expect(rankMachines([candidate('a', load(40)), candidate(null, load(3))]).ranked).toEqual(['a']);
   });
 });
 
@@ -100,12 +98,13 @@ describe('dispatch on another machine', () => {
     expect(await reason(READY, 'nowhere')).toContain('Herdr has no machine');
   });
 
-  test('auto takes the next machine when the best one refuses, and gives the unit back when this machine wins', async () => {
+  test('auto keeps the unit here while this machine can take it, and else asks the others in turn', async () => {
     const answers = { big: { plan: refused('no seat is free') }, mid: { plan: READY, start: STARTED } };
-    const next = await dispatch({ machine: 'auto', answers, free: { big: 50, mid: 30, local: 10 } });
+    const next = await dispatch({ machine: 'auto', answers, localRefusal: 'no seat is free', free: { big: 50, mid: 30, local: 10 } });
     expect(next.calls.map(call => call.name)).toEqual(['big', 'mid', 'mid']);
     expect(next.result).toMatchObject({ machine: 'mid' });
-    expect((await dispatch({ machine: 'auto', answers, free: { big: 30, mid: 30, local: 50 } })).result).toEqual({ machine: null });
+    const here = await dispatch({ machine: 'auto', answers, free: { big: 50, mid: 30, local: 10 } });
+    expect(here).toEqual({ calls: [], result: { machine: null } });
     const none = await dispatch({ machine: 'auto', answers: { big: answers.big }, localRefusal: 'quota used up' });
     expect((none.result as Error).message).toMatch(/nothing was started.*off: it is unreachable.*this machine: quota used up.*big: no seat is free/u);
   });
@@ -113,7 +112,7 @@ describe('dispatch on another machine', () => {
   test('a lost answer after the start request is unknown, not a refusal', async () => {
     const ended = (code: number, stderr = '', stdout = ''): HcMachineRun => ({ code, stdout, stderr });
     for (const start of [new HerdrCoreError('hc', 'timeout'), ended(143), ended(1, 'Killed: 9\n'), ended(0, '', 'no result')]) {
-      const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 10 } });
+      const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 1 } });
       expect((lost.result as Error).message).toContain('launch_unknown on box');
       expect(lost.calls.map(call => call.name)).toEqual(['box', 'box']);
     }
