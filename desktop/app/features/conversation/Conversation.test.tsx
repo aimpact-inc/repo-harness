@@ -1238,6 +1238,26 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   expect(bodies("feedback")).toEqual([]);
 });
 
+test("a drag on the line beside the PM changes the panel within its limits, and the page keeps the width", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }), 1440);
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-thread-t2");
+  const panel = () => Math.round(app.layout("id:project-threads-pane")!.width);
+  const first = panel();
+  await app.drag("id:project-pm-resize-0", { x: -120, y: 0 });
+  expect(panel() - first).toBe(120);
+  await app.press("id:nav-item-home");
+  await app.waitUntil(() => !app.shows("id:project-pm-page"));
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitUntil(() => app.shows("id:project-threads-pane") && panel() === first + 120);
+  // The panel stays wide enough for a thread, and the conversation stays wide enough to read.
+  await app.drag("id:project-pm-resize-0", { x: 900, y: 0 });
+  expect(panel()).toBeGreaterThan(270);
+  await app.drag("id:project-pm-resize-0", { x: -900, y: 0 });
+  expect(Math.round(app.layout("id:pm-chat")!.width)).toBeGreaterThan(360);
+});
+
 test("in a narrow window the threads lie over the PM until they are closed", async () => {
   const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
   const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));

@@ -43,12 +43,12 @@ export function ProjectPmPage(props: ProjectPmPageProps) {
   );
   return (
     <View testID="project-pm-page" class="relative min-h-0 flex-1 p-4" onLayout={({ bounds }) => room.set(bounds.size.width)}>
-      <ResizablePanelGroup testID="project-pm-panes" class="min-h-0 flex-1" handleTestID="project-pm-resize"
+      <ResizablePanelGroup testID="project-pm-panes" class="min-h-0 flex-1" withHandle handleTestID="project-pm-resize"
         handleAccessibilityLabel={t("conversation.resize")}>
-        <ResizablePanel minSize={360} class={`min-h-0 ${wide() && open() ? "pr-4" : ""}`}>
+        <ResizablePanel minSize={400} class={`min-h-0 ${wide() && open() ? "pr-4" : ""}`}>
           <View class="mx-auto min-h-0 w-full max-w-3xl flex-1 gap-3">{props.conversation(toggle())}</View>
         </ResizablePanel>
-        <ResizablePanel fixed visible={wide() && open()} size={width()} minSize={280} maxSize={720} class="min-h-0 pl-4"
+        <ResizablePanel fixed visible={wide() && open()} size={width()} minSize={300} maxSize={720} class="min-h-0 pl-4"
           onResize={({ size }) => {
             width.set(size);
             writePanelWidth(WIDTH_KEY, size);
