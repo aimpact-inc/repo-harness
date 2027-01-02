@@ -57,6 +57,35 @@ seat behavior below applies to native workers/review seats; its former
 orchestrator-specific delivery and restart contract is superseded for the
 logical PM route once that route is activated.
 
+### PM Brain execution boundary
+
+Every eligible configured Brain uses the same project-scoped `PmBrainInput`
+and `PmBrainResult` contract (`src/effects/operator/pm-brain.ts`). The pinned
+TypeScript OAR process-adapter bundle runs eligible isolated native sessions;
+the user's installed Pi uses its native RPC path so RH does not ship a second
+Pi SDK. This is PM execution only, not a worker, review or environment-chat
+driver. The logical Bot and durable queue remain with the Supervisor, never
+with the selected native runtime or Session. A configured candidate is not
+proof of runtime, model, tool or approval-relay capability.
+
+The adapter uses the owner's actual native profile and does not manufacture a
+permission or add a second generic tool sandbox. An explicitly requested host
+approval relay must be available and supported before the action is submitted;
+an unmatched or unconfirmed native request remains unresolved. The PM executor
+chooses another configured Brain only after positive evidence of no submission,
+confirmed owned-process cleanup and no audited effect. Unknown results are
+reconciled, never replayed. Native cleanup is distinct from project-effect
+settlement.
+
+Keep the [historical OAR and Pi probe results](https://github.com/aimpact-inc/repo-harness/blob/ec991c94b5c47596c53f12f370d0a0259f4d73be/docs/prds/20261231-2200-pm-oar-harness-layer.prd.md#what-was-tested)
+as historical evidence, not current integrated acceptance. Claude, Codex, Pi
+and Antigravity were the initial verification candidates, not a permanent
+whitelist; the Mac probes did not prove all-platform packaged delivery or
+native host approvals. Current behavior is verified at the owning adapter and
+Supervisor entry, with actual provider/package probes remaining distinct from
+fixture tests. See Whiteboard P39 and P51 for unresolved relay and messenger
+entrance work; neither is a grant to open new accounts or channels.
+
 ### Topology and data ownership
 
 Run one Supervisor daemon per machine. Its mailbox service is the sole SQLite
