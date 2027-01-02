@@ -346,7 +346,7 @@ Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.t
 
 One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
 
-- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. The PM of a project that waits stands at the owner's door, and not in its own yard.
+- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. At rest, a press on a building opens the conversation with the PM of its project. During the replay it opens the line of that project at the same moment, and `Back to Home` there returns to the moment that the line shows (`#home/<milliseconds>`). The PM of a project that waits stands at the owner's door, and not in its own yard.
 - **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
 - **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
 - **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
@@ -358,7 +358,7 @@ What the page may say:
 - The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the whole shown time inside the source’s rolling history window, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
 - A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
 - A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
-- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens its current PM conversation, never a fictional historical thread.
+- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens the recorded line of its project during the replay, and its current PM conversation at rest, never a fictional historical thread.
 - When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
 - Merged is not released.
 - A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.

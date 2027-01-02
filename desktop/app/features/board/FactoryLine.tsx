@@ -184,7 +184,8 @@ export function FactoryLine(props: {
   /** The moment to stop at, in milliseconds. Null is the latest record. */
   readonly start: number | null;
   readonly onCampus: (campus: boolean) => void;
-  readonly onHome: () => void;
+  /** `at` is the moment that the page shows, or null at the latest record. */
+  readonly onHome: (at: number | null) => void;
 }) {
   const dayOf = (at: number | null) => (at === null || localDay(at) >= localDay(Date.now()) ? null : localDay(at));
   /** Null is today. */
@@ -361,7 +362,7 @@ export function FactoryLine(props: {
             <If when={props.campus}>
               <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.set(true)}>{t("campus.full")}</Button>
             </If>
-            <Button testID="replay-home" variant="outline" size="sm" onPress={() => props.onHome()}>{t("factory.replay.home")}</Button>
+            <Button testID="replay-home" variant="outline" size="sm" onPress={() => props.onHome(play.atEnd() ? null : play.at())}>{t("factory.replay.home")}</Button>
             <If when={props.campus ? null : day()}>
               {(snapshot) => (
                 <DropdownMenu

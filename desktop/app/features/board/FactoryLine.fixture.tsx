@@ -4,7 +4,7 @@ import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
 import { BoardPage } from "./BoardPage";
 import { HomePage } from "../home/HomePage";
-import { replayLocation, type WorkspaceLocation } from "../../api/location";
+import { homeMoment, replayLocation, type WorkspaceLocation } from "../../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { HomeView } from "../home/home-view";
 import type { BoardSeatsRead } from "./board-api";
@@ -50,7 +50,7 @@ mount(() => {
   return (
   <View class="flex-1 bg-background">
     <If when={shown()}>
-      <View class="flex-row gap-2"><Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button><Button size="sm" testID="fixture-home" onPress={()=>onHome.set(true)}>Home</Button><Button size="sm" testID="fixture-moment" onPress={()=>navigate(replayLocation({repository_id:"repo_fedcba9876543210",at:new Date(2027,0,1,10,30).getTime()}))}>Moment</Button><Button size="sm" testID="factory-many" onPress={()=>many.set(true)}>25 projects</Button><Button size="sm" testID="factory-source-off" onPress={()=>missing.set(true)}>Source unavailable</Button><Text testID="factory-opened" class="text-foreground">{opened()??""}</Text></View>
+      <View class="flex-row gap-2"><Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button><Button size="sm" testID="fixture-home" onPress={()=>onHome.set(true)}>Home</Button><Button size="sm" testID="fixture-moment" onPress={()=>navigate(replayLocation({repository_id:"repo_fedcba9876543210",at:new Date(2027,0,1,10,30).getTime()}))}>Moment</Button><Button size="sm" testID="fixture-moment-next" onPress={()=>navigate(replayLocation({repository_id:"repo_0123456789abcdef",at:new Date(2027,0,1,9,30).getTime()}))}>Next moment</Button><Button size="sm" testID="factory-many" onPress={()=>many.set(true)}>25 projects</Button><Button size="sm" testID="factory-source-off" onPress={()=>missing.set(true)}>Source unavailable</Button><Text testID="factory-opened" class="text-foreground">{opened()??""}</Text></View>
     </If>
     <If when={onHome()} else={<BoardPage
       locationItem={opened()}
@@ -63,7 +63,7 @@ mount(() => {
       questions={{scope:()=>scope,rows:()=>snapshot().rows,reload:feed.reload}}
       onOpen={navigate}
     />}>
-      <HomePage view={home} repositories={registered} origin="http://127.0.0.1:43123" onNavigate={navigate} onOpenProject={()=>undefined} />
+      <HomePage view={home} repositories={registered} origin="http://127.0.0.1:43123" onNavigate={navigate} start={homeMoment(opened())} onOpenProject={(repository_id,at)=>{if(at!==null)navigate(replayLocation({repository_id,at}));}} />
     </If>
   </View>
   );

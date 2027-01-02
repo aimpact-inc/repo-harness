@@ -4,6 +4,7 @@ import {
   boardRepositoryLocation,
   boardLocation,
   boardPlace,
+  homeLocation,
   replayPlace,
   type BoardPlace,
   type WorkspaceLocation,
@@ -150,7 +151,7 @@ export interface BoardPageProps {
 export function BoardPage(props: BoardPageProps) {
   return (
     <If when={props.locationItem === "replay" || replayPlace(props.locationItem) !== null} else={<LiveBoardPage {...props} />}>
-      <RecordedBoardPage {...props} />
+      <Each of={[props.locationItem]} key={item => item ?? ""}>{() => <RecordedBoardPage {...props} />}</Each>
     </If>
   );
 }
@@ -161,11 +162,11 @@ function RecordedBoardPage(props: BoardPageProps) {
   const repositories = computed(() => props.repositories.map(r => ({ id: r.repository_id, label: r.display_name || r.repository_id })));
   const place = computed(() => replayPlace(props.locationItem));
   const selected = computed(() => repositories().find((r) => r.id === place()?.repository_id)?.id ?? boardListRepository(repositories(), props.selectedRepoId));
-  const home = () => props.onOpen({ workspace: "home", module: null, item: null });
+  const home = (at: number | null) => props.onOpen(homeLocation(at));
   return (
     <Scroll testID="board-replay-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <If when={selected() !== null} else={<View class="gap-4">
-        <PageHeader title={t("factory.mode.replay")} actions={<Button testID="replay-home" variant="outline" size="sm" onPress={home}>{t("factory.replay.home")}</Button>} />
+        <PageHeader title={t("factory.mode.replay")} actions={<Button testID="replay-home" variant="outline" size="sm" onPress={() => home(null)}>{t("factory.replay.home")}</Button>} />
         <BoardEmpty title={t("home.problem.none")} body={t("home.problem.none.body")} />
       </View>}>
         <FactoryLine origin={props.origin} repositoryId={selected()} repositories={repositories()} campus={campus()} start={place()?.at ?? null} onCampus={campus.set} onHome={home} />

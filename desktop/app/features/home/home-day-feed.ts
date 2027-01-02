@@ -19,8 +19,9 @@ export interface HomeDayFeed {
   readonly todayIsEmpty: Accessor<boolean>;
 }
 
-/** The recorded day of all projects. `origin` is null while the local service has no address. */
-export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed {
+/** The recorded day of all projects. `origin` is null while the local service has no address. `start` is a moment of the day to open, if that day can show. */
+export function createHomeDayFeed(origin: Accessor<string | null>, start: number | null): HomeDayFeed {
+  let opening = start === null ? null : localDay(start);
   const days = signal<ReadonlyMap<string, FactoryDayV1>>(new Map());
   const failed = signal(false);
   const today = signal(localDay(Date.now()));
@@ -56,6 +57,10 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
       const day = await ask(date);
       if (ended.signal.aborted) return;
       failed.set(day === null);
+      if (day !== null && opening !== null) {
+        if (chosen() === null && (opening === date || opening === day.previous)) chosen.set(opening === date ? "today" : "earlier");
+        opening = null;
+      }
       // New observations may contain late merges for an earlier day too.
       // Revalidate it with the existing ETag without another GitHub read.
       if (day?.previous != null) await ask(day.previous);
