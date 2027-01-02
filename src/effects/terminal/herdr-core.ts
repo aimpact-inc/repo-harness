@@ -578,6 +578,23 @@ export function hcEvents(labels: HcLabels, onItem: (item: HcStreamItem) => void,
   return { close: () => stop(), done };
 }
 
+export interface HcSnapshot { readonly seq: number; readonly terminals: readonly HcTerminal[] }
+
+/** One snapshot: hc events sends matching local terminals first, then closes the stream. */
+export function hcReadSnapshot(labels: HcLabels, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<HcSnapshot> {
+  return new Promise((resolve, reject) => {
+    let snapshot: HcSnapshot | null = null;
+    const stream = hcEvents(labels, item => {
+      if (snapshot === null && item.type !== 'event') { snapshot = { seq: item.seq, terminals: item.terminals }; stream.close(); }
+    }, { env });
+    const abort = () => stream.close();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    stream.done.then(() => (snapshot ? resolve(snapshot) : reject(new Error(signal?.aborted ? 'hc_snapshot_aborted' : 'hc_snapshot_missing'))), reject)
+      .finally(() => signal?.removeEventListener('abort', abort));
+  });
+}
+
 const HERDR_ID_VALUE = /^[\x21-\x7e]{1,256}$/u;
 
 function validatedLocalHerdrId(id: string, machine: string | null): string {

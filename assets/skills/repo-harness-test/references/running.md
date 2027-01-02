@@ -39,7 +39,7 @@ and keeps going after a failure, then prints `[ci] failed test files (N):`.
 
 ## The gate lanes
 
-`scripts/check-ci.sh [affected|all|governance|functional]` defaults to `affected`. `ledger --base <ref>` runs LedgerEnforcement on `tasks/lessons.md`.
+`scripts/check-ci.sh [affected|all|governance|functional]` defaults to `affected`. `contracts --base <ref>` validates current ADRs and the feature tree, including documentation-only changes. The optional lessons note does not gate a PR.
 PR checks select affected tests. Daily CI selects `governance` and `functional` as separate jobs. The `all` lane runs both.
 
 `architecture-advisory --base <ref>` is the PR lane, and

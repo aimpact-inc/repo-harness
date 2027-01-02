@@ -2,7 +2,7 @@
 
 English repo copy of the repo-harness design system. The live, browsable version is the Claude design-system artifact (https://claude.ai/artifact/JyoYEw29VBRwmBRnnKf3TT); keep both in step.
 
-`tokens.json` is a byte-exact copy of the artifact's `project/tokens.json` at version `1793028749-cefd` (sha256 `b6fb4735e554b44907e18876304e6812cd818bf4b54b6580f830800eb79b4de8`, read 2026-10-27). Its `usage` strings stay in Chinese, as in the source. To check for drift, compare the sha256 with a fresh read of the artifact. The prose below and the component notes are English translations; the retired design brief (`DESIGN-operator-console-uiux.md`) is preserved in git history.
+`tokens.json` is a byte-exact copy of the artifact's `project/tokens.json` at version `1793028749-cefd` (sha256 `b6fb4735e554b44907e18876304e6812cd818bf4b54b6580f830800eb79b4de8`, read 2026-10-27). Its `usage` strings stay in Chinese, as in the source. To check for drift, compare the sha256 with a fresh read of the artifact. The prose below summarizes the design system; the retired design brief (`DESIGN-operator-console-uiux.md`), component notes and mascot SVGs are preserved in git history.
 
 The design system for every repo-harness surface: the website repo-harness.com, the operator console, and the docs pages. The brand comes from the tokens in the website repo `repo-harness-page@ffe3ff1` (paper background, ink-blue neutrals, carrot orange, Space Grotesk · IBM Plex Sans · JetBrains Mono). This pass reorganizes them under Kumo 2.14.0 semantic token names and fixes several places where contrast was too low. The console's component layer uses Kumo (`@cloudflare/kumo`). The layout follows conversational desktop apps: sidebar + centered reading column + composer pinned to the bottom.
 
@@ -13,7 +13,7 @@ The design system for every repo-harness surface: the website repo-harness.com, 
 - **Agents have their own identity colors.** Codex blue (`rh-agent-codex`) and Claude terracotta (`rh-agent-claude`) mark identity only. They do not express status and are never mixed with status colors.
 - **Semantic tokens only.** Components use `bg-kumo-base`, `text-kumo-subtle`, `border-kumo-line`. Palette tokens (`paper-*`, `ink-*`, `carrot-*`) only supply values to semantic tokens. No `dark:` prefix.
 - **Monospace is the voice of the brand.** Commands, paths, event names, counts and uppercase eyebrows use JetBrains Mono.
-- **A copyable command beats a button.** For actions the console cannot perform, give a command to copy (`CommandCopy`).
+- **A copyable command beats a button.** For actions the console cannot perform, give a command to copy.
 - **The interface explains itself.** At most one line of explanation per page. No extra subtitles.
 
 ## What this pass unified
@@ -74,37 +74,10 @@ Statuses also differ in lightness: orange (needs you) is used alongside blue (ru
 
 ## Logo and icons
 
-The SVG files named below live in `assets/logos/` and `assets/mascots/` next to this README.
+The logo SVG files named below live in [desktop/assets/logos/](../../../../desktop/assets/logos/).
 
 - The logo is a pixel carrot. Inside the interface (sidebar, page header) use the transparent `repo-harness-carrot-mark-transparent.svg`, 9 × 12 grid, 32 to 36px tall. For the favicon and places where it must stand alone as a block, use `repo-harness-carrot-mark.svg` with the ink square background. The wordmark is `repo-harness` in Space Grotesk 700, lowercase, 18px.
 - Icons use Phosphor (`@phosphor-icons/react`, already a repo dependency), outline style, 16px, color follows the text. No emoji, no third-party brand logos. Agents and tools use initial squares; agent squares use the identity colors.
-
-## Pixel characters
-
-The three characters from the website mascot are drawn as pixel art (the Mascots group) to add a little warmth to the interface. Characters are only decoration: at most one per screen, carrying no information beyond status, always with text beside them.
-
-| Character | File | Used for |
-| --- | --- | --- |
-| Carrot buddy | `buddy.svg` | General empty states |
-| Carrot buddy · happy | `buddy-happy.svg` | Before the home greeting, done states |
-| Carrot buddy · sleeping | `buddy-sleep.svg` | Idle, old data that can be cleaned up |
-| Carrot buddy · alert | `buddy-alert.svg` | Partial availability, drift banners |
-| Donkey | `donkey.svg` | Agents (the donkey that carries the host) |
-| Donkey · happy | `donkey-happy.svg` | Settings · Agent setup, tool banners |
-| Hook | `hook.svg`, `hook-cap.svg` | Hooks page |
-| Terminal | `terminal.svg` | CLI setup |
-| Carrot buddy · reading | `buddy-reading.svg` | Docs pages, document sessions |
-| Carrot buddy · party | `buddy-party.svg` | Shipped today, all passed |
-| Carrot buddy · searching | `buddy-search.svg` | Search with no results |
-| Carrot buddy · wrench | `buddy-wrench.svg` | Drift notices that come with a fix command |
-| Donkey · bags | `donkey-bags.svg` | Agents, tool banners: the blue bag is Codex, the orange bag is Claude |
-| Carrot on a line | `hook-carrot.svg` | Tool banners, onboarding pages |
-| Bug | `bug.svg` | Test failures |
-| Disconnected cloud | `cloud-off.svg` | Data source unavailable (GitHub timeout, etc.) |
-
-- Scale by whole multiples (3×, 4×) with `image-rendering: pixelated`. No anti-aliased scaling.
-- Characters are decorative images: `alt=""`.
-- Both themes use the same pixels. No color inversion.
 
 ## Integration
 

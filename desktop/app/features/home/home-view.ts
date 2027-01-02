@@ -114,6 +114,8 @@ export type HomeGap =
 /** Everything Home draws. A live source maps into this model; the view never reads the network. */
 export interface HomeView {
   readonly updated: string | null;
+  /** Optional high-rate local Factory snapshot; absent outside its active view. */
+  readonly factory?: BbsHomeV1["factory"];
   /** Null when the waits and the repository states are read. With a gap they are unknown, never zero. */
   readonly gap: HomeGap | null;
   /** The text of the questions is still on its way, so a title can still change. */
@@ -239,6 +241,7 @@ export function homeViewFromBbs(
   const next = scoped && home.next_check_at !== null ? format.time(home.next_check_at) : null;
   return {
     updated: null,
+    ...(home.factory && {factory:{...home.factory,repositories:home.factory.repositories.filter(row=>registered.has(row.operator_repository_id))}}),
     gap: null,
     reading: false,
     waiting,

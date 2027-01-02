@@ -139,6 +139,7 @@ export interface BoardPageProps {
   readonly refreshTick: number;
   readonly questions: QuestionFeedView;
   readonly home?: HomeView;
+  readonly onFactoryLiveActive?: (active:boolean)=>void;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
@@ -146,6 +147,36 @@ export interface BoardPageProps {
 }
 
 export function BoardPage(props: BoardPageProps) {
+  return (
+    <If when={props.locationItem === "replay"} else={<LiveBoardPage {...props} />}>
+      <RecordedBoardPage {...props} />
+    </If>
+  );
+}
+
+/** This is a distinct Home destination, not a mode of the live factory. */
+function RecordedBoardPage(props: BoardPageProps) {
+  const campus = signal(false);
+  const repositories = computed(() => props.repositories.map(r => ({ id: r.repository_id, label: r.display_name || r.repository_id })));
+  const selected = computed(() => boardListRepository(repositories(), props.selectedRepoId));
+  return (
+    <Scroll testID="board-replay-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
+      <PageHeader title={t("factory.mode.replay")} actions={<Button testID="replay-home" variant="outline" size="sm"
+        onPress={() => props.onOpen({ workspace: "home", module: null, item: null })}>{t("factory.replay.home")}</Button>} />
+      <Tabs value={campus() ? "campus" : "line"} onValueChange={next => campus.set(next === "campus")}>
+        <TabsList accessibilityLabel={t("board.view.label")}>
+          <TabsTrigger value="campus" testID="board-view-campus">{t("board.view.campus")}</TabsTrigger>
+          <TabsTrigger value="line" testID="board-view-line">{t("board.view.line")}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <If when={selected() !== null} else={<BoardEmpty title={t("home.problem.none")} body={t("home.problem.none.body")} />}>
+        <FactoryLine origin={props.origin} repositoryId={selected()} repositories={repositories()} campus={campus()} onLine={() => campus.set(false)} />
+      </If>
+    </Scroll>
+  );
+}
+
+function LiveBoardPage(props: BoardPageProps) {
   const parentQuery = signal("");
   const mapMode = signal<TaskMapMode>("list");
   const boardTab = signal<BoardTab>("all");
@@ -153,7 +184,6 @@ export function BoardPage(props: BoardPageProps) {
   const inflightExpanded = signal(false);
   const shippedOpen = signal(false);
   const view = signal<"list" | "line" | "campus">("list");
-  const factoryMode = signal<"live" | "replay">("live");
 
   const parentsRead = signal<{ readonly key: string; readonly read: BoardParentsRead } | null>(
     null,
@@ -165,6 +195,11 @@ export function BoardPage(props: BoardPageProps) {
     null,
   );
   const place = computed<BoardPlace | null>(() => boardPlace(props.locationItem));
+  // One Home feed changes cadence only while a current-facts Factory view is visible.
+  effect(() => {
+    props.onFactoryLiveActive?.(place() === null && view() !== "list");
+    return () => props.onFactoryLiveActive?.(false);
+  });
 
   const repoOptions = computed<readonly BoardRepositoryOption[]>(() =>
     props.repositories.map((r) => ({
@@ -294,18 +329,8 @@ export function BoardPage(props: BoardPageProps) {
       </If>
 
       <If when={place() === null && view() !== "list"}>
-        <Tabs value={factoryMode()} onValueChange={next => factoryMode.set(next === "replay" ? "replay" : "live")}>
-          <TabsList accessibilityLabel={t("factory.mode.label")}>
-            <TabsTrigger value="live" testID="factory-mode-live">{t("factory.mode.live")}</TabsTrigger>
-            <TabsTrigger value="replay" testID="factory-mode-replay">{t("factory.mode.replay")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        <If when={factoryMode() === "live"} else={
-          <FactoryLine origin={props.origin} repositoryId={listRepository()} repositories={repoOptions()} campus={view() === "campus"} onLine={() => view.set("line")} />
-        }>
-          <FactoryLive campus={view() === "campus"} repositoryId={listRepository()} repositories={repoOptions()} home={props.home} seats={curSeats()}
-            onLine={id => { props.onOpen(boardRepositoryLocation(id)); view.set("line"); }} />
-        </If>
+        <FactoryLive campus={view() === "campus"} repositoryId={listRepository()} repositories={repoOptions()} home={props.home} seats={curSeats()}
+          onLine={id => { props.onOpen(boardRepositoryLocation(id)); view.set("line"); }} />
       </If>
 
       <If when={place() === null && view() === "list"}>

@@ -141,10 +141,10 @@ export type BbsHomeRead =
   /** Only the service's reason code crosses. Its message can name private detail, so the page never gets it. */
   | { readonly state: "refused"; readonly code: string };
 
-/** The private projection read accepts exactly an empty object, without a write request ID. */
-export async function fetchBbsHome(): Promise<BbsHomeRead> {
+/** The same private projection read opts into current local Factory facts only while that view is active. */
+export async function fetchBbsHome(factory = false): Promise<BbsHomeRead> {
   try {
-    const reply = await OperatorHost.postWrite("/api/v1/home/bbs", "{}");
+    const reply = await OperatorHost.postWrite("/api/v1/home/bbs", factory ? '{"factory":true}' : "{}");
     const body: unknown = JSON.parse(reply.body);
     return reply.status === 200
       ? { state: "ok", home: decodeBbsHome(body) }

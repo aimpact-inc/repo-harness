@@ -9,7 +9,6 @@ Keep this file focused on the local contract for this primary functional block.
 - Domain: `workflow-engine`
 - Name: `inspection-migration`
 - Primary prefix: `scripts/inspect-project-state.ts`
-- Architecture module: `docs/architecture/modules/workflow-engine/inspection-migration.md`
 
 ## Positioning
 
@@ -18,7 +17,6 @@ Inspects repository state and executes explicit initialization or migration plan
 ## Source Map
 
 - Primary prefix: `scripts/inspect-project-state.ts` (entrypoint)
-- Architecture module: `docs/architecture/modules/workflow-engine/inspection-migration.md` (design-source)
 
 ## Refresh Hints
 
