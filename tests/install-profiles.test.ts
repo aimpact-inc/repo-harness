@@ -1590,6 +1590,29 @@ describe('install selection', () => {
     });
   }, 60_000);
 
+  test('a complete update without a candidate handoff records the running version, and a partial one keeps the record', () => {
+    for (const partial of [{}, { syncSkill: false }, { hostAdapters: false }]) withHome((env) => {
+      writeManagedHostSurfaces(env, ALL_PLUGINS);
+      applyInstallSelection('all', ALL_PLUGINS, env);
+      const statePath = installProfileStatePath(env);
+      const current = versions(ALL_PLUGINS);
+      writeFileSync(statePath, readFileSync(statePath, 'utf-8').replaceAll(`"${current.core.version}"`, '"0.46.0"'));
+      const before = readFileSync(statePath);
+      const result = runTransactionalRuntimeRefresh({ env, cwd: env.HOME, target: 'both', ...partial }, (): GlobalRuntimeResult => (
+        { exitCode: 0, steps: [], lines: [], stdout: '', stderr: '' }));
+      expect(result.exitCode).toBe(0);
+      if (Object.keys(partial).length) return expect(readFileSync(statePath)).toEqual(before);
+      const state = readInstallState(env)!;
+      expect({ core: state.core, plugins: state.plugins, selection: state.selection }).toEqual({ ...current, selection: 'all' });
+      expect(state.previous?.core.version).toBe('0.46.0');
+    });
+  });
+
+  test('a state from before the floor names the repair of a host that runs 0.46.0', () => withHome((env) => {
+    PRE_FLOOR_HOSTS['a protocol 5 install state of 0.45.0']!(env);
+    expect(() => assertDirectUpgrade(env)).toThrow('run rh install --no-external-skills with that version, then update again');
+  }));
+
   test('a failed candidate preparation puts back the ledger bytes of its parent, and a rollback needs an owned transaction', () => withHome((env) => {
     const settings = join(env.HOME!, '.claude', 'settings.json');
     writePath(settings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');

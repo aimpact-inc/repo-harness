@@ -825,12 +825,6 @@ export function rollbackLegacyCleanupBackup(transaction: InstallHostTransaction,
   if (failures.length) throw new AggregateError(failures, 'legacy cleanup rollback failed');
 }
 
-/** Refresh state versions after the gate refreshed the recorded paths. */
-export function refreshInstallStateVersions(env: NodeJS.ProcessEnv): void {
-  const current = readInstallState(env);
-  if (current) writeState({ ...current, ...versions(enabledPlugins(current)) }, env);
-}
-
 export function rollbackInstallHostTransaction(
   transaction: InstallHostTransaction,
   options: { readonly runtimeLock?: RuntimeTransactionContext } = {},

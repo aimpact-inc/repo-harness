@@ -4,7 +4,7 @@ import { requireHome } from '../repo-harness-home';
 import { join } from 'path';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { isRecord } from '../../core/evidence/is-record';
-import { beforeUpgradeFloor, upgradeFloorRefusal } from '../../core/host-config/upgrade-floor';
+import { beforeUpgradeFloor, STALE_RECORD_REPAIR, upgradeFloorRefusal } from '../../core/host-config/upgrade-floor';
 import {
   INSTALL_PROFILES,
   isInstallProfile,
@@ -172,7 +172,10 @@ function previousOf(raw: unknown, path: string): Record<string, unknown> | null 
  */
 export function parseRecordedInstallState(raw: unknown, path: string): RecordedInstallState {
   const current = parseSnapshot(raw, path, 'state');
-  if (beforeUpgradeFloor(current.core.version)) throw retiredInstallState(path, `install state ${path} records version ${current.core.version}`);
+  if (beforeUpgradeFloor(current.core.version)) {
+    const refusal = upgradeFloorRefusal(`install state ${path} records version ${current.core.version}`, PACKAGE_VERSION);
+    throw new InstallStateError('install_state_protocol_retired', path, `${refusal} ${STALE_RECORD_REPAIR}`);
+  }
   const previous = previousOf(raw, path);
   return { ...current, previous: previous === null ? null : parseSnapshot(previous, path, 'previous state') };
 }

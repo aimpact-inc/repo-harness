@@ -272,7 +272,9 @@ export function runTransactionalRuntimeRefresh(
       if (!byCandidate) {
         if (recordedSelection !== null) {
           const { state, resolved } = recordedSelection;
-          if (selectionChanged(state, resolved)) {
+          // As in a candidate handoff, a complete refresh commits also when only the version changed. A partial one cannot prove the version.
+          const complete = options.syncSkill !== false && options.hostAdapters !== false;
+          if (complete || selectionChanged(state, resolved)) {
             applyInstallSelection(state.selection, resolved.record, transactionEnv, new Date(), transaction, {
               kept: resolved.kept.map(entry => entry.id), refused: refusedPaths(result),
             });

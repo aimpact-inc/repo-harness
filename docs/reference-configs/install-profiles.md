@@ -382,7 +382,7 @@ global package.
 |---|---|---|
 | `install_state_missing` | `update` found no install state. | `rh install` |
 | `install_state_home_missing` | Neither `HOME` nor `USERPROFILE` is an absolute path, so a command that needs the install selection cannot read it. `--version` and `--help` still run. | Set `HOME` (or `USERPROFILE` on Windows) to an absolute path. |
-| `install_state_protocol_retired` | A release before 0.46.0 wrote the state. | A fresh install in a clean host environment. |
+| `install_state_protocol_retired` | A release before 0.46.0 wrote the state, or a Desktop update to 0.46.0 kept its older version. | A fresh install in a clean host environment. If the host runs rh 0.46.0: [record its version](#oldest-direct-upgrade). |
 | `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or `context.capability_source: archcontext` without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
@@ -457,6 +457,11 @@ host environment. Preserve existing data and configuration; there is no
 automatic migration and no bridge release. A versionless adapter-only protocol 5
 ledger cannot establish the version of its writer; recorded ownership and
 retirement checks still apply.
+
+The Desktop update to 0.46.0 kept the older version in the install state when
+no plugin changed, so a later version refuses that host. The Desktop installer
+then puts 0.46.0 back. Run `rh install --no-external-skills` with 0.46.0 to
+record its version, then run the installer again.
 
 Do not scan historical release recipes to infer ownership in a project. The PM
 reviews historical project data and distils important intent before any exact
