@@ -119,11 +119,12 @@ feedback challenges it. Retire superseded drafts/code/tests once their durable
 conclusions and live consumers have been checked.
 
 The installed `repo-harness-feature-tree` skill has a PM authoring reference
-with an example and maintenance operations. The native PM currently has a
-read-only tree projection and can propose corrections through the Whiteboard;
-it must not report a direct write it cannot perform. Use an authorized Git
-proposal path when available and the optional transition check above, not a
-second workflow or automatic merge authority.
+with an example and maintenance operations. On an explicit current owner turn,
+the native PM can use `read_feature_tree` and `propose_feature_tree` to read exact
+source and open a draft PR changing only the canonical YAML. A proposal is not a
+merge, accepted feature or canonical write. Keep the settled Whiteboard entry
+until its new home is confirmed; reconcile an unknown proposal instead of
+replaying it. This is not automatic merge authority.
 
 ## When a decision is settled
 
