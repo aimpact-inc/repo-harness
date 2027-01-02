@@ -1,5 +1,4 @@
 import { POLICY_PATH } from "../workflow/policy-schema";
-import { shellQuote } from "../shell-quote";
 
 /**
  * The policy file opts a repository in. It can also declare the oldest
@@ -8,18 +7,6 @@ import { shellQuote } from "../shell-quote";
  * cannot parse the model.
  */
 const MINIMUM_HARNESS_VERSION_FIELD = "minimum_harness_version";
-
-/**
- * The opt-in marker before the policy file. A hook refuses a repository that has
- * only this file, so its guards never turn off without notice.
- * The writer is retired. Keep this diagnostic until legacy consumer cleanup
- * can prove that older host installations and markers have been migrated.
- */
-export const FORMER_OPT_IN_MARKER_PATH = ".ai/harness/workflow-contract.json";
-
-export function formerMarkerRefusal(repoRoot: string): string {
-  return `${repoRoot} has ${FORMER_OPT_IN_MARKER_PATH} and no ${POLICY_PATH}, so repo-harness does not apply its guards there. Run: rh init --repo ${shellQuote(repoRoot)}`;
-}
 
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 

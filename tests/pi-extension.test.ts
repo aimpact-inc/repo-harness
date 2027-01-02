@@ -429,12 +429,15 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('a repository with only the former marker does not block host mutations', async () => {
-    const f = await fixture({ optIn: 'former-marker' });
+  test('a repository with only the former marker is inactive and does not probe or invoke hooks', async () => {
+    let probes = 0;
+    const f = await fixture({ optIn: 'former-marker', probe: async () => { probes++; throw new Error('must not probe'); } });
     try {
       const write = await f.tool('write', { path: 'normal.txt', content: 'host write' });
       expect(write.isError).toBe(false);
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('host write');
+      expect(probes).toBe(0);
+      expect(f.bridges.flatMap(bridge => bridge.requests)).toHaveLength(0);
     } finally { await f.close(); }
   });
 
