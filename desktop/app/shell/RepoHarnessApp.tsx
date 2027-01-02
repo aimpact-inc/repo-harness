@@ -300,6 +300,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
+                    onboardingHost={props.skipNativeStart?undefined:readyHost}
                     onRepairInstallation={props.skipNativeStart ? undefined : repairInstallation}
                   />
                 </View>

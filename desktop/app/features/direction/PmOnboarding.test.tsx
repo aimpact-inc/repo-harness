@@ -1,0 +1,174 @@
+import {expect,open,test} from "nsh/test";
+import {pmDefaultBrainRevision} from "@rh/core/operator/pm-default-brain";
+import {currentSeatsConfig, DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, SEAT_RUNTIMES, SEAT_TOOLS} from "@rh/core/board/seats-settings";
+const PATH="/api/v1/pm-default-brain";
+const FIRST="repo_0123456789abcdef", ID="12345678-1234-4234-8234-123456789abc";
+const choices=[{harness:"codex",model:"codex-model",preferred:true},{harness:"claude",model:"claude-model",preferred:false}];
+const ok=(value:unknown)=>({status:200,body:JSON.stringify(value)});
+test("project selection precedes runtime discovery; real explicit nonpreferred model saved once and unknown reconciled by read",async()=>{
+  let brain:null|{harness:string;model:string}=null;
+  const calls:{path:string;body:Record<string,unknown>}[]=[];
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
+    "OperatorHost.randomUuid":()=>ID,
+    "OperatorHost.postWrite":(path:string,body:string)=>{
+      const input=JSON.parse(body);calls.push({path,body:input});
+      if(path===PATH+"/read")return ok({revision:pmDefaultBrainRevision(brain),brain,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+      expect(path).toBe(PATH+"/apply");expect(input.brain).toEqual({harness:"claude",model:"claude-model"});expect(input.request_id).toBe(ID);
+      brain=input.brain;
+      return {status:409,body:JSON.stringify({error:{code:"reconcile_required",message:"Unknown",next_action:"Check"}})};
+    },
+  }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  expect(calls).toEqual([{path:PATH+"/read",body:{}}]);
+  expect(app.texts("id:pm-onboard-project-readonly")).toEqual([]);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitFor("id:pm-onboard-brain-claude-claude-model");
+  expect(calls.length).toBe(2);
+  await app.press("id:pm-onboard-brain-claude-claude-model");
+  await app.waitFor("id:pm-onboard-retry");
+  await app.press("id:pm-onboard-retry");
+  await app.waitFor("id:pm-onboard-seats-skip");
+  await app.press("id:pm-onboard-seats-skip");
+  await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
+  expect(calls.filter(c=>c.path===PATH+"/apply").length).toBe(1);
+  expect(calls.filter(c=>c.path===PATH+"/read"&&c.body.discover_brains===true).length).toBe(1);
+});
+test("no installed runtime offers Environment without configuring or blocking the app",async()=>{
+  let writes=0;
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
+    "OperatorHost.postWrite":(path:string)=>{if(path!==PATH+"/read")writes++;return ok({revision:"absent",brain:null,choices:[],runtimes:[]});},
+  }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitFor("id:pm-onboard-environment");
+  await app.press("id:pm-onboard-environment");
+  await app.waitUntil(()=>app.texts("id:onboard-route").includes("environment"));
+  expect(writes).toBe(0);
+});
+test("existing local default leaves every project unchanged",async()=>{
+  let writes=0;
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
+    "OperatorHost.postWrite":(path:string)=>{if(path!==PATH+"/read")writes++;return ok({revision:pmDefaultBrainRevision({harness:"claude",model:"claude-model"}),brain:{harness:"claude",model:"claude-model"},choices:[],runtimes:[]});},
+  }}});
+  await app.waitFor("id:onboard-route");
+  expect(app.texts("id:pm-onboard-project-"+FIRST)).toEqual([]);
+  expect(writes).toBe(0);
+});
+
+test("worker routing preferences use the existing settings write, only after an explicit save",async()=>{
+  const calls:{path:string;body:Record<string,any>}[]=[];
+  const seatConfig=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const range={models:[{runtime:"claude",model:"claude-model"}],tools:SEAT_TOOLS};
+  const settings={protocol:1,kind:"operator_seats_settings",config:{revision:"absent",...seatConfig},defaults:seatConfig,
+    ranges:{runtimes:SEAT_RUNTIMES.map(id=>({id,enabled:id==="claude",effort:true})),efforts:["low","high"],agy_models:null,seats:Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id=>[id,range])),worker:range}};
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
+    network:{"http://127.0.0.1:43123/api/v1/settings/seats":{body:JSON.stringify(settings)}},
+    modules:{"repo-harness-native":{
+      "OperatorHost.randomUuid":()=>ID,
+      "OperatorHost.postWrite":(path:string,body:string)=>{
+        const input=JSON.parse(body);calls.push({path,body:input});
+        if(path===PATH+"/read")return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+        if(path===PATH+"/apply")return ok({revision:pmDefaultBrainRevision(input.brain),brain:input.brain,changed:true});
+        expect(path).toBe("/api/v1/settings/seats");expect(input.expected_revision).toBe("absent");
+        expect(Object.values(input.seats.workers).some((worker:any)=>worker.runtime==="claude"&&worker.model==="claude-model")).toBe(true);
+        expect(input.seats.routing.normal[0].priority).toBe(1);
+        return ok({config_revision:"sha256:"+"a".repeat(64),changed_keys:["seats.workers","seats.routing"]});
+      },
+    }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitFor("id:pm-onboard-brain-claude-claude-model");
+  await app.press("id:pm-onboard-brain-claude-claude-model");
+  await app.waitFor("id:pm-onboard-seat-claude-claude-model");
+  expect(app.texts("id:pm-onboard-seat-codex-codex-model")).toEqual([]);
+  await app.press("id:pm-onboard-seat-claude-claude-model");
+  expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(0);
+  await app.press("id:pm-onboard-seats-save");
+  await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
+  expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(1);
+});
+
+test("fresh local config offers an explicit enable for an actually installed Seat runtime, never auto-enables all",async()=>{
+  const calls:{path:string;body:Record<string,any>}[]=[];
+  const seatConfig=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const range={models:[],tools:SEAT_TOOLS};
+  const settings={protocol:1,kind:"operator_seats_settings",config:{revision:"absent",...seatConfig},defaults:seatConfig,
+    ranges:{runtimes:SEAT_RUNTIMES.map(id=>({id,enabled:false,effort:true})),efforts:["low","high"],agy_models:null,seats:Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id=>[id,range])),worker:range}};
+  const agents={protocol:2,kind:"operator_agents_settings",config:{revision:"absent",enabled:[],uses:{review:[]}},
+    runtimes:{status:"ready",reason:null,collected_at:"2027-01-02T00:00:00.000Z",entries:[
+      {id:"claude",group:"default",installation:{kind:"available",via:"executable",version:null},review_supported:true},
+      {id:"codex",group:"default",installation:{kind:"not_found"},review_supported:true}
+    ]}};
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
+    network:{"http://127.0.0.1:43123/api/v1/settings/seats":{body:JSON.stringify(settings)},"http://127.0.0.1:43123/api/v1/settings/agents":{body:JSON.stringify(agents)}},
+    modules:{"repo-harness-native":{
+      "OperatorHost.randomUuid":()=>ID,
+      "OperatorHost.postWrite":(path:string,body:string)=>{
+        const input=JSON.parse(body);calls.push({path,body:input});
+        if(path===PATH+"/read")return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+        if(path===PATH+"/apply")return ok({revision:pmDefaultBrainRevision(input.brain),brain:input.brain,changed:true});
+        expect(path).toBe("/api/v1/settings/agents");expect(input.expected_revision).toBe("absent");
+        expect(input.changes).toEqual([{runtime:"claude",enabled:true,uses:[]}]);
+        return ok({config_revision:"sha256:"+"a".repeat(64),changed_keys:["agents.enabled"]});
+      },
+    }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitFor("id:pm-onboard-brain-claude-claude-model");
+  await app.press("id:pm-onboard-brain-claude-claude-model");
+  await app.waitFor("id:pm-onboard-enable-claude");
+  expect(calls.filter(call=>call.path==="/api/v1/settings/agents").length).toBe(0);
+  await app.press("id:pm-onboard-enable-claude");
+  await app.waitUntil(()=>calls.some(call=>call.path==="/api/v1/settings/agents"));
+  expect(calls.filter(call=>call.path==="/api/v1/settings/agents").length).toBe(1);
+  expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(0);
+});
+
+test("after a lost acknowledgement, restarting the onboarding component re-reads the saved default and resumes Seats, then resumes intro without another config write",async()=>{
+  let brain:null|{harness:string;model:string}=null;
+  const calls:{path:string;body:Record<string,unknown>}[]=[];
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
+    "OperatorHost.randomUuid":()=>ID,
+    "OperatorHost.postWrite":(path:string,body:string)=>{
+      const input=JSON.parse(body);calls.push({path,body:input});
+      if(path===PATH+"/read")return ok({revision:pmDefaultBrainRevision(brain),brain,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+      expect(path).toBe(PATH+"/apply");
+      brain=input.brain;
+      return {status:409,body:JSON.stringify({error:{code:"reconcile_required",message:"Unknown",next_action:"Check"}})};
+    },
+  }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitFor("id:pm-onboard-brain-claude-claude-model");
+  await app.press("id:pm-onboard-brain-claude-claude-model");
+  await app.waitFor("id:pm-onboard-retry");
+  await app.press("id:pm-onboard-restart-fixture");
+  await app.waitFor("id:pm-onboard-seats-skip");
+  expect(calls.filter(call=>call.path===PATH+"/apply").length).toBe(1);
+  await app.press("id:pm-onboard-seats-skip");
+  await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
+  await app.press("id:pm-onboard-restart-fixture");
+  await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
+  expect(calls.filter(call=>call.path===PATH+"/apply").length).toBe(1);
+});
+
+test("a delayed discovery from a replaced host epoch cannot populate choices or select a project",async()=>{
+  let release:(value:ReturnType<typeof ok>)=>void=()=>{};
+  let started=false,writes=0;
+  const waiting=new Promise<ReturnType<typeof ok>>(resolve=>{release=resolve;});
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
+    "OperatorHost.postWrite":(path:string,body:string)=>{
+      if(path!==PATH+"/read")writes++;
+      if(JSON.parse(body).discover_brains===true){started=true;return waiting;}
+      return ok({revision:"absent",brain:null,choices:[],runtimes:[]});
+    },
+  }}});
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  await app.press("id:pm-onboard-project-"+FIRST);
+  await app.waitUntil(()=>started);
+  await app.press("id:pm-onboard-host-fixture");
+  await app.waitFor("id:pm-onboard-project-"+FIRST);
+  release(ok({revision:"absent",brain:null,choices,runtimes:choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]}))}));
+  expect(app.texts("id:pm-onboard-brain-claude-claude-model")).toEqual([]);
+  expect(writes).toBe(0);
+});
