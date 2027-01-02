@@ -18,6 +18,13 @@ Each PR writes its entry in `docs/changelog.d/<issue>.<category>.md`. Release
 prep runs `bun scripts/changelog-fragments.ts assemble --version <x.y.z> --date <YYYY-MM-DD>`
 to move those entries into `## [x.y.z]` and delete the fragment files.
 
+Before final validation, fetch `origin` and compare the SHA from
+`bash scripts/release-owner-steps.sh plan <version>` with the intended candidate.
+A fix to code or tests alone does not move the release SHA. To include a later
+fix, amend the checklist for that version in a PR. After merge, run the plan
+again and validate the selected commit. Record results outside the checklist
+to keep the selected commit fixed.
+
 A release depends on green CI for the release SHA. The daily functional CI
 lane runs the tarball install smoke. Pull requests
 run no macOS, Windows or Desktop package job, so the daily runs of `ci.yml` and
