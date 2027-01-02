@@ -7,6 +7,13 @@ import { isBuiltin } from "module";
 import { buildProgram } from "../src/cli/index";
 import { namesRetiredCli, RETIRED_CLI_PROTOCOL_HEADERS } from "../src/core/skill-surface/cli-name";
 import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/board/acceptance-gate/review";
+import { CLAIM_HEADER, BOUNDARY_QUESTION_HEADER, ACCEPTANCE_DISPOSITION_HEADER } from "../src/core/board/protocol-comments";
+import { ACCEPTANCE_RECORD_HEADER } from "../src/core/board/board-contract";
+import { DECISION_HEADER } from "../src/core/board/source";
+import { PLAN_COMMENT_HEADER } from "../src/core/board/plan-block";
+import { SCOPE_CHANGE_HEADER } from "../src/core/board/pm-work-intent";
+import { MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER } from "../src/core/board/merge-hold";
+import { RELEASE_SET_GO_HEADER } from "../src/core/board/owner-waits";
 import { assertReadmeImages } from "../scripts/lib/npm-json";
 import { RETIRED_CLI_LINES } from "./helpers/install-ownership";
 
@@ -116,8 +123,11 @@ describe("Bootstrap Script Contracts", () => {
 
   test("the retired-command detector matches each call and prose, and skips the closed exclusion list", async () => {
     expect(buildProgram().name()).toBe("rh");
-    const { PROTOCOL_HEADERS } = await import(join(ROOT, "assets/herdr/github-events/filter.mjs"));
-    expect(RETIRED_CLI_PROTOCOL_HEADERS).toEqual(expect.arrayContaining([...PROTOCOL_HEADERS, REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER]));
+    expect(RETIRED_CLI_PROTOCOL_HEADERS).toEqual(expect.arrayContaining([
+      CLAIM_HEADER, BOUNDARY_QUESTION_HEADER, ACCEPTANCE_RECORD_HEADER, ACCEPTANCE_DISPOSITION_HEADER,
+      DECISION_HEADER, PLAN_COMMENT_HEADER, SCOPE_CHANGE_HEADER, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER,
+      RELEASE_SET_GO_HEADER, REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER,
+    ]));
     for (const line of [...RETIRED_CLI_LINES.calls, RETIRED_CLI_LINES.prose]) expect([line, namesRetiredCli(line)]).toEqual([line, true]);
     for (const line of RETIRED_CLI_LINES.excluded) expect([line, namesRetiredCli(line)]).toEqual([line, false]);
     // The old manually pasted profile is retired. Its repository slug and issue reference

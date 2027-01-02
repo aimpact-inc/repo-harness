@@ -850,7 +850,7 @@ JS_EOF
 
 # peer-runtime owns the action bodies and the terminal bridge paths.
 # Core command shells and runtime closeout stay out.
-PEER_OWNED='[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]assets[\\/]herdr[\\/]'
+PEER_OWNED='[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/]herdr-actions\.ts)|[\\/]assets[\\/]herdr[\\/]'
 PEER_LOAD_PROBE="$TMP_DIR/peer-load-probe.ts"
 cat >"$PEER_LOAD_PROBE" <<JS_EOF
 process.on("exit", () => process.stderr.write(\`peer-modules:\${Object.keys(require.cache).filter((path) => /$PEER_OWNED/.test(path)).length}\n\`));
@@ -872,10 +872,14 @@ const seatsFixture = createSeatsHostFixture(seatsFixtureRoot, repo);
 // The preceding Operator proof left an all selection. No notify config exists.
 const selected = cli('herdr', 'notify', 'start');
 if (!(selected.loaded > 0) || selected.stderr.includes('install_plugin_unavailable: ')) fail(`selected notify did not load its body: ${selected.stderr}`);
+const retiredEvents = cli('events', 'install');
+if (retiredEvents.status === 0 || retiredEvents.stdout !== '' || retiredEvents.loaded !== 0 || !retiredEvents.stderr.includes("unknown command 'events'")) {
+  fail(`retired events install did not reject before loading: ${JSON.stringify(retiredEvents)}`);
+}
 const statePath = join(home, '.repo-harness', 'install-state.json');
 const state = JSON.parse(readFileSync(statePath, 'utf8'));
 writeFileSync(statePath, JSON.stringify({ ...state, plugins: [], selection: [] }));
-for (const args of [['herdr', 'notify', 'start'], ['events', 'install']]) {
+for (const args of [['herdr', 'notify', 'start']]) {
   const result = cli(...args);
   if (result.status !== 1 || result.stdout !== '' || result.loaded !== 0
     || !result.stderr.includes('install_plugin_unavailable: ') || !result.stderr.includes('run: rh install --plugins peer-runtime\n')) {

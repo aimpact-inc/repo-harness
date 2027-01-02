@@ -1,6 +1,6 @@
 # Herdr dispatch and notify
 
-`rh herdr` and `events` need `peer-runtime` in the recorded plugin set. Their help stays open. An absent
+`rh herdr` needs `peer-runtime` in the recorded plugin set. Its help stays open. An absent
 plugin exits 1 with empty stdout and `install_plugin_unavailable` before any
 prompt, credential read or process start. Run the printed repair: for `all`,
 `rh update`; for an explicit list, add `peer-runtime` with
@@ -268,8 +268,8 @@ When hc fails, uninstall keeps the files.
 4. Enter `WEBHOOK_URL` and `WEBHOOK_KEY` during install.
 
 The Bot needs this webhook to receive pushes.
-The relay sends one bot event envelope as JSON. `assets/herdr/github-events/bot-event.mjs` is the one source of its shape.
-The GitHub event Worker sends the same envelope.
+The relay sends one bot event envelope as JSON. `assets/herdr/bot-event.mjs` is the one source of its shape.
+The former standalone GitHub event relay is not supplied by RH. Existing external deployments are not changed by install or update.
 It sends the key in `Authorization: Bearer` and `x-webhook-key` headers.
 The receiving routine must check the key before it acts on an event.
 

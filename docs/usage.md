@@ -412,8 +412,7 @@ the reviewer that the launch started is still the program in that terminal. If
 you started another program there, the terminal stays open and `seat_close`
 gives the reason. Both record one COMMENT PR review and one self-contained
 acceptance record through the same path. `rh review admit` and
-`rh review revoke` bind and revoke the active admission; `rh herdr` and
-`events` need the `peer-runtime` plugin. For selection `all`, run `rh update`.
+`rh review revoke` bind and revoke the active admission; `rh herdr` needs the `peer-runtime` plugin. For selection `all`, run `rh update`.
 For an explicit list, add `peer-runtime` with
 `rh install --plugins <your plugins>,peer-runtime`. No migration changes your
 selection. `rh review` commands stay in core.
