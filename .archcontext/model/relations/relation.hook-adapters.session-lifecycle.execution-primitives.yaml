@@ -3,4 +3,4 @@ id: relation.hook-adapters.session-lifecycle.execution-primitives
 kind: calls
 source: component.hook-adapters.session-lifecycle
 target: capability.workflow-engine.execution-primitives
-intent: "Hold the native role evidence lock"
+intent: "Use the shared Git runner to verify the protected-path comparison state is ignored before writing its private path names."

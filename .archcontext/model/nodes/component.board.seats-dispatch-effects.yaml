@@ -7,8 +7,7 @@ parent: capability.organization.board
 layer: effects
 summary: Seat configuration, launch and lifecycle operations.
 responsibilities:
-  - Read seat configuration and coordinate worker launches, resets and quota observations.
-  - Observe exact historical orchestrator input and pane evidence without prompt text for one-time PM cutover.
+  - Read seat configuration and coordinate current worker launches and quota observations.
   - Read private worktree inputs through the same path checks used for writes.
 source:
   include:
