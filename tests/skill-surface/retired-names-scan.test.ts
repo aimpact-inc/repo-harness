@@ -2,14 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join, relative, sep } from "path";
 
-// SSD-06 (C8): live-reference scan for the 19 retired Skill package names.
-// It scans a fixed surface list and fails on any hit, with a per-name/per-file
-// allowlist for the legitimate contexts the plan itself names: migration
-// metadata (the manifest's own retiredPackages array), changelog/history,
-// archived artifacts, the R1 provenance-enum vocabulary (acceptance-receipt
-// source values and plan-capture --source values, both permanent
-// data-schema vocabulary unrelated to Skill routing), and the R2 generated
-// bridge projection identity.
+// Live-reference scan for retired Skill package names. It scans a fixed
+// surface list and fails on any hit, with a per-file allowlist for migration
+// metadata (the manifest's own retiredPackages array and workflow-contract
+// cleanup entries) and frozen provenance-enum files.
 
 const ROOT = join(import.meta.dir, "..", "..");
 
@@ -51,53 +47,25 @@ const SCAN_SURFACES = [
   "evals",
 ];
 
-// Whole-file exemptions, each with its own justification. Every entry here
-// was found by an exploratory sweep during SSD-06 and individually
-// classified before being allowlisted -- none is a blanket "quiet the scan"
-// exemption.
+// Whole-file exemptions for legitimate migration metadata.
 const FILE_ALLOWLIST: Record<string, string> = {
   // Migration diagnostics: the manifest's own retiredPackages[] array names
-  // every retired package and its replacement (plan-required content).
+  // every retired package and its replacement.
   "assets/skill-commands/manifest.json":
     "retiredPackages[] migration-diagnostics array (plan-required)",
-  // This module doc's own migration-metadata paragraph, documenting the
-  // retiredPackages[] mapping for human readers (same justification as the
-  // manifest entry above).
-  "docs/architecture/modules/public-surface/action-commands.md":
-    "documents the retiredPackages[] mapping as migration metadata",
   // Historical upgrade cleanup entry removing retired cross-review references from existing installs.
   "assets/workflow-contract.v1.json":
     "retired-skill-references migration path for existing host installs",
-  // Historical decision record for #2869 disposition-table retirement.
-  "docs/architecture/modules/runtime-harness/architecture.md":
-    "historical decision-log entry",
 };
 
-// R1: "Do NOT touch scripts/acceptance-receipt.ts,
-// scripts/harness-trace-grade.sh, scripts/lib/project-init-lib.sh enum usages"
-// -- permanent provenance-enum vocabulary (generic-review is the current
-// Receipt source; retired provider sources are rejected). Contract seeds and
-// evidence materialization also carry the same frozen source vocabulary rather
-// than a runnable Skill reference.
+// Frozen provenance-enum files retained outside Skill routing.
 const R1_PROVENANCE_ENUM_FILES = [
-  "scripts/acceptance-receipt.ts",
   "scripts/lib/project-init-lib.sh",
 ];
 
-// Discovered during the SSD-06 sweep, originally outside this contract's
-// allowed_paths (assets/templates/, scripts/ensure-task-workflow.sh, and
-// evals/fixtures/ were not listed in
-// tasks/contracts/20260715-1140-skill-surface-discovery-convergence.contract.md's
-// allowed_paths). The contract was amended to bring those five files into
-// scope and the acceptance-gate follow-up fixed all five (prior-art trigger
-// text reworded to name repo-harness-product's prd mode; both fixture
-// READMEs reworded to the same canonical names), so no residual remains.
-// Kept as an empty record rather than deleted: the tightened stale-allowlist
-// test below still iterates its keys, and a future genuine out-of-scope
-// residual is recorded the same way.
-const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {
-  "docs/architecture/archimap.html": "architecture map projection outside this slice",
-};
+// Kept as an empty record so the stale-allowlist test below still validates
+// any future out-of-scope residual.
+const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {};
 
 function allFiles(root: string): string[] {
   const stats = statSync(root);
@@ -201,10 +169,6 @@ describe("retired Skill package names: live-reference scan", () => {
     // Every FILE_ALLOWLIST/OUT_OF_SCOPE_RESIDUALS entry must still contain
     // at least one live retired-name hit -- fixing the file's stale
     // reference forces removing its entry here, or this test fails.
-    // (SSD-07 phase A/D2 R2: the three homonym-justified entries this loop
-    // used to skip were removed entirely from both allowlists instead --
-    // hasLiveHit's word-boundary regex never matched them in the first
-    // place, so there was no hit to exempt and no residual to track.)
     const hitCheckEntries: Record<string, string> = { ...FILE_ALLOWLIST, ...OUT_OF_SCOPE_RESIDUALS };
     for (const rel of Object.keys(hitCheckEntries)) {
       const absolute = join(ROOT, rel);

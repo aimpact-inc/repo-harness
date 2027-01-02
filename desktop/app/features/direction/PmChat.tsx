@@ -28,6 +28,8 @@ import type { FeatureTreeRead } from "../feature-tree/feature-tree-api";
 import { FeatureQuote } from "../feature-tree/FeatureTreeView";
 import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
+import { PmConnectCard } from "./PmConnect";
+
 const OWN_REFUSALS = [
   "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
   "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "pm_unknown_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
@@ -526,6 +528,9 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       </List>
       <If when={chat.unread()}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
+        <If when={chat.repositoryId !== null && chat.view() === null}>
+          <PmConnectCard repositoryId={chat.repositoryId!} onConnected={chat.refresh} />
+        </If>
       </If>
       <Each of={chat.quotes()} key={(id) => id}>
         {(id) => (

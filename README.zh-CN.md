@@ -43,7 +43,7 @@ rh init --dry-run   # reports every file it would write; writes nothing
 rh init
 ```
 
-完成后会输出 `=== Migration Report ===` 变更摘要和 `--- External Tooling ---` 就绪检查。接着在仓库里打开 Claude、Codex 或 Pi，交给它一个 issue，hooks 会接管上下文与安全边界。
+完成后会输出 `=== Migration Report ===` 变更摘要和 `--- External Tooling ---` 就绪检查。接着在仓库里打开 Claude、Codex 或 Pi，交给它一个 issue。
 
 ## 完整文档
 

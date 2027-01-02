@@ -8,9 +8,11 @@ import type { HomeView } from "./home-view";
 
 /** The console can stay open all day, and a new wait must reach it without a press. */
 const HOME_POLL_MS = 30_000;
+const FACTORY_POLL_MS = 3_000;
 
 export interface HomeFeedSources {
   readonly origin: () => string | null;
+  readonly factoryActive?: () => boolean;
   readonly refreshTick: () => number;
   readonly registryRead?: () => boolean;
   readonly hostEpoch: () => object | null;
@@ -34,7 +36,7 @@ export function createHomeFeed(source: HomeFeedSources): {readonly view:()=>Home
     const ids = registered();
     const origin = source.origin();
     const epoch=source.hostEpoch();
-    return origin && epoch && ids ? { origin, epoch, ids: ids.split(","), tick: source.refreshTick() } : null;
+    return origin && epoch && ids ? { origin, epoch, ids: ids.split(","), tick: source.refreshTick(), factory:source.factoryActive?.() === true } : null;
   });
   const answer = signal<Answer | null>(null);
   const current = computed(() => {
@@ -49,11 +51,11 @@ export function createHomeFeed(source: HomeFeedSources): {readonly view:()=>Home
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
-      const result = await readHome();
+      const result = await readHome(asked.factory);
       if (!live) return;
       const read = result.state === "ok" ? { ...result, at: Date.now() } : result;
       answer.set({ scope: asked, read });
-      timer = setTimeout(() => void run(), HOME_POLL_MS);
+      timer = setTimeout(() => void run(), asked.factory ? FACTORY_POLL_MS : HOME_POLL_MS);
     };
     void run();
     cleanup(() => {

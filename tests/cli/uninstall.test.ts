@@ -1191,7 +1191,7 @@ test('uninstall refuses fail-closed on residual Waza claims without wiping the l
     expect(output).toMatch(/\[waza-rule\].*anti-patterns\.md disk=edited/);
     expect(output).toMatch(/\[waza-skill\].*skills\/think disk=matches/);
     expect(output).toMatch(/\[waza-lock-fragment\].*skills\.think\) disk=edited/);
-    expect(output).toContain('Manual recovery');
+    expect(output).toContain('Agent-assisted recovery');
     expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
     expect(readFileSync(statePath)).toEqual(stateBefore);
     expect(readFileSync(rule, 'utf8')).toBe('edited by user\n');

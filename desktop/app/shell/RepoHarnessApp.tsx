@@ -90,14 +90,16 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   },publish:value=>questionSnapshot.set(value)});
   const questionViews={scope:questionScope,rows:questions,reload:feed.reload};
   cleanup(()=>feed.dispose());
+  const factoryActive=signal(false);
   const homeFeed = createHomeFeed({
+    factoryActive,
     origin, hostEpoch:questionScope, questions,
     refreshTick: store.refreshTick, registryRead:store.registryRead,
     repositories: () => questionScope()!==null?store.registryObservation()!.repositories:null,
     devActivity: store.devActivity,
-    readBbsHome:async()=>{
+    readBbsHome:async(factory)=>{
       const host=readyHost();if(!currentHost(host))return {state:"refused",code:"server_unavailable"};
-      const reply=await fetchBbsHome();return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
+      const reply=await fetchBbsHome(factory);return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
     },
   });
   const home=homeFeed.view;
@@ -200,6 +202,21 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       });
   };
 
+  const repairInstallation = () => {
+    const code = status().errorCode;
+    if (props.skipNativeStart || (status().phase !== "ready" && (status().phase !== "error" ||
+      (code !== "install_state_protocol_retired" && code !== "clean_install_failed")))) return;
+    hostStatus.set({ phase: "starting" });
+    void OperatorHost.repairInstallation()
+      .then(next => { if (!disposed) hostStatus.set(next); })
+      .catch(() => {
+        if (!disposed) hostStatus.set({
+          phase: "error", errorCode: "clean_install_failed",
+          nextAction: t("desktop.repairFailed"),
+        });
+      });
+  };
+
   if (!props.skipNativeStart) {
     let seq = OperatorHost.statusSeq();
     void (async () => {
@@ -280,11 +297,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     store={store}
                     origin={origin()}
                     home={home()}
+                    onFactoryLiveActive={factoryActive.set}
                     threads={threads.selected()}
                     quota={quota}
                     questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
+                    onRepairInstallation={props.skipNativeStart ? undefined : repairInstallation}
                   />
                 </View>
               </View>
@@ -295,6 +314,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
         <StartupErrorView
           status={status()}
           onRetry={launchHost}
+          onRepair={props.skipNativeStart ? undefined : repairInstallation}
         />
       </If>
     </View>

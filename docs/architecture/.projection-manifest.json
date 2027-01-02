@@ -2,6 +2,7 @@
   "schemaVersion": "archcontext.architecture-docs-projection-manifest/v5",
   "rendererVersion": "archcontext.docs-renderer/v6",
   "profile": "repo-harness/v1",
+  "humanDocsRetired": true,
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v5"},
   "semanticBaseline": {
@@ -644,50 +645,6 @@
     "projection_target.agent-context.claude.capability-workflow-engine-contract-assets":
       {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"assets/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:32f89fd9075a66aa2934dd3e761ec64f0278a803032e8107c3de42ad9ab45198"},
     "projection_target.agent-context.claude.capability-workflow-engine-inspection-migration":
-      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:46d7a892c7cd80b791a6ddcaa752788994a61299402def786c0fef70129c8fa0"},
-    "projection_target.architecture.history":
-      {"type":"architecture-history","scope":{"kind":"repository"},"path":"docs/architecture/history.md","ownership":"generated","format":"markdown","outputDigest":"sha256:10610ba628ee147fd90f73a08e695c7dd5c43c8ef83d543e015490f3108dba7d"},
-    "projection_target.diagram.runtime-topology":
-      {"type":"diagram-runtime-topology","scope":{"kind":"diagram","id":"runtime-topology"},"path":"docs/architecture/diagrams/runtime-topology.mmd","ownership":"generated","format":"mermaid","outputDigest":"sha256:929eeb42a9eda67f25a8ec25f82b18545d6be4f6603a0d2de77dc2d4a0395201"},
-    "projection_target.entity.capability-organization-board":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:56936580964be5363b976ef2b6caea0afb24d47a9b4bb8afbe3aec6bc5fd7f7d"},
-    "projection_target.entity.capability-organization-publication":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.publication","entityKind":"capability"},"path":"docs/architecture/modules/organization/publication.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:25825c73b03c814bef91749268b92da86cbbfb7ebba2591efc6259ec4ade1d35"},
-    "projection_target.entity.capability-organization-task-fleet":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.task-fleet","entityKind":"capability"},"path":"docs/architecture/modules/organization/task-fleet.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:0df4c524f286f9668c9d76ce6af1b4509f9d6b2bb58a7e60cebab796353fb6c9"},
-    "projection_target.entity.capability-public-surface-action-commands":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.action-commands","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/action-commands.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:dffac709707415689ed0b44c3a0ce60e36cf35e3176c32a7b6a11475261d672e"},
-    "projection_target.entity.capability-public-surface-adoption":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.adoption","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/adoption.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:1d4726b560cdf211aa79c2fe9979b9a8d79078cbcba4d27e0a6095dfc70e697e"},
-    "projection_target.entity.capability-public-surface-root-router":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.root-router","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/root-router.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:bd62a6b3e8e36e47a3ae59ea97e9364d130b9bdb3ab390019a26277788c10f88"},
-    "projection_target.entity.capability-runtime-harness-architecture":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.architecture","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/architecture.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:4e0add34885b89429a8beaebdf4b43581a2214ccd98a047c78aa52bbf4277ddf"},
-    "projection_target.entity.capability-runtime-harness-evidence-ledger":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.evidence-ledger","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/evidence-ledger.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:39d1fe6e490bed1802894d309b46b0b2ba42c3cd83fcaf14f0df3de6078bc228"},
-    "projection_target.entity.capability-runtime-harness-global-runtime-reconciliation":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.global-runtime-reconciliation","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/global-runtime-reconciliation.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:11d60f159e78560cbce176036930799a9d345e5a1d444ead053b7a46d891a699"},
-    "projection_target.entity.capability-runtime-harness-hook-adapters":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/hook-adapters.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:e45fddb82835bcba0728631ee1022f9743e432a6ecdee6f92e12dc58d36f4478"},
-    "projection_target.entity.capability-runtime-harness-operator":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:7abb0eceed785272c634863935e56d91fff09322440ff58921299d1b96ab1f02"},
-    "projection_target.entity.capability-runtime-harness-refactor-program":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.refactor-program","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/refactor-program.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:454b194fc61d3cf23d3ced2019d308d7f3785597811365cf62e1f504670f88d6"},
-    "projection_target.entity.capability-runtime-harness-task-agent-host":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.task-agent-host","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/task-agent-host.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:0db6311c1e6bb452b3152237a48302ca31a7b58ab6b1ad92b33d1faf75e7017a"},
-    "projection_target.entity.capability-verification-acceptance-review":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.acceptance-review","entityKind":"capability"},"path":"docs/architecture/modules/verification/acceptance-review.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:27e183dd546e9b5f6de5da27eb23e85645c437485704c097e405ab35f095127a"},
-    "projection_target.entity.capability-verification-evals-checks":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.evals-checks","entityKind":"capability"},"path":"docs/architecture/modules/verification/evals-checks.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:94c8dde612a3e197cf3d7c0c23af4e3cc048f4591abceddd44e5d133879d8e48"},
-    "projection_target.entity.capability-workflow-engine-contract-assets":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/contract-assets.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:be551d54b3f5653838b0ddc6a9f456f3d375480863ee7f44c2c488e47bf3923c"},
-    "projection_target.entity.capability-workflow-engine-execution-primitives":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.execution-primitives","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/execution-primitives.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:23a909880524b85bf641c1889c5439cc93d2879e5bef6fa25befa27edccb5c06"},
-    "projection_target.entity.capability-workflow-engine-inspection-migration":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/inspection-migration.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:9769bb19860f13195717278d0a1a643e5df5a5af92ea1e4e924e2050ce43c636"},
-    "projection_target.entity.capability-workflow-engine-workflow-state":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.workflow-state","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/workflow-state.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:0bf4571faaae87213cca039ff9506df538582ae8e9537e593d5e60d9f682b6d5"},
-    "projection_target.runtime-topology.summary":
-      {"type":"runtime-topology-summary","scope":{"kind":"diagram","id":"runtime-topology"},"path":"docs/architecture/runtime-topology.md","ownership":"generated","format":"markdown","outputDigest":"sha256:869c477f545d3417c863e259aa60b28c7b69248afe24c119611e4c176f40a5c1"}
+      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:46d7a892c7cd80b791a6ddcaa752788994a61299402def786c0fef70129c8fa0"}
   }
 }

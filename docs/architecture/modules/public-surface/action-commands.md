@@ -1,130 +1,5 @@
 # public-surface/action-commands 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:dffac709707415689ed0b44c3a0ce60e36cf35e3176c32a7b6a11475261d672e" -->
-> **狀態**:`active`
-> **Capability ID**:`capability.public-surface.action-commands`(kind `capability`)
-> **Matched Prefixes**:`assets/skill-commands/**`、`assets/skills/**`、`assets/skill-version.json`、`.claude/.skill-version`、`src/core/skill-surface/**`、`scripts/skill-surface-select.ts`、`scripts/check-skill-version.ts`
-> **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
-> **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Defines the user-facing action command skill surface, the bundled skill packages and the skill-surface catalog that projects them.
-
-## 1. P1:能力架構地圖
-
-### 1.1 架構圖
-
-```mermaid
-flowchart LR
-  p1_capability_public_surface_action_commands_26efab87["Action Commands"]:::component
-  p1_component_action_commands_bundled_skills_d9a66507["Bundled Skill Packages"]:::component
-  p1_component_action_commands_primary_c9e77bd1["Command Facades and Manifest"]:::component
-  p1_component_action_commands_skill_surface_catalog_a72c29bc["Skill Surface Catalog"]:::component
-  p1_component_action_commands_skill_surface_catalog_core_988720fd["Skill Surface Catalog (core)"]:::component
-  p1_capability_public_surface_action_commands_26efab87 -->|"Install action command skills"| p1_component_action_commands_primary_c9e77bd1
-  p1_component_action_commands_primary_c9e77bd1 -->|"Name bundled skill packages as manifest package sources"| p1_component_action_commands_bundled_skills_d9a66507
-  p1_capability_public_surface_action_commands_26efab87 -->|"Select the facade and host placement projection for a plugin selection"| p1_component_action_commands_skill_surface_catalog_a72c29bc
-  p1_component_action_commands_skill_surface_catalog_a72c29bc -->|"Read manifest.json as the single catalog authority"| p1_component_action_commands_primary_c9e77bd1
-  classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
-  classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
-  classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
-  classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
-```
-
-- Proof: `proven` (`sha256:8492acf80287823c7dcb48cbb04a4ec0254140d0b9288a7da108a69216f41628`).
-- Semantic nodes: `5`; declared relations: `4`.
-
-### 1.2 模組職責表
-
-| 宣告入口 | 錨點 | 職責 |
-| --- | --- | --- |
-| `entrypoint.action-commands.primary` | `src/cli/commands/init.ts#syncCrossReviewSkills` | `sink.action-commands.primary` → `src/effects/skill-catalog.ts#readSkillSurfaceCatalog` |
-
-組件入口:
-
-| 組件 | 宣告入口 | 錨點 | 職責 |
-| --- | --- | --- | --- |
-| `component.action-commands.skill-surface-catalog` | `entrypoint.action-commands.selection-projection` | `scripts/skill-surface-select.ts#main` | `sink.action-commands.facades-for-selection` → `src/core/skill-surface/catalog.ts#facadesForSelection` |
-| `component.action-commands.skill-surface-catalog` | `entrypoint.action-commands.selection-projection` | `scripts/skill-surface-select.ts#loadCatalog` | `sink.action-commands.parse-catalog` → `src/core/skill-surface/catalog.ts#parseSkillSurfaceCatalog` |
-
-### 1.3 規模信號
-
-- 規模量級:`20–50` 個文件 / `2000–5000` 行
-- 匹配前綴:`assets/skill-commands/**`、`assets/skills/**`、`assets/skill-version.json`、`.claude/.skill-version`、`src/core/skill-surface/**`、`scripts/skill-surface-select.ts`、`scripts/check-skill-version.ts`
-- 排除前綴:`assets/skills/repo-harness-archimap/**`、`assets/skill-commands/repo-harness-architecture/**`、`src/core/skill-surface/plugin-manifest.ts`、`src/core/skill-surface/cli-name.ts`
-- 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
-
-### 1.4 依賴邊界
-
-出向關係:
-
-- `depends-on` → `capability.workflow-engine.contract-assets` — Read the workflow contract during skill version checks.
-- `depends-on` → `capability.verification.evals-checks` — Run the skill evaluation engine for routing checks.
-- `depends-on` → `capability.runtime-harness.evidence-ledger` — Validate skill surface catalog records and digests.
-- `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Resolve host skill roots for skill surface selection.
-- `calls` → `component.action-commands.primary` — Install action command skills
-- `calls` → `component.action-commands.skill-surface-catalog` — Select the facade and host placement projection for a plugin selection
-
-入向關係:
-
-- `depends-on` ← `capability.verification.evals-checks` — Test Action Commands behavior through its source modules.
-- `depends-on` ← `capability.runtime-harness.operator` — Read the skill catalog for the setup snapshot.
-
-組件出向關係:
-
-- `component.action-commands.bundled-skills`:
-  - 無。
-- `component.action-commands.primary`:
-  - `depends-on` → `component.action-commands.bundled-skills` — Name bundled skill packages as manifest package sources
-- `component.action-commands.skill-surface-catalog`:
-  - `calls` → `component.execution-primitives.host-roots` — Resolve the destination roots for the shell skill sync projection
-  - `reads` → `component.action-commands.primary` — Read manifest.json as the single catalog authority
-- `component.action-commands.skill-surface-catalog-core`:
-  - 無。
-
-### 1.5 組件結構
-
-| 組件 | 名稱 | 規模量級 | 宣告入口 |
-| --- | --- | --- | --- |
-| `component.action-commands.bundled-skills` | Bundled Skill Packages | `20–50` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.action-commands.primary` | Command Facades and Manifest | `10–20` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.action-commands.skill-surface-catalog` | Skill Surface Catalog | `2–5` 個文件 / `200–500` 行 | `entrypoint.action-commands.selection-projection` |
-| `component.action-commands.skill-surface-catalog-core` | Skill Surface Catalog (core) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
-
-## 2. P2:端到端數據流
-
-> **Proof**: `proven` (`sha256:8492acf80287823c7dcb48cbb04a4ec0254140d0b9288a7da108a69216f41628`); selectors `3/3`.
-
-```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
-sequenceDiagram
-  autonumber
-  participant p2_capability_4262990f as Action Commands
-  participant p2_component_7b8d80ff as Command Facades and Manifest
-  p2_capability_4262990f->>p2_component_7b8d80ff: Dispatch Action Command Installer
-  alt Install action command skills completes
-  p2_capability_4262990f->>p2_component_7b8d80ff: Invoke Action Command Installer
-    Note over p2_capability_4262990f: Return success receipt
-  else Install action command skills is rejected or fails
-  p2_capability_4262990f->>p2_component_7b8d80ff: Propagate Action Command Installer failure
-    Note over p2_capability_4262990f: Return typed failure
-  end
-```
-
-```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
-sequenceDiagram
-  autonumber
-  participant p2_capability_4262990f as Action Commands
-  participant p2_catalog_12ea5e22 as Skill Surface Catalog
-  p2_capability_4262990f->>p2_catalog_12ea5e22: Compute the facade set for the requested plugin selection
-  alt Projection is printed for the sync script
-  p2_capability_4262990f->>p2_catalog_12ea5e22: Print the facades and host placements that the selection projects
-    Note over p2_capability_4262990f: Return the selection projection
-  else Manifest is missing or invalid
-  p2_capability_4262990f->>p2_catalog_12ea5e22: Parse manifest.json and print every diagnostic when it is not valid
-    Note over p2_capability_4262990f: Exit nonzero before any host mutation
-  end
-```
-<!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" -->
 ## 3. P3：设计决策与不变量
 
 用户选择的是意图（plan、check、ship、architecture）。执行步骤属于 CLI 和 hooks。本 capability 只拥有意图的目录、目录背后的技能包，以及把目录投影到各 host 的选择器。
@@ -138,7 +13,7 @@ sequenceDiagram
 5. **内部步骤永远不是公共命令。** `hooks-init` 与 `docs-init` 列在 `nonPublicInternalSteps`（`manifest.json:466-470`）。`tests/action-command-skills.test.ts:84`、`:267` 钉住这一点。
 6. **写 host skill 目录之前先证明归属。** 同步脚本只接受三种证明：指向包内目标的 symlink、三项全中的 owner marker（`owner`、`surface`、`content_hash`），或与包内源逐字节相同的目录。最后一种是 marker 引入前的一次性迁移分支（`scripts/sync-codex-installed-copies.sh:182-203`）。所选 host 根目录的 `preflight_skill_root` 在任何写入之前执行。未知或被改动的目录让整个同步以 exit 1 结束。
 7. **facade 必须编排多个 CLI 能力，或携带超出单个命令的领域规则。** 只给一个 CLI 子命令改名的 skill 不允许。每个 engine verb 一个 skill 也不允许。`repo-harness-chatgpt` 是 ChatGPT engine 唯一的 facade（`assets/skill-commands/CLAUDE.md:7-9`）。
-8. **退役是数据。** `retiredPackages` 有 20 条记录。每条指向替代者，或者是 `null`（`repo-harness-autoplan`、`codex-review`）。它不参与投影，只回答"这个名字去哪了"，并给出清理动作和历史指纹。
+8. **退役是数据。** `retiredPackages` 每条指向替代者，或者是 `null`（详见 `assets/skill-commands/manifest.json`）。它不参与投影，只回答"这个名字去哪了"，并给出清理动作和历史指纹。
 
 ### 3.2 关键权衡
 
@@ -183,28 +58,3 @@ Pi receives the selected skills through that owned projection. The package's
 `pi.extensions` entry loads the event adapter; there is no `pi.skills` entry
 that would load the same skills twice. The restored Pi host adds no separate
 skill catalog or visibility rule.
-
-## 4. 历史决策记录（append-only）
-
-改写前的 `docs/architecture/modules/public-surface/action-commands.md`（`# Architecture Module: public-surface/command-facades`，91 行，含 `## P1 Map` / `## P2 Trace` / `## P3 Decision` / `## Optimization Backlog`）**不含任何带日期的章节**，因此本 ledger 从空开始。后续每条带日期的决策在此追加，逐字保留原文，不改写、不翻译。
-
-_（暂无条目）_
-
-### 2026-10-11 组件拆分与归属扩展
-
-- 本 capability 拆成三个组件：primary（Command Facades and Manifest）、bundled-skills、skill-surface-catalog。
-- capability include 增加原本没有归属的路径：`assets/skills/**`、`src/core/skill-surface/**`、三个 skill 脚本和两个版本 pin 文件。没有删除任何条目。
-- 新增 flow `flow.action-commands.profile-projection`。它证明 `skill-surface-select.ts` 的 profile 投影路径和 manifest 无效时的拒绝路径。
-
-### 2026-11-03 #1601 core 加插件
-
-- install profile `minimal|full` 已删除。manifest 的 package 改为写 `owner` 和 `explicitOnly`，`expectedProjections` 与 `PROJECTION_MISMATCH` 已删除。
-- 选择器子命令 `profile-projection` 改名为 `selection-projection`，`facadesForProfile` 改名为 `facadesForSelection`。
-- flow `flow.action-commands.profile-projection` 改名为 `flow.action-commands.selection-projection`。entrypoint 改为 `entrypoint.action-commands.selection-projection`，sink 改为 `sink.action-commands.facades-for-selection`。上一条记录保留旧 id。
-
-## 5. Optimization Backlog
-
-- Add an eval case whenever a new command changes routing behavior.
-- Keep command facades thin; move policy into scripts, manifests, or reference configs.
-- 集成步骤添加了到 skill-surface-catalog 的入向 relation：hook-adapters host-installer、global-runtime-reconciliation 的 primary、release-packaging 与 cli-root，以及 contract-assets template-projection。
-- 回边（不声明）：`scripts/skill-surface-select.ts:64-84` 动态导入 hook-adapters 的 `install-profile.ts` 与 global-runtime-reconciliation 的 `skill-tree-integrity.ts`。`scripts/check-skill-version.ts:15` 导入 contract-assets 的 `scripts/workflow-contract.ts`。入向边更多（hook-adapters 12 对 5，global-runtime-reconciliation 11 对 2，contract-assets 5 对 3）。

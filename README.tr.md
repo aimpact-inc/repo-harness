@@ -43,7 +43,7 @@ rh init --dry-run   # reports every file it would write; writes nothing
 rh init
 ```
 
-`rh init` tamamlandığında oluşturulan veya güncellenen dosyaları gösteren `=== Migration Report ===` çıktısı ile `--- External Tooling ---` hazırlık özetini yazar. Ardından depoda Claude, Codex veya Pi açıp bir issue vermeniz yeterlidir; bağlam ve düzenleme sınırlarını hook'lar devralır.
+`rh init` tamamlandığında oluşturulan veya güncellenen dosyaları gösteren `=== Migration Report ===` çıktısı ile `--- External Tooling ---` hazırlık özetini yazar. Ardından depoda Claude, Codex veya Pi açıp bir issue vermeniz yeterlidir.
 
 ## Tam dokümantasyon
 
