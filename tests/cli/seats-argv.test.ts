@@ -1780,7 +1780,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         writeFileSync(join(bin, "hc"), `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(log)}, 'hc '+args.join(' ')+'\\n');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['hc', ...args])+'\\n');
 if (args[0] === 'connect') {
   console.log(process.env.FAKE_HC_CONNECT_JSON || JSON.stringify({ jsonrpc:'2.0',id:1,result:{hidden_finished:0,machines:[],terminals:[]} })); process.exit(0);
 }
@@ -1794,11 +1794,15 @@ if (args[0] === 'get' && args.at(-1) === 't9') {
 }
 console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.FAKE_SPACE?{'herdr.space':process.env.FAKE_SPACE}:{}}));
 `);
-        writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
-          + `if [ "$1" = "ls" ]; then\n`
-          + `  if [ -n "$FAKE_HERDR_LS_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\n`
-          + `  if [ -n "$FAKE_HERDR_LS_JSON" ]; then printf '%s' "$FAKE_HERDR_LS_JSON"; else printf '%s' '{"spaces":[]}'; fi\n  exit 0\nfi\n`
-          + `if [ -n "$FAKE_HERDR_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\nprintf '%s' '{"tab":"tb1","terminal":"t9"}'\n`);
+        const writeViewFixture = () => writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['herdr-app', ...args])+'\\n');
+if (args[0] !== 'ls') process.exit(99);
+if (process.env.FAKE_HERDR_LS_FAIL) { console.log(JSON.stringify({error:'no window'})); process.exit(1); }
+console.log(process.env.FAKE_HERDR_LS_JSON || JSON.stringify({spaces:[]}));
+`, {mode:0o755});
+        writeViewFixture();
         chmodSync(join(piBin, "pi"), 0o755);
         for (const name of ["hc", "herdr-app"]) chmodSync(join(bin, name), 0o755);
         const { CLAUDE_CONFIG_DIR: _c, PI_CODING_AGENT_DIR: _p, HC_TERMINAL_ID: _t, HERDR_ENV: _h, ...base } = process.env;
@@ -1807,7 +1811,7 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
           writeFileSync(log, "");
           const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd: runCwd, encoding: "utf8",
             env: { ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), PATH: `${bin}${delimiter}${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
-          return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, error: result.status === 0 ? null : childJson(result, "stderr").error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+          return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, error: result.status === 0 ? null : childJson(result, "stderr").error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as string[]) };
         };
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
@@ -1822,8 +1826,9 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
         // The new seat is a real standalone Core terminal, independent of optional UI layout.
         const opened = seats({ ...withSpace, HC_TERMINAL_ID: "t5" }, ["launch", ...launchArgs]);
         expect([opened.status, childJson(opened).placement, childJson(opened).space]).toEqual([0, { space:null, tab:null, terminal:"t9" }, null]);
-        expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "hc run --json", "hc get --json"]);
+        expect(opened.calls.map(line => line.slice(0, 3).join(" "))).toEqual(["herdr-app ls", "hc run --json", "hc get --json"]);
         const coreArgv = JSON.parse(readFileSync(runArgvFile,"utf8")) as string[];
+        expect(opened.calls.find(call => call[0] === "hc" && call[1] === "run")?.slice(1)).toEqual(coreArgv);
         expect(coreArgv.slice(0,8)).toEqual(["run","--json","--bg","--keep","--no-parent","--cwd",worktree,"--"]);
         const argvLaunch = childJson(seats({}, ["argv", ...labels, "--json"], worktree));
         const runtimeArgv = coreArgv.slice(8);
@@ -1836,7 +1841,7 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
         for (const env of [layout(), layout(misnamed), layout({ ...same, id: "mini-cf/sp2", machine: "mini-cf" })]) {
           const missing = seats(env, ["launch", ...launchArgs]);
           expect([missing.status,childJson(missing).space]).toEqual([0,null]);
-          expect(missing.calls.filter(line=>line.startsWith("hc run "))).toHaveLength(1);
+          expect(missing.calls.filter(line=>line[0] === "hc" && line[1] === "run")).toHaveLength(1);
           expect(JSON.parse(readFileSync(runArgvFile,"utf8"))).not.toContain("--label");
         }
         // `rh seats space` prints the same selection for the orchestrator start skill.
@@ -1853,16 +1858,16 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
 
         // Core lost/failed response is still unknown, never retries or falls back to another launcher.
         const refused = seats({ ...withSpace, FAKE_CORE_FAIL: "1" }, ["launch", ...launchArgs]);
-        expect([refused.status, refused.error, refused.calls.map(line=>line.split(" ").slice(0,3).join(" "))]).toEqual([1,"seat_tab_unknown",["herdr-app ls","hc run --json"]]);
+        expect([refused.status, refused.error, refused.calls.map(line=>line.slice(0,3).join(" "))]).toEqual([1,"seat_tab_unknown",["herdr-app ls","hc run --json"]]);
         const lsFailed = seats({ FAKE_HERDR_LS_FAIL:"1" }, ["launch", ...launchArgs]);
         expect([lsFailed.status, childJson(lsFailed).space]).toEqual([0,null]);
-        expect(lsFailed.calls.filter(line=>line.startsWith("hc run "))).toHaveLength(1);
+        expect(lsFailed.calls.filter(line=>line[0] === "hc" && line[1] === "run")).toHaveLength(1);
         // Remove only the optional viewing program from the fixture; hc still starts the exact seat.
         rmSync(join(bin,"herdr-app"));
         const absent = seats({}, ["launch", ...launchArgs,"--focus"]);
         expect([absent.status,childJson(absent).placement]).toEqual([0,{space:null,tab:null,terminal:"t9",focus:"unavailable"}]);
-        expect(absent.calls.map(line=>line.split(" ").slice(0,3).join(" "))).toEqual(["hc run --json","hc get --json"]);
-        writeFileSync(join(bin,"herdr-app"), `#!/bin/sh\nprintf '%s' "$FAKE_HERDR_LS_JSON"\n`, {mode:0o755});
+        expect(absent.calls.map(line=>line.slice(0,3).join(" "))).toEqual(["hc run --json","hc get --json"]);
+        writeViewFixture();
 
         // Round-2 P1 (#4174): seats launch forwards --repository-id through openSeatTab to resolveRepositorySpace so a
         // HOME-launched foreign seat in a second linked worktree space is rejected instead of beating the clean space.
@@ -1891,7 +1896,7 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
         expect([forwarded.status, forwarded.status === 0 ? childJson(forwarded).space : forwarded.error]).toEqual([0, "sp-wt1"]);
         const onlyForeign = seats({ ...layout(spWt2), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
         expect([onlyForeign.status, childJson(onlyForeign).space]).toEqual([0, null]);
-        expect(onlyForeign.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect(onlyForeign.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
 
         // Round-3 P1 (#4174): explicit --repository-id forwarding must not let a matching seat launched in an
         // independent clone X2 outrank the clean X space when `seats launch --repository-id <X-id> --cwd <X>` runs.
@@ -1916,7 +1921,7 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
         expect([keptTargetCheckout.status, keptTargetCheckout.status === 0 ? childJson(keptTargetCheckout).space : keptTargetCheckout.error]).toEqual([0, "sp-clean-x"]);
         const onlyClone2 = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
         expect([onlyClone2.status, childJson(onlyClone2).space]).toEqual([0, null]);
-        expect(onlyClone2.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect(onlyClone2.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
 
         // Round-1 P1 (#4201): a HOME-launched matching-ID seat in clone2 visiting repoX must not outrank sp-clean-x.
         const clone2HomeVisitReply = JSON.stringify({
@@ -1935,7 +1940,7 @@ console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.
         expect([keptOverHomeVisit.status, keptOverHomeVisit.status === 0 ? childJson(keptOverHomeVisit).space : keptOverHomeVisit.error]).toEqual([0, "sp-clean-x"]);
         const onlyClone2HomeVisit = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2HomeVisitReply }, ["launch", ...launchArgs]);
         expect([onlyClone2HomeVisit.status, childJson(onlyClone2HomeVisit).space]).toEqual([0, null]);
-        expect(onlyClone2HomeVisit.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect(onlyClone2HomeVisit.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
       });
     });
   });
@@ -2609,9 +2614,12 @@ process.exit(0);
         writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] === "ls") { console.log(JSON.stringify({ spaces: [{ id: "sp1", name: "work", folder: ${JSON.stringify(cwd)}, tabs: [] }] })); process.exit(0); }
-console.log(JSON.stringify({ tab: "tb1", pane: "pn1", terminal: "t1", space: "sp1" }));
+process.exit(99);
 `, { mode: 0o755 });
         writeFileSync(join(bin, "hc"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "run") { console.log(JSON.stringify({address:"t1",state:"live"})); process.exit(0); }
+if (args[0] === "get") { console.log(JSON.stringify({address:"t1",state:"live",turn:0,labels:{},status:{state:"idle",app:"pi"}})); process.exit(0); }
 console.log(JSON.stringify({ terminals: [] }));
 `, { mode: 0o755 });
 
@@ -2674,7 +2682,7 @@ console.log(JSON.stringify({ terminals: [] }));
         const piLaunch = runIsolated(["launch", "gatekeeper", "--pr", "4031", "--cwd", cwd, "--task", "Run on Pi Magpie", "--json"]);
         expect(piLaunch.status, piLaunch.stderr).toBe(0);
         const piLaunchOut = childJson(piLaunch);
-        expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
+        expect(piLaunchOut).toMatchObject({ ok: true, placement: {space:null,tab:null,terminal:"t1"}, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
         expect(piLaunchOut.launch.argv).toContain("magpie");
         expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.3-astra");
 
