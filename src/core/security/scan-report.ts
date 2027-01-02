@@ -1,7 +1,7 @@
 /** The report of `rh security scan --json`. */
 export type SecurityStatus = 'ok' | 'warn' | 'fail';
 export type SecuritySeverity = 'warn' | 'high' | 'fail';
-export type ScannedFileKind = 'claude-hooks' | 'codex-hooks' | 'antigravity-hooks' | 'vscode-tasks';
+export type ScannedFileKind = 'claude-hooks' | 'codex-hooks' | 'antigravity-hooks';
 
 export interface SecurityFinding {
   filePath: string;

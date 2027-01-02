@@ -25,7 +25,7 @@ import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import {
-  collectBoard, collectBoardThrough,
+  collectBoard, collectBoardThrough, collectBoardForReview,
   seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../src/effects/board/collect';
 import {
@@ -347,8 +347,8 @@ test('High acceptance: PASS rows of the head from two distinct claims and seats'
     [[gatekeeper, ['claude', claimUrl(2), 'same-family']], 'accepted', 'recorded'],
     [[gatekeeper, ['codex', claimUrl(2)]], 'not_accepted', 'pending'],
     [[gatekeeper, ['codex', claimUrl(2), 'same-family', 'PASS', undefined, 1, undefined, 'reviewer']], 'accepted', 'recorded'],
-    // A High head at round 4 accepts under the round-5 cap; past round 5 never accepts.
-    [[['pi', claimUrl(7), 'different-family', 'PASS', undefined, 4], ['claude', claimUrl(8), 'same-family', 'PASS', undefined, 4]], 'accepted', 'recorded'],
+    // The three-round stop also applies to acceptance of a High head.
+    [[['pi', claimUrl(7), 'different-family', 'PASS', undefined, 4], ['claude', claimUrl(8), 'same-family', 'PASS', undefined, 4]], 'not_accepted', 'recorded'],
     [[['pi', claimUrl(9), 'different-family', 'PASS', undefined, 6], ['claude', claimUrl(10), 'same-family', 'PASS', undefined, 6]], 'not_accepted', 'recorded'],
     // The Claude writer's gatekeeper alone waits for the Claude reviewer.
     [[gatekeeper], 'not_accepted', 'pending'],
@@ -505,7 +505,7 @@ test('board read: the readiness reads of one board share one answer for the repo
   const count = (calls: readonly string[], prefix: string) => calls.filter(call => call.startsWith(prefix)).length;
   const { board, calls, readiness } = await run(() => false);
   const linkedIssueReads = calls.filter(call => /\/issues\/(1475|1476|1479)$/u.test(call));
-  expect(linkedIssueReads).toHaveLength(3);
+  expect(linkedIssueReads).toHaveLength(0);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness/branches/main/protection ')).toBe(0);
   expect(count(calls, 'api --hostname github.com repos/Ancienttwo/repo-harness/branches/main/protection')).toBe(1);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(1);
@@ -523,6 +523,30 @@ test('board read: the readiness reads of one board share one answer for the repo
   const failed = await run(() => repositoryReads++ === 0);
   expect(failed.board.pull_requests[0]!.merge_readiness).toMatchObject({ ready: false, blockers: [{ code: 'provider_unavailable' }] });
   expect(count(failed.calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(2);
+});
+
+test('review retains already-read parent and sibling scope comments without another provider read', async () => {
+  const change=(issue:number,id:number,body:string)=>({
+    url:`https://github.com/Ancienttwo/repo-harness/issues/${issue}#issuecomment-${id}`,
+    createdAt:'2026-11-02T21:00:00Z',authorAssociation:'OWNER',body,
+  });
+  const parentChange=change(1474,89421,'repo-harness scope change\nRe: coordinator decision\nChanged: target change\nWhy: user clarification\nAffects: #1475\nWork intent: refactor');
+  const siblingChange=change(1476,89422,'repo-harness scope change\nRe: coordinator decision\nChanged: sibling target change\nWhy: evidence\nAffects: #1475');
+  const run=async(forReview:boolean)=>{
+    const input=replayInput({parent:data=>{
+      data.repository.issue.comments.nodes.push(parentChange);
+      issueNode(data,1476).comments.nodes.push(siblingChange);
+    }});
+    const calls:string[]=[];
+    const gh=input.gh_runner!;
+    const wrapped={...input,gh_runner:(args:readonly string[])=>{calls.push(args.join(' '));return gh(args);}};
+    return {read:forReview?await collectBoardForReview(wrapped):{board:await collectBoard(wrapped),parent:null},calls};
+  };
+  const standard=await run(false), review=await run(true);
+  expect(review.calls.sort()).toEqual(standard.calls.sort());
+  expect(review.read.board).toEqual(standard.read.board);
+  expect(review.read.parent?.parent.comments.comments.some(comment=>comment.url===parentChange.url && comment.body===parentChange.body)).toBe(true);
+  expect(review.read.parent?.sub_issues.find(issue=>issue.number===1476)?.comments.comments.some(comment=>comment.url===siblingChange.url && comment.body===siblingChange.body)).toBe(true);
 });
 
 test('keyed sources: an unchanged REST board runs readiness once; a new review, thread reply, check conclusion or max age reads that pull request again', async () => {
@@ -2467,4 +2491,3 @@ test.each(['local', 'cloud'] as const)('a repository-qualified parent keeps same
   expect(evidence.map(args => [args.includes('owner=Ancienttwo') && args.includes('name=repo-harness'), [...query(args).matchAll(/\bi(\d+): issue/gu)].map(match => Number(match[1]))]))
     .toEqual([[true, [1475, 1476, 1477, 1478, 1479, 1480, 1481, 1482, 1483]]]);
 });
-

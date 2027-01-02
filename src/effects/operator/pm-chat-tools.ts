@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { decodeBbsContext, type BbsContextV1 } from '../../core/board/bbs';
+import { readPmWorkContract } from '../../core/board/pm-work-intent';
 import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -16,7 +17,7 @@ import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-act
 import { ghChildEnv } from './direction-collector';
 import type { DocsRepositoryCache } from './docs-collector';
 import { DocsReadError } from './docs-reader';
-import { githubGet } from './github-read';
+import { githubGet, readIssueCommentPage, readIssueWorkContract } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
 import type { PmResources } from './pm-resources';
@@ -49,6 +50,8 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly env?: NodeJS.ProcessEnv;
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
+  /** Available only during the exact running local-only PM turn. */
+  readonly local_current?: () => boolean;
   readonly docs: () => DocsRepositoryCache;
   readonly read_resources?: (signal: AbortSignal) => Promise<PmResources | null>;
   readonly read_bbs?: (since: string | undefined, signal: AbortSignal) => Promise<BbsContextV1 | null>;
@@ -332,18 +335,34 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
   };
 
   const readIssue: Omit<HostTool, 'name'> = {
-    description: 'Reads one issue or pull request of this repository with its newest comments.',
-    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 } }, ['number']),
-    handler: async ({ number }, { signal }) => {
+    description: 'Read an issue or PR and its recent comments. Set work_contract=true when reviewing the current task contract; the reader fetches older pages as needed and returns source/completeness. Use comments_page for other historical evidence.',
+    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 }, comments_page: { type: 'integer', minimum: 1, description: 'Optional earlier page number from comment_window; omit for the newest page.' }, work_contract: { type: 'boolean', description: 'Read the effective PM contract and subsequent material changes across pages on demand.' } }, ['number']),
+    handler: async ({ number, comments_page, work_contract }, { signal }) => {
       const name = github();
       if (name === null) return refuse('github_unknown');
       if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return refuse('invalid_input');
       const path = `repos/${name}/issues/${number}`;
-      const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
+      const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, parent_url: .parent_issue_url, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
       if (!isRecord(issue)) return refuse('not_readable');
-      const page = Math.max(1, Math.ceil(Number(issue.comments) / COMMENTS));
-      const comments = Number(issue.comments) === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, created_at, body}]'], signal);
-      return readable(answer({ ...issue, newest_comments: comments ?? 'not readable' }));
+      const count = issue.comments;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return refuse('not_readable');
+      const last = Math.max(1, Math.ceil(count / COMMENTS));
+      const page = comments_page === undefined ? last : comments_page;
+      if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 || page > last) return refuse('invalid_input');
+      if (work_contract !== undefined && typeof work_contract !== 'boolean') return refuse('invalid_input');
+      const full = work_contract === true ? await readIssueWorkContract(get, name, number, count, signal, issue.parent_url) : null;
+      const recentCount = count === 0 ? 0 : count - (last - 1) * COMMENTS;
+      const comments = count === 0 ? [] : full !== null && full.status !== 'unavailable' && page === last
+        ? full.recent.slice(-recentCount) : await readIssueCommentPage(get, name, number, page, COMMENTS, signal);
+      const complete = comments !== null && last === 1 && comments.length === count && (full === null || full.status === 'complete');
+      const contract = full?.contract ?? (comments === null ? null : readPmWorkContract(comments, number));
+      const observed_work_contract = full !== null ? { status: full.status, reason: full.reason, ...full.contract, scope_sources: full.scope_sources }
+        : contract === null ? { status: 'unavailable' } : { status: complete ? 'complete' : 'partial',
+          instruction_url: contract.instruction?.url ?? null, scope_change_urls: contract.scope_changes.map(change => change.url), work_intent: contract.work_intent, modules: contract.modules };
+      return readable(answer({ comment_window: { page, last, previous_page: page > 1 ? page - 1 : null, next_page: page < last ? page + 1 : null,
+          complete }, observed_work_contract,
+        ...issue, page_comments: comments ?? 'not readable',
+      }));
     },
   };
 
@@ -367,7 +386,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     description: 'Lists the committed documents of this repository.',
     inputSchema: toolInput({}, []),
     handler: () => {
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const docs = context.docs();
       return docs.state === 'ready' ? cut(answer({ ref: docs.tree.ref, files: docs.tree.files.map(file => file.path) })) : refuse(docs.reason);
     },
@@ -377,11 +396,13 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     description: 'Reads one document that list_documents names.',
     inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
     handler: async ({ path }) => {
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const docs = context.docs();
       if (docs.state !== 'ready') return refuse(docs.reason);
       try {
-        return readable((await docs.reader.file(path)).text);
+        const file = await docs.reader.file(path);
+        if (context.local_current && !context.local_current()) return refuse('project_scope_unverified');
+        return readable(file.text);
       } catch (error) {
         if (error instanceof DocsReadError) return refuse(error.code);
         throw error;
@@ -394,8 +415,9 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     inputSchema: toolInput({ id: { type: 'string', enum: Object.keys(PM_GUIDE_INDEX) } }, ['id']),
     handler: async ({ id }, { signal }) => {
       if (typeof id !== 'string' || !Object.hasOwn(PM_GUIDE_INDEX, id)) return refuse('invalid_input', 'Use an id from the guide index.');
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const result = await context.ports.run_rh(['docs', 'show', id], signal);
+      if (context.local_current && !context.local_current()) return refuse('project_scope_unverified');
       return result.ok ? readable(result.stdout) : refuse('guide_unavailable');
     },
   };
@@ -405,7 +427,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     inputSchema: toolInput({ capability_id: { type: 'string', description: 'Omit for the module index; otherwise an exact capability ID from that index.' } }, []),
     handler: async ({ capability_id }, { signal }) => {
       if (capability_id !== undefined && (typeof capability_id !== 'string' || capability_id.length > 160 || !ARCHITECTURE_CAPABILITY_ID.test(capability_id))) return refuse('invalid_input');
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const request: ArchitectureRequest = capability_id === undefined
         ? { kind:'architecture_modules', repository_id:context.repository_id }
         : { kind:'architecture_module', repository_id:context.repository_id, capability_id:capability_id as string };
@@ -418,7 +440,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
             if (detail.module.id !== req.capability_id) throw new Error('identity');
             return detail;
           } });
-        if (signal.aborted || github() === null) return refuse('github_unknown');
+        if (signal.aborted || (github() === null && !context.local_current?.())) return refuse('project_scope_unverified');
         const docs = context.docs();
         const ref = docs.state === 'ready' ? docs.tree.commit : null;
         return readable(answer({ source:'local_committed_head', commit:snapshot.commit, documents_commit:ref,

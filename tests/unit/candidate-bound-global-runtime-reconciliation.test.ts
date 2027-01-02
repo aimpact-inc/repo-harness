@@ -1445,7 +1445,7 @@ function checkpoint(step: string) {
     { label: 'hc below the floor', hcBefore: '0.1.15', requests: 0,
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc client 0.1.15 was below the repo-harness floor ${HC_MIN_VERSION}; hc update --version ${HC_MIN_VERSION} updated it to ${HC_MIN_VERSION} at ${hc}`] },
     { label: 'hc at the floor, and the changes of a retired seat', hcBefore: HC_MIN_VERSION, requests: 0, retiredSeat: true,
-      lines: (_dir: string, hc: string) => ['[runtime] ok: migrate seats configuration - Wrote the migrated seat configuration. seats.gatekeeper.model: gpt-6.2-sol is now gpt-6.3-astra.', `[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
+      lines: (_dir: string, hc: string) => ['[runtime] skipped: verify seats configuration - seats_config_migration_required: The stored route at seats.gatekeeper.model is obsolete: the model gpt-6.2-sol is retired. Run rh install --clean-reinstall.', `[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
     // A cloud container blocks the release host; the recorded cloud profile never downloads hc.
     { label: 'cloud profile, missing hc', hcBefore: null, requests: 0, profile: 'cloud' as const,
       lines: () => ['[runtime] skipped: ensure herdr-core (hc) - remote-only: the cloud profile does not install Herdr'] },
@@ -1505,7 +1505,7 @@ function checkpoint(step: string) {
       const reconcile = runtime.steps.find((step) => step.step === 'reconcile installed candidate runtime');
       expect(reconcile?.status).toBe('ok');
       for (const line of lines(join(home, '.local', 'bin'), join(hcBin, 'hc'))) expect(reconcile?.detail).toContain(line);
-      expect(reconcile?.detail?.includes('migrate seats configuration')).toBe('retiredSeat' in row);
+      expect(reconcile?.detail?.includes('verify seats configuration')).toBe('retiredSeat' in row);
       expect(server.requests()).toHaveLength(requests);
       if ('profile' in row) expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     } finally {

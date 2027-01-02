@@ -9,7 +9,6 @@ import { SEAT_MAILBOX_KEY_ENV } from "../../src/core/board/seats-dispatch/seat-r
 import { registerCommandOutput } from "../../src/cli/commands/board/command-output";
 import { BOARD_JUDGMENT_OUTPUT, renderBoardJudgment } from "../../src/cli/commands/board/judgment";
 import { collectCommandManifest, type ManifestCommand } from "../../src/cli/commands/commands";
-import { registerSeatsInputCommand } from "../../src/cli/commands/seats-input";
 import * as mailbox from "../../src/effects/board/mailbox-client";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import {
@@ -375,24 +374,13 @@ describe("rh commands", () => {
     }
   });
 
-  test("seats input-checked is a declared local command with its documented options", () => {
-    const root = buildProgram();
-    const seats = root.commands.find(command => command.name() === "seats")!;
-    if (!seats.commands.some(command => command.name() === "input-checked")) registerSeatsInputCommand(seats);
-    const entry = collectCommandManifest(root).find(command => command.path.join(" ") === "seats input-checked");
-    expect(entry).toMatchObject({
-      environment: "local",
-      arguments: ["<sequence>"],
-      options: [
-        { flags: "--pending-input <state>", required: false },
-        { flags: "--open-interaction <state>", required: false },
-        { flags: "--json", required: false },
-      ],
-    });
-    for (const span of [
-      "rh seats input-checked 3",
-      "rh seats input-checked 3 --pending-input none --open-interaction present --json",
-    ]) expect(checkSpan(root, span)).toEqual([]);
+  test("retired Orchestrator owner-input and cutover commands have no public command route", () => {
+    const paths=collectCommandManifest(buildProgram()).map(command=>command.path.join(" "));
+    expect(paths).not.toContain("seats input-checked");
+    expect(paths).not.toContain("operator pm cutover");
+    expect(paths).not.toContain("operator pm cutover-preview");
+    expect(paths).toContain("operator pm send");
+    expect(paths).toContain("operator pm history");
   });
 
   test("a leaf lists the options of its ancestors", async () => {

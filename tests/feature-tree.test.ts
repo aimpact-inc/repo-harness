@@ -157,6 +157,36 @@ describe('scripts/check-feature-tree.ts', () => {
     });
   });
 
+  test('a revised definition lands first, then its real immutable tree can be linked as evidence', () => {
+    withTempRepo('feature-revision-', repo => {
+      initGitRepo(repo);
+      mkdirSync(join(repo, 'docs'));
+      const file = join(repo, FEATURE_TREE_PATH);
+      const revised = base.replace('its title is above the input', 'the quote appears in the draft');
+      writeFileSync(file, base);
+      commitAll(repo, 'old canonical definition');
+      const old = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      const revision = parseFeatureTree(revised).needs[0]!.features[0]!.behavior_revision;
+      const attach = (at: string, record: string) => revised.replace(NOTES, '        evidence:\n          - {scenario: quote, revision: '+revision+', tree_commit: '+at+', tested_commit: '+at+', record_commit: '+record+', record_path: docs/acceptance.md, kind: automated-test}\n'+NOTES);
+      const check = (at: string, mode: string) => run('bun', [SCRIPT, '--base', at, '--transition', mode], repo);
+
+      writeFileSync(file, attach(old, old));
+      expect(check(old, 'owner_direction').stderr).toContain('unverified evidence definition');
+      writeFileSync(file, revised);
+      expect(check(old, 'owner_direction').status).toBe(0);
+      commitAll(repo, 'land revised feature definition');
+      const definition = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      writeFileSync(join(repo, 'docs/acceptance.md'), 'Observed result from the tested commit: '+definition+'\n');
+      commitAll(repo, 'record tested result');
+      const record = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      writeFileSync(file, attach(definition, record));
+      expect(check(record, 'structural').stdout).toContain('authority and acceptance not verified');
+      expect(check(record, 'structural').status).toBe(0);
+      writeFileSync(file, attach('f'.repeat(40), record));
+      expect(check(record, 'structural').status).toBe(1);
+    });
+  });
+
   test('a base that git cannot read is an error and not a pass', () => {
     withTempRepo('feature-tree-', (repo) => {
       initGitRepo(repo);

@@ -42,7 +42,6 @@ import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-s
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
-import { registerSeatsInputCommand } from './seats-input';
 import { effectiveSeatLaunch, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
@@ -521,6 +520,5 @@ export function buildSeatsCommand(): Command {
         process.exitCode = 1;
       }
     });
-  registerSeatsInputCommand(seats);
   return seats;
 }

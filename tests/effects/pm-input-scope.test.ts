@@ -1,3 +1,4 @@
+import { unregisterTestRepo } from '../helpers/unregister-repo';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
@@ -5,10 +6,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { verifiedPmProject } from '../../src/effects/board/pm-project-identity';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { readPmWorkWakeClaims } from '../../src/effects/board/mailbox-service';
 import { decodeBoard } from '../../src/core/board/board-snapshot/board';
@@ -27,7 +29,7 @@ test.skipIf(process.platform === 'win32')('verified project scope retains exact 
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
     expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
     const registration_id = repoHarnessRepoIdFor(path);
     const repoKey = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
     const dir = join(repoHarnessHome(env), 'repos', repoKey);
@@ -52,6 +54,21 @@ test.skipIf(process.platform === 'win32')('verified project scope retains exact 
     const changed = await verifiedPmInputScope(registration_id, env, signal);
     expect(changed?.brains).toEqual([...brains].reverse());
     expect(changed?.scope.config_revision).not.toBe(accepted?.scope.config_revision);
+    const observation = () => verifiedPmProject(registration_id, env, signal, undefined,
+      (_project, _revision, _generation, read) => read(), 'display');
+    const writableDisplay = await observation();
+    expect(await writableDisplay?.readObservationCurrent(() => true)).toBe(true);
+    expect(writableDisplay?.withCurrent(() => { throw Error('display admitted action'); })).toBeNull();
+    expect(unregisterTestRepo(path, { env })).toBe(true);
+    expect(await writableDisplay?.readObservationCurrent(() => true)).toBeNull();
+    expect(await observation()).toBeNull();
+    const before = readFileSync(config, 'utf8');
+    const projected = await createPmDisplayScopeReader(env)(registration_id, signal, (_scope, metadata) => Object.keys(metadata).sort());
+    expect(projected).toBeNull();
+    expect(await verifiedPmInputScope(registration_id, env, signal)).toBeNull();
+    expect(readFileSync(config, 'utf8')).toBe(before);
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
+
     gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/other.git'], { env });
     expect(changed?.withCurrent(() => 'old')).toBeNull();
     expect(await verifiedPmInputScope(registration_id, env, signal)).toBeNull();
@@ -88,7 +105,7 @@ test.skipIf(process.platform === 'win32')('display joins only overlapping exact 
       mkdirSync(join(path,'.ai','harness'),{recursive:true});
       writeFileSync(join(path,'.ai','harness','policy.json'),JSON.stringify({version:1}));
       expect(registerRepoHarnessRepo(path,'manual',{env}).registered).toBe(true);
-      expect(setRepoHarnessAccessMode(path,'read_write',{env}).registered).toBe(true);
+      expect(registerRepoHarnessRepo(path, 'manual', {env}).registered).toBe(true);
       const id=repoHarnessRepoIdFor(path), repoKey=hostConfigRepositoryKey(resolveGitCommonDirectory(path,undefined,undefined,env));
       const dir=join(repoHarnessHome(env),'repos',repoKey);
       mkdirSync(dir,{recursive:true});
@@ -197,7 +214,7 @@ process.exit(r.status??1);
       // incorrectly uses a synchronous Git child under the registry lock.
       const probePid=Number(readFileSync(probeStarted,'utf8'));
       expect(process.kill(probePid,0)).toBe(true);
-      expect(setRepoHarnessAccessMode(b.path,'read_only',{env}).registered).toBe(true);
+      expect(unregisterTestRepo(b.path, {env})).toBe(true);
       expect(process.kill(probePid,0)).toBe(true);
       expect(existsSync(probeRelease)).toBe(false);
       expect(displayed).toBe(false);
@@ -236,10 +253,15 @@ process.exit(r.status??1);
     expect(await read(a.id,signal())).toBeNull();
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
 
-    // Registry revocation and repurposed origins refuse before another provider call.
-    expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
+    // Unregister ends both display and admission for this exact project.
+    // Re-registering later preserves the stored conversation, not the old grant.
+    expect(unregisterTestRepo(a.path, {env})).toBe(true);
     expect(await read(a.id,signal())).toBeNull();
-    expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
+    expect(authority?.withCurrent(()=>true)).toBeNull();
+    expect(await verifiedPmInputScope(a.id,env,signal())).toBeNull();
+    const readOnlyWake=createPmWakeScopeReader(env);
+    expect(await readOnlyWake(a.id,signal(),()=>true)).toBeNull();
+    expect(registerRepoHarnessRepo(a.path, 'manual', {env}).registered).toBe(true);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/beta/same-name.git'],{env});
     expect(await read(a.id,signal())).toBeNull();
     expect(calls().length).toBe(11);
@@ -265,9 +287,17 @@ process.exit(r.status??1);
         ...row,seat_status:'observed',seat:'worker-a',issue:1475,pr:pr.number,branch:pr.head_ref,state:'live'}:row)}};
     const claims=(repositoryId='101',root=a.path)=>readPmWorkWakeClaims(store,display,a.id,repositoryId,root,observedBoard,signal(),()=>false);
     expect(await claims()).toEqual([claim]);
+    // Production wake path still requires write access for this exact live claim.
+    const wakeReader = createPmWakeScopeReader(env);
+    expect(unregisterTestRepo(a.path, {env})).toBe(true);
+    const beforeBlockedWake = calls().length;
+    expect(await readPmWorkWakeClaims(store,wakeReader,a.id,'101',a.path,observedBoard,signal(),()=>false)).toEqual([]);
+    expect(calls().length).toBe(beforeBlockedWake);
+    expect(registerRepoHarnessRepo(a.path, 'manual', {env}).registered).toBe(true);
     expect(await claims('202')).toEqual([]);
     expect(await claims('101',b.path)).toEqual([]);
-    expect(admitted?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+    const resumed = await verifiedPmInputScope(a.id,env,signal());
+    expect(resumed?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
 
     // Hold actual Board wake verification after the provider read. While its
     // Git process is still awaiting release, mutate the other project.
@@ -281,7 +311,7 @@ process.exit(r.status??1);
       await waitFor(()=>existsSync(probeStarted));
       const pid=Number(readFileSync(probeStarted,'utf8'));
       expect(process.kill(pid,0)).toBe(true);
-      expect(setRepoHarnessAccessMode(b.path,'read_write',{env}).registered).toBe(true);
+      expect(registerRepoHarnessRepo(b.path, 'manual', {env}).registered).toBe(true);
       expect(process.kill(pid,0)).toBe(true);
     }finally{writeFileSync(probeRelease,'release');}
     expect(await waitingClaims).toEqual([]);
@@ -311,7 +341,7 @@ process.exit(r.status??1);
       await waitFor(()=>existsSync(probeStarted));
       const pid=Number(readFileSync(probeStarted,'utf8'));
       expect(process.kill(pid,0)).toBe(true);
-      expect(setRepoHarnessAccessMode(b.path,'read_only',{env}).registered).toBe(true);
+      expect(unregisterTestRepo(b.path, {env})).toBe(true);
       expect(process.kill(pid,0)).toBe(true);
     }finally{writeFileSync(probeRelease,'release');}
     expect(await strictRead).toBeNull();
@@ -319,7 +349,7 @@ process.exit(r.status??1);
     expect(calls().length).toBe(strictCalls);
     delete env.REPO_HARNESS_GIT_BIN;
     expect(strict?.withCurrent(()=>true)).toBeNull();
-    expect(setRepoHarnessAccessMode(b.path,'read_write',{env}).registered).toBe(true);
+    expect(registerRepoHarnessRepo(b.path, 'manual', {env}).registered).toBe(true);
     const exact=await verifiedPmInputScope(a.id,env,signal());
     expect(exact).not.toBeNull();
     const beforeConfig=readFileSync(a.config,'utf8');
@@ -365,10 +395,10 @@ process.exit(r.status??1);
     cpSync(backup,a.path,{recursive:true});
     expect(await hint(a.id)).toBe('101');
     expect(calls().length).toBe(beforeCache+9);
-    expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
+    expect(unregisterTestRepo(a.path, {env})).toBe(true);
     expect(await hint(a.id)).toBeNull();
     expect(calls().length).toBe(beforeCache+9);
-    expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
+    expect(registerRepoHarnessRepo(a.path, 'manual', {env}).registered).toBe(true);
     expect(await hint(a.id)).toBe('101');
     expect(calls().length).toBe(beforeCache+10);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/example/different.git'],{env});

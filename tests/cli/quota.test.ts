@@ -1302,7 +1302,7 @@ process.exit(1);
       writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(config));
       const refused = launchSeat(seat, f.env);
       expect([refused.status, refused.stdout]).toEqual([1, '']);
-      expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seats_config_migration_required', message: expect.stringMatching(new RegExp(`${field.replaceAll('.', '\\.')} .* is retired\\. Run rh update\\.$`, 'u')) });
+      expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seats_config_migration_required', message: expect.stringMatching(new RegExp(`${field.replaceAll('.', '\\.')} .* is retired\\. Run rh install --clean-reinstall\\.$`, 'u')) });
       expect(existsSync(tab)).toBe(false);
     }
   });
@@ -1502,7 +1502,7 @@ describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit che
     const at = '2026-12-01T00:00:00.000Z';
     writeFileSync(join(f.home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
       version: 1, authorizationRevision: 0,
-      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
     }));
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(options.config ?? { seats: { ...defaultSeatsConfig('magpie'), workers: workerSeats({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' }) } }));
     seedPiHookFixture(f.env.BUN_INSTALL);
@@ -2146,8 +2146,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   test('retired gemini-app Pi models have no quota account and are refused by seat decoding', () => {
     expect(seatAccount({ runtime: 'pi', model: 'gemini-app/other-model' })).toBeNull();
     expect(seatAccount({ runtime: 'pi', model: 'gemini-app/gemini-neon' })).toBeNull();
-    expect(() => decodeSeatsConfig({ ...PI_GEMINI_SEATS, workers: { 'worker-pi-neon-high': { ...PI_GEMINI_SEATS.workers['worker-pi-neon-high']!, model: 'gemini-app/gemini-neon' } } }))
-      .toThrow('seats_config_invalid: seats.workers.worker-pi-neon-high.model');
+    const retired = { ...PI_GEMINI_SEATS.workers['worker-pi-neon-high']!, model: 'gemini-app/gemini-neon' };
+    expect(() => decodeSeatsConfig({ ...PI_GEMINI_SEATS, workers: { ...PI_GEMINI_SEATS.workers, 'worker-pi-neon-high': retired } }))
+      .toThrow(expect.objectContaining({code:'seats_config_migration_required',field:'seats.workers.worker-pi-neon-high.model',next_action:'rh install --clean-reinstall'}));
+    // Do not let a known retired alias hide invalid references to unrelated missing workers.
+    expect(() => decodeSeatsConfig({ ...PI_GEMINI_SEATS, workers: { 'worker-pi-neon-high': retired } }))
+      .toThrow('seats_config_invalid: seats.routing.deep');
   });
 
   test('does not start agy when no configured seat uses it', () => {

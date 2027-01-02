@@ -10,7 +10,6 @@ import { createHash } from 'crypto';
 import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
 import { installCli, parsePackedTarballFilename } from '../../src/cli/commands/global-runtime/cli-install';
 import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
-import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-dispatch/seats-settings-migration';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
@@ -195,456 +194,29 @@ function withSeatsHome(config: unknown, run: (path: string, env: NodeJS.ProcessE
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
-test('update migrates the built-in and custom workers to derived seat ids and four lists once, and keeps the owner limits', () => {
-  const limits = { ...ROUTING_LIMITS, claude_saving_below_remaining: 30, claude_hyper_at_or_above_remaining: 60, exhausted_at_or_above_used: 90, codex_credit_mode: 'review' };
-  const stored = retiredSeats(limits);
-  expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-  withSeatsHome({ seats: stored, security: { mode: 'strict' } }, (path, env) => {
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    const migrated = readFileSync(path, 'utf8');
-    expect(JSON.parse(migrated)).toEqual({ seats: { ...MIGRATED_SEATS, routing: { ...limits, ...MIGRATED_LISTS } }, security: { mode: 'strict' } });
-    expect(decodeSeatsConfig(JSON.parse(migrated).seats).workers).toEqual(MIGRATED_WORKERS);
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(migrated);
-  });
-});
-
-test('update refuses two retired worker seats that derive one id with different settings, and writes nothing', () => {
-  const twin = { ...RETIRED_BUILT_IN_WORKERS.worker, tools: ['edit', 'read', 'shell'] };
-  withSeatsHome({ seats: { ...retiredSeats(), custom: { ...RETIRED_CUSTOM_WORKERS, 'worker-twin': twin } } }, (path, env) => {
-    const original = readFileSync(path, 'utf8');
-    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(expect.objectContaining({
-      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker-astra-medium') }));
-    expect(readFileSync(path, 'utf8')).toBe(original);
-  });
-});
-
-test('update refuses to rename a worker seat that has a live terminal, and writes nothing', () => {
-  withSeatsHome({ seats: retiredSeats() }, (path, env) => {
-    const original = readFileSync(path, 'utf8');
-    expect(() => migrateSeatsConfiguration(env, undefined, undefined, id => id === 'worker-opus' ? ['task/1'] : [])).toThrow(expect.objectContaining({
-      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker-opus (task/1)') }));
-    expect(readFileSync(path, 'utf8')).toBe(original);
-  });
-});
-
-test('update turns an active owner override of a retired worker into the route of its new worker seat', () => {
-  const override = { runtime: 'claude', model: 'sonnet', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' };
-  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': override, 'gatekeeper-light': { ...override, runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' } } }, (path, env) => {
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    const migrated = JSON.parse(readFileSync(path, 'utf8'));
-    expect(Object.keys(migrated.seats.workers)).not.toContain('worker-opus-xhigh');
-    expect(migrated.seats.workers['worker-sonnet-high']).toEqual(newWorkerSeat({ runtime: 'claude', model: 'sonnet', effort: 'high' }));
-    expect(migrated.seats.routing.deep).toContainEqual({ seat: 'worker-sonnet-high', priority: 1 });
-    expect(Object.keys(migrated.seat_overrides)).toEqual(['gatekeeper-light']);
-  });
-  const retiredProvider = { ...override, runtime: 'pi', model: 'magpie/agy-cli/gemini-4-neon' };
-  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': retiredProvider } }, (path, env) => {
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers['worker-pi-neon-high']).toMatchObject({ model: 'google-ai-ultra/gemini-4-neon' });
-  });
-  // Only an owner route could use a Claude model through Pi, so the update stops and names the seat.
-  const ownerOnly = { ...override, runtime: 'pi', model: 'magpie/auto/claude-opus-5-5' };
-  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': ownerOnly } }, (path, env) => {
-    const before = readFileSync(path, 'utf8');
-    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(expect.objectContaining({
-      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker seat worker-opus uses a model that a worker seat cannot have'),
-    }));
-    expect(readFileSync(path, 'utf8')).toBe(before);
-  });
-});
-
-test('update removes stored routing mode and hyper values once and fills a null gatekeeper-fallback and the credit mode keys', () => {
-  const home = mkdtempSync(join(tmpdir(), 'quota-mode-migration-'));
+test.each(['current', 'old', 'brainRoot', 'invalid-docs'] as const)('normal update does not convert seats and keeps unrelated config backup behavior (%s)', kind => {
+  const home = mkdtempSync(join(tmpdir(), 'update-seats-current-'));
   try {
-    mkdirSync(join(home, '.repo-harness'));
-    const path = join(home, '.repo-harness', 'config.json');
-    const { claude_saving_below_remaining: _claude, claude_hyper_at_or_above_remaining: _claudeHyper, exhausted_at_or_above_used: _exhausted, codex_credit_mode: _mode, codex_credit_floor: _floor, unavailable_pi_providers: _unavailable, ...routes } = DEFAULT_SEATS_CONFIG.routing;
-    const { deep: _deep, normal: _normal, fast: _fast, frontend: _frontend, ...retiredRoutes } = routes;
-    const hyperRouting = { ...retiredRoutes, mode: 'hyper', hyper: { claude: { model: 'opus', effort: 'high' }, advisor: { model: 'opus', effort: 'max' }, codex: { model: 'gpt-6-astra', effort: 'high' } } };
-    const seats = retiredSeats(hyperRouting);
-    expect(() => decodeSeatsConfig(seats)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-    const original = JSON.stringify({ seats, security: { mode: 'strict' } });
+    const directory = join(home, '.repo-harness');
+    mkdirSync(directory);
+    const path = join(directory, 'config.json');
+    const seats = kind === 'old' ? { worker: { runtime:'codex', model:'gpt-6.2-sol', effort:'high', tools:['read','shell'] } } : DEFAULT_SEATS_CONFIG;
+    const current = { seats, custom: '雪' };
+    const original = JSON.stringify({ ...current, ...(kind === 'brainRoot' ? { brainRoot: '/old-vault' } : {}), ...(kind === 'invalid-docs' ? { agents: { enabled:['claude','codex'],uses:{ docs:['claude'],review:['codex'] },default_docs:'codex' } } : {}) });
     writeFileSync(path, original);
-    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
-    const migrated = readFileSync(path, 'utf8');
-    expect(JSON.parse(migrated)).toEqual({ seats: MIGRATED_SEATS, security: { mode: 'strict' } });
-    expect(decodeSeatsConfig(JSON.parse(migrated).seats).routing).toEqual(MIGRATED_SEATS.routing);
-    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(migrated);
-    const retiredRouting = (seats.routing as Record<string, unknown>);
-    for (const routing of [{ ...retiredRouting, mode: 'other' }, { ...retiredRouting, hyper: {} }, { ...retiredRouting, extra: true }]) {
-      const invalid = JSON.stringify({ seats: { ...seats, routing } });
-      writeFileSync(path, invalid);
-      expect(() => migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toThrow('seats_config_invalid');
-      expect(readFileSync(path, 'utf8')).toBe(invalid);
-    }
-    const { 'gatekeeper-fallback': _fallback, ...withoutFallback } = DEFAULT_SEATS_CONFIG;
-    expect(() => decodeSeatsConfig(withoutFallback)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-    writeFileSync(path, JSON.stringify({ seats: withoutFallback }));
-    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: DEFAULT_SEATS_CONFIG });
-    const stored = { ...DEFAULT_SEATS_CONFIG, routing: { ...routes, claude_saving_below_remaining: 30, codex_hyper_at_or_above_remaining: 70 } };
-    expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-    writeFileSync(path, JSON.stringify({ seats: stored }));
-    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8')).seats.routing)
-      .toEqual({ ...DEFAULT_SEATS_CONFIG.routing, claude_saving_below_remaining: 30 });
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('update renames retired seats, remaps routing, retires fixed child-agent fields, and preserves stored runtimes', () => {
-  const home = mkdtempSync(join(tmpdir(), 'council-migration-'));
-  try {
-    const directory = join(home, '.repo-harness');
-    mkdirSync(directory);
-    const path = join(directory, 'config.json');
-    const env = { HOME: home };
-    const { council: _council, ...roles } = ROLE_SEATS;
-    const legacySeats = {
-      ...roles,
-      worker: newWorkerSeat(ASTRA_MEDIUM),
-      'worker-deep': newWorkerSeat(ASTRA_XHIGH),
-      planner: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
-      'worker-important': { ...newWorkerSeat(OPUS_HIGH), fleet: ['deep-reasoner', 'explorer'] },
-      'worker-important-fast': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['deep-reasoner', 'explorer'] },
-      'gatekeeper-deep': { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex', model: 'gpt-6.1-terra' },
-      'worker-light': { ...newWorkerSeat(PI_GLM_FLASH), fleet: ['explorer'] },
-      routing: {
-        ...ROUTING_LIMITS,
-        important_deep: ['worker-important', 'worker-important-fast', 'worker-light', 'worker-deep'],
-        important_fast: ['worker-important', 'worker-important-fast', 'worker', 'worker-light'],
-        simple_deep: ['worker', 'worker-deep'],
-        simple_fast: ['worker-light', 'worker'],
-        frontend: ['worker-important', 'worker-important-fast'],
-      },
-      pi_sub_agent_models: { explorer: 'custom/model' },
-    };
-    const agents = { enabled: ['claude'], uses: { review: [] } };
-    expect(decodeSeatsConfig(undefined).council).toBeNull();
-    expect(() => decodeSeatsConfig(legacySeats)).toThrow(SeatsConfigMigrationRequiredError);
-    writeFileSync(path, JSON.stringify({ seats: legacySeats, agents }));
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    const migrated = readFileSync(path, 'utf8');
-    const parsed = JSON.parse(migrated);
-    expect(parsed.agents).toEqual(agents);
-    for (const retired of ['worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
-    expect(parsed.seats.council).toBeUndefined();
-    expect(parsed.seats.planner).toEqual(legacySeats.planner);
-    // Active seats retain their actual runtime and tools, without managed child-agent roles.
-    expect(parsed.seats.workers).toEqual({ ...workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_GLM_FLASH),
-      'worker-pi-neon-high': newWorkerSeat(PI_NEON_HIGH) });
-    expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
-      deep: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-xhigh', 'worker-astra-medium', 'worker-glm-flash-high'),
-      normal: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-medium', 'worker-glm-flash-high'),
-      fast: routeList('worker-astra-medium', 'worker-glm-flash-high'),
-      frontend: routeList('worker-opus-high', 'worker-pi-neon-high') });
-    expect(parsed.seats).not.toHaveProperty('pi_sub_agent_models');
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(migrated);
-
-    // A section without `routing` takes each list from the seats that it holds.
-    const minimalLegacy = {
-      orchestrator: DEFAULT_SEATS_CONFIG.orchestrator,
-      worker: newWorkerSeat(ASTRA_MEDIUM),
-    };
-    writeFileSync(path, JSON.stringify({ seats: minimalLegacy, agents }));
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    const backfilled = JSON.parse(readFileSync(path, 'utf8')).seats;
-    expect(backfilled.workers).toEqual(workerSeats(ASTRA_MEDIUM));
-    expect(backfilled.routing).toEqual({
-      ...DEFAULT_SEATS_CONFIG.routing,
-      normal: routeList('worker-astra-medium'),
-      fast: routeList('worker-astra-medium'),
-    });
-    expect(backfilled.custom).toBeUndefined();
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('update replaces each retired seat model with the current one at the same effort, and leaves custom models', () => {
-  const custom = { runtime: 'codex', model: 'private-model', effort: 'high' } as const;
-  const sol = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' } as const;
-  const solPi = { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'medium' } as const;
-  const solTwin = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' } as const;
-  const customId = workerSeatId(custom), solId = workerSeatId(sol), solPiId = workerSeatId(solPi), solTwinId = workerSeatId(solTwin);
-  const tools = ['edit', 'read', 'shell'];
-  const override = { runtime: 'codex', model: 'gpt-6.1-terra', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' };
-  const seats = { ...DEFAULT_SEATS_CONFIG,
-    orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'medium', tools: ['read', 'shell'] },
-    gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' },
-    // The name of a retired Pi provider is a custom model id on Codex.
-    reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'codex', model: 'antigravity-acp' },
-    workers: { ...workerSeats(custom, solPi, solTwin), [solId]: { ...newWorkerSeat(sol), tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools } },
-    pi_sub_agent_models: { explorer: 'magpie/codex/gpt-6.2-sol' },
-    routing: { ...DEFAULT_SEATS_CONFIG.routing, low_quota_explorer: { model: 'gpt-6.2-sol', effort: 'low' }, deep: routeList(solId, customId), normal: routeList(solTwinId, 'worker-astra-medium', solPiId), fast: routeList(solTwinId),
-      frontend: [{ seat: solTwinId, priority: 3 }, { seat: customId, priority: 2 }, { seat: 'worker-astra-medium', priority: 1 }] } };
-  withSeatsHome({ seats, seat_overrides: { 'gatekeeper-light': override, orchestrator: override } }, (path, env) => {
-    const original = readFileSync(path, 'utf8');
-    expect(() => migrateSeatsConfiguration(env, undefined, undefined, id => id === solId ? ['task/1'] : [])).toThrow(`${solId} (task/1)`);
-    expect(readFileSync(path, 'utf8')).toBe(original);
-    const changes: string[] = [];
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
-    const migrated = JSON.parse(readFileSync(path, 'utf8'));
-    const { pi_sub_agent_models: _oldModels, ...keptSeats } = seats;
-    const { low_quota_explorer: _oldExplorer, ...keptRouting } = seats.routing;
-    expect(migrated.seats).toEqual({ ...keptSeats,
-      gatekeeper: { ...seats.gatekeeper, model: 'magpie/codex/gpt-6.3-astra' },
-      // The Astra worker that the user already had keeps its own tools, and takes the routes of its Sol twin.
-      workers: { ...workerSeats(custom), 'worker-astra-high': { ...newWorkerSeat(sol), model: 'gpt-6.3-astra', tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools },
-        'worker-pi-astra-medium': { ...newWorkerSeat(solPi), model: 'magpie/codex/gpt-6.3-astra' } },
-      routing: { ...keptRouting, deep: routeList('worker-astra-high', customId),
-        normal: [{ seat: 'worker-astra-medium', priority: 1 }, { seat: 'worker-pi-astra-medium', priority: 3 }], fast: routeList('worker-astra-medium'),
-        frontend: [{ seat: customId, priority: 2 }, { seat: 'worker-astra-medium', priority: 1 }] } });
-    expect(migrated.seat_overrides).toEqual({ 'gatekeeper-light': { ...override, model: 'gpt-6.3-astra' }, orchestrator: override });
-    expect(changes).toContain('seats.gatekeeper.model: magpie/codex/gpt-6.2-sol is now magpie/codex/gpt-6.3-astra.');
-    expect(changes).toContain(`Worker seat ${solTwinId} had other settings than worker-astra-medium. worker-astra-medium keeps its own tools.`);
-    expect(changes.some(change => change.includes('orchestrator'))).toBe(false);
-    expect(changes).toContain('seat_overrides.gatekeeper-light.model: gpt-6.1-terra is now gpt-6.3-astra.');
-    expect(changes).toContain(`Worker seat ${solTwinId} is now worker-astra-medium, also in its routes.`);
-    expect(changes.join()).not.toContain('private-model');
-    expect(readSeatsConfiguration(env).seats.gatekeeper.model).toBe('magpie/codex/gpt-6.3-astra');
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
-  });
-});
-
-test('update names each retired worker whose settings the merged worker does not keep', () => {
-  const sol = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' } as const, terra = { ...sol, model: 'gpt-6.1-terra' } as const;
-  const [first, second] = [workerSeatId(sol), workerSeatId(terra)].sort() as [string, string];
-  const seats = { ...DEFAULT_SEATS_CONFIG, workers: { [first]: { ...newWorkerSeat(first === workerSeatId(sol) ? sol : terra), tools: ['read', 'shell'] },
-    [second]: newWorkerSeat(first === workerSeatId(sol) ? terra : sol) } };
-  withSeatsHome({ seats }, (path, env) => {
-    const changes: string[] = [];
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers).toEqual({ 'worker-astra-high': { ...newWorkerSeat({ ...sol, model: 'gpt-6.3-astra' }), tools: ['read', 'shell'] } });
-    expect(changes).toContain(`Worker seat ${second} had other settings than worker-astra-high. worker-astra-high keeps its own tools.`);
-  });
-});
-
-test('update and current settings leave retired control values unchanged for explicit Owner/PM disposition', () => {
-  const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'codex', model: 'gpt-6.2-sol', fleet: ['gatekeeper', 'explorer'], custom: 'preserve-me' };
-  const council = { foreign: 'preserve-me' };
-  const planner = { runtime: 'future-host', model: 'custom-model' };
-  const seat_overrides = { orchestrator: { runtime: 'codex', model: 'gpt-6.1-terra', instruction: 'preserve-me' }, council: { unknown: true } };
-  const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator, council, planner };
-  withSeatsHome({ seats, seat_overrides }, (path, env) => {
-    const before = readFileSync(path, 'utf8');
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(before);
-    const resolved = readSeatsConfiguration(env);
-    expect(resolved.overrides).toEqual({});
-    expect(resolved.pool_overrides).toEqual({});
-    expect(resolved.seats.gatekeeper).toEqual(DEFAULT_SEATS_CONFIG.gatekeeper);
-    expect(JSON.parse(before).seats).toMatchObject({ orchestrator, council, planner });
-  });
-});
-
-test('update removes retired Codex hyper and agy saving thresholds once, preserves other settings, and refuses malformed sections without writing', () => {
-  const home = mkdtempSync(join(tmpdir(), 'codex-hyper-migration-'));
-  try {
-    mkdirSync(join(home, '.repo-harness'));
-    const path = join(home, '.repo-harness', 'config.json');
-    const seats = { ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: null },
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, claude_saving_below_remaining: 30 } };
-    for (const threshold of [0, 50, 100]) {
-      for (const legacy of [
-        { codex_hyper_at_or_above_remaining: threshold },
-        { agy_saving_below_remaining: threshold },
-        { codex_hyper_at_or_above_remaining: threshold, agy_saving_below_remaining: 25 },
-      ]) {
-        const stored = { ...seats, routing: { ...seats.routing, ...legacy } };
-        expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-        writeFileSync(path, JSON.stringify({ seats: stored, security: { mode: 'strict' } }));
-        expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
-        const migrated = readFileSync(path, 'utf8');
-        expect(JSON.parse(migrated)).toEqual({ seats, security: { mode: 'strict' } });
-        expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
-        expect(readFileSync(path, 'utf8')).toBe(migrated);
-      }
-    }
-    for (const routing of [
-      ...[-1, 101, null, '50'].map(value => ({ ...seats.routing, codex_hyper_at_or_above_remaining: value })),
-      ...[-1, 101, null, '25'].map(value => ({ ...seats.routing, agy_saving_below_remaining: value })),
-      { ...seats.routing, codex_hyper_at_or_above_remaining: 50, agy_saving_below_remaining: '25' },
-      { ...seats.routing, agy_saving_below_remaining: 25, extra: true },
-      { ...seats.routing, codex_hyper_at_or_above_remaining: 50, claude_saving_below_remaining: -1 },
-    ]) {
-      const original = JSON.stringify({ seats: { ...seats, routing } });
-      expect(() => decodeSeatsConfig({ ...seats, routing })).toThrow('seats_config_invalid');
-      writeFileSync(path, original);
-      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow('seats_config_invalid');
-      expect(readFileSync(path, 'utf8')).toBe(original);
-    }
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('update retires fixed child-agent fields once and leaves saved seats ready for all three native launchers', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'seat-fleet-migration-'));
-  try {
-    const directory = join(home, '.repo-harness');
-    mkdirSync(directory);
-    const path = join(directory, 'config.json');
     const bun = join(home, 'bun');
     writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
     writeIdleHc(home);
-    const env = { ...sanitizedChildEnv(home), PATH: [home, process.env.PATH].filter(Boolean).join(delimiter), REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
-    const legacyFleet = ['deep-reasoner', 'deep-worker', 'explorer', 'fast-worker', 'gatekeeper', 'harness-evaluator', 'root-cause-prover'];
-    const codex = { runtime: 'codex', model: 'custom-codex-model', effort: 'low' } as const;
-    const claude = { runtime: 'claude', model: 'custom-claude-model', effort: 'high' } as const;
-    const solPi = { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: null } as const;
-    const seats = { ...ROLE_SEATS,
-      orchestrator: { ...ROLE_SEATS.orchestrator, fleet: ['gatekeeper'] },
-      'worker-neon': { ...newWorkerSeat(PI_NEON_HIGH), fleet: legacyFleet },
-      worker: { ...newWorkerSeat(codex), fleet: legacyFleet },
-      'worker-opus': { ...newWorkerSeat(claude), fleet: legacyFleet },
-      'worker-light': { ...newWorkerSeat(solPi), fleet: legacyFleet },
-      routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, important_deep: ['worker-opus'], important_fast: ['worker', 'worker-neon'],
-        simple_deep: [], simple_fast: ['worker-light', 'worker'], frontend: ['worker-neon', 'worker-opus'] },
-    };
-    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
-    const original = JSON.stringify({ agents, seats, custom: 'keep me' });
-    writeFileSync(path, original);
-    expect(() => decodeSeatsConfig(JSON.parse(readFileSync(path, 'utf8')).seats)).toThrow(SeatsConfigMigrationRequiredError);
-    const update = runGlobalRuntimeSetup({
-      sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-      syncSkill: false, hostAdapters: false, externalSkills: false, env,
-    });
-    expect(update.exitCode, update.stdout).toBe(0);
-    expect(update.steps).toContainEqual(expect.objectContaining({ step: 'migrate seats configuration', status: 'ok',
-      detail: expect.stringContaining('Wrote the migrated seat configuration. seats.worker-light.model: magpie/codex/gpt-6.2-sol is now magpie/codex/gpt-6.3-astra.') }));
-    const backup = readdirSync(directory).find(name => name.startsWith('config.json.bak-'))!;
-    expect(readFileSync(join(directory, backup), 'utf8')).toBe(original);
-    const migrated = readSeatsConfiguration(env);
-    const codexId = workerSeatId(codex);
-    const claudeId = workerSeatId(claude);
-    const movedPi = { ...solPi, model: 'magpie/codex/gpt-6.3-astra' } as const;
-    const solId = workerSeatId(movedPi);
-    const piId = workerSeatId(PI_NEON_HIGH);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...ROLE_SEATS,
-      orchestrator: seats.orchestrator,
-      workers: { ...workerSeats(codex, claude, movedPi), [piId]: newWorkerSeat(PI_NEON_HIGH) },
-      routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, deep: routeList(claudeId), normal: routeList(codexId, piId),
-        fast: routeList(solId, codexId), frontend: routeList(piId, claudeId) },
-    } });
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
-
-    const saved = { ...migrated.seats, workers: { ...migrated.seats.workers, [codexId]: { ...migrated.seats.workers[codexId]!, tools: ['edit', 'read', 'shell'] as const } } };
-    expect((await applySeatsSettings({ expected_revision: migrated.revision, seats: saved }, env)).changed_keys).toEqual([`seats.workers.${codexId}.tools`]);
-    const current = readSeatsConfiguration(env).seats;
-    expect(current).toEqual(saved);
-    const codexLaunch = buildSeatLaunch(codexId, current.workers[codexId]!, 'seats');
-    expect(codexLaunch.argv).toEqual(expect.arrayContaining(['codex', 'custom-codex-model']));
-    expect(codexLaunch.brief).not.toContain('`explorer`');
-    const claudeLaunch = buildSeatLaunch(claudeId, current.workers[claudeId]!, 'seats');
-    expect(claudeLaunch.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model']));
-    expect(claudeLaunch.argv).not.toContain('Agent(deep-reasoner)');
-    expect(claudeLaunch.brief).not.toContain('`explorer`');
-    const piSeat = current.workers[piId]!;
-    const pi = buildSeatLaunch(piId, piSeat, 'seats');
-    expect(pi.argv).toContain('pi');
-    expect(pi.argv.some(arg=>arg.startsWith('PI_SUBAGENT_EXTRA_AGENT_DIRS='))).toBe(false);
-    expect(existsSync(join(directory,'seats','pi-fleet'))).toBe(false);
-
-    // Retired role strings, including ones RH never recognized, no longer
-    // gate migration: the known obsolete field is discarded, not interpreted.
-    const legacyUnknown = JSON.stringify({ seats: { ...seats, worker: { ...seats.worker, fleet: ['fast-worker', 'unknown-role'] } } });
-    writeFileSync(path, legacyUnknown);
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
-    expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers[codexId]).not.toHaveProperty('fleet');
+    const result = runGlobalRuntimeSetup({sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
+      syncSkill: false, hostAdapters: false, externalSkills: false,
+      env: { ...sanitizedChildEnv(home), HOME: home, PATH: [home, process.env.PATH].filter(Boolean).join(delimiter), REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun }});
+    expect(result.exitCode, result.stdout).toBe(kind === 'invalid-docs' ? 1 : 0);
+    const backups = readdirSync(directory).filter(name => name.startsWith('config.json.bak-'));
+    expect(backups.length).toBe(kind === 'brainRoot' ? 1 : 0);
+    if (kind === 'brainRoot') { expect(readFileSync(join(directory, backups[0]!), 'utf8')).toBe(original); expect(JSON.parse(readFileSync(path,'utf8'))).toEqual(current); }
+    else expect(readFileSync(path, 'utf8')).toBe(original);
+    expect(result.steps.some(step => step.step === 'migrate seats configuration')).toBe(false);
   } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('update keeps one exact configuration backup for update migrations, skips unchanged files and stops on backup failure', () => {
-  const timestamp = '2026-11-17T00:00:00.000Z';
-  const clock = spyOn(Date.prototype, 'toISOString').mockReturnValue(timestamp);
-  try {
-    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold', 'malformed-docs'] as const) {
-      const home = mkdtempSync(join(tmpdir(), 'update-config-backup-'));
-      try {
-        const directory = join(home, '.repo-harness');
-        mkdirSync(directory);
-        const path = join(directory, 'config.json');
-        const backup = `${path}.bak-${timestamp.replace(/[:.]/g, '-')}-update`;
-        const base = kind === 'both' ? PI_ACP_RETIRED_SEATS : PI_ACP_SEATS;
-        const routing = kind === 'brain-only' || kind === 'unchanged' || kind === 'malformed-docs' ? base.routing
-          : kind === 'malformed-agy-threshold' ? { ...base.routing, agy_saving_below_remaining: '25' }
-          : { ...base.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
-        const seats = kind === 'both' || kind === 'backup-failure'
-          ? { ...base, routing, 'gatekeeper-fallback': undefined } : { ...base, routing };
-        const stored = kind === 'both' ? { ...seats, 'worker-neon': { ...PI_ACP_RETIRED_SEATS['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } } : seats;
-        const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z' };
-        const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
-        const original = Buffer.from(`${JSON.stringify({ seats: stored,
-          ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
-            enabled: currentAgents.enabled, uses: { docs: ['claude'], ...currentAgents.uses },
-            default_docs: kind === 'threshold-only' ? 'claude' : 'codex',
-          } } : {}),
-          ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
-          ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
-        }, null, 4)}\r\n`);
-        writeFileSync(path, original);
-        if (kind === 'malformed-agy-threshold') {
-          expect(() => decodeSeatsConfig(JSON.parse(original.toString('utf8')).seats)).toThrow('seats_config_invalid');
-        }
-        if (kind === 'backup-failure') mkdirSync(backup);
-        const bun = join(home, 'bun');
-        writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-        writeIdleHc(home);
-        const runUpdate = () => runGlobalRuntimeSetup({
-          sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-          syncSkill: false, hostAdapters: false, externalSkills: false,
-          env: { ...sanitizedChildEnv(home), HOME: home, PATH: [home, process.env.PATH].filter(Boolean).join(delimiter), REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun },
-        });
-        const result = runUpdate();
-        const backups = readdirSync(directory).filter(name => name.startsWith('config.json.bak-'));
-        if (kind === 'backup-failure') {
-          expect(result.exitCode).toBe(1);
-          expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed' });
-          expect(result.steps.at(-1)?.detail).toContain(backup);
-          expect(result.steps.at(-1)?.detail).toContain('retry');
-          expect(readFileSync(path)).toEqual(original);
-          expect(lstatSync(backup).isDirectory()).toBe(true);
-          continue;
-        }
-        if (kind === 'malformed-docs') {
-          expect(result.exitCode).toBe(1);
-          expect(result.steps.at(-1)).toMatchObject({ step: 'remove retired docs host settings', status: 'failed' });
-          expect(readFileSync(path)).toEqual(original);
-          expect(backups).toEqual([]);
-          continue;
-        }
-        if (kind === 'malformed-agy-threshold') {
-          expect(result.exitCode).toBe(1);
-          expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid: seats.routing.agy_saving_below_remaining' });
-          expect(readFileSync(path)).toEqual(original);
-          expect(backups).toEqual([]);
-          continue;
-        }
-        expect(result.steps.find(step => step.step === 'migrate seats configuration')?.status, result.stdout).toBe(kind === 'both' || kind === 'threshold-only' ? 'ok' : 'skipped');
-        expect(result.steps.find(step => step.step === 'remove the retired brainRoot configuration key')?.status).toBe(kind === 'unchanged' || kind === 'threshold-only' ? 'skipped' : 'ok');
-        expect(backups).toEqual(kind === 'unchanged' ? [] : [backup.slice(directory.length + 1)]);
-        if (kind === 'unchanged') expect(readFileSync(path)).toEqual(original);
-        else {
-          expect(readFileSync(backup)).toEqual(original);
-          expect(result.stdout).toContain(backup);
-          expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
-            ...(kind === 'threshold-only' ? { agents: currentAgents } : {}),
-            ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
-          });
-          if (kind === 'threshold-only') {
-            expect(result.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('ok');
-            const migratedBytes = readFileSync(path);
-            const rerun = runUpdate();
-            expect(rerun.exitCode, rerun.stdout).toBe(0);
-            expect(rerun.steps.find(step => step.step === 'migrate seats configuration')?.status).toBe('skipped');
-            expect(rerun.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('skipped');
-            expect(readFileSync(path)).toEqual(migratedBytes);
-            expect(readdirSync(directory).filter(name => name.startsWith('config.json.bak-'))).toEqual(backups);
-          }
-        }
-      } finally { rmSync(home, { recursive: true, force: true }); }
-    }
-  } finally { clock.mockRestore(); }
 });
 
 // An explicit list never grows, so a host `pi` on the developer PATH cannot change the recorded selection.
@@ -3557,7 +3129,7 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(result.exitCode).toBe(0);
     const step = rulesStep(result);
     expect(step?.status).toBe('skipped');
-    expect(step?.detail).toContain(`skipped-legacy:${path} (legacy repo-harness rules without markers; run \`rh update --report-language follow|zh-CN|en\``);
+    expect(step?.detail).toContain(`skipped-not-opted-in:${path}`);
     expect(step?.detail).toContain(`skipped-language:${claudePath} (no readable reporting language in the block or ledger; run \`rh update --report-language`);
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
     expect(readFileSync(claudePath, 'utf-8')).toBe(unrecorded);
@@ -3655,22 +3227,10 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(readFileSync(path, 'utf-8')).toBe(`${mixedLegacy}\n## Added later\n`);
   }));
 
-  test.skipIf(process.getuid?.() === 0)('a failed vault copy before a legacy migration leaves the rules file unwritten and stops update', () => withRulesRuntime(({ home, path, run }) => {
+  test('unmarked user prose appends without a recovery copy', () => withRulesRuntime(({ home, path, run }) => {
     writeFileSync(path, mixedLegacy);
-    mkdirSync(vaultDir(home), { recursive: true });
-    chmodSync(vaultDir(home), 0o500);
-    try {
-      const applied = applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home);
-      expect(applied.status).toBe('failed');
-      expect(applied.detail).toStartWith(`failed:${path} (EACCES`);
-      // In update mode the failed refresh is the last step: no later host write and no user-file notice run.
-      const update = run('en');
-      expect(update.exitCode).toBe(1);
-      expect(update.steps.at(-1)).toMatchObject({ step: 'refresh global working rules', status: 'failed' });
-    } finally {
-      chmodSync(vaultDir(home), 0o700);
-    }
-    expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
+    expect(run('en').exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).toStartWith(mixedLegacy);
   }));
 
   test('a failed install transaction restores both rules files, also a linked target with an adopted block', () => withRulesRuntime(({ home, path }) => {
@@ -3705,66 +3265,24 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(lstatSync(path).isSymbolicLink()).toBe(true);
   }));
 
-  test('a valid block with a released section outside it: the whole file goes to the vault before the migration, and a revert gives it back', () => withRulesRuntime(({ home, path }) => {
+  test('a managed block refresh preserves unmarked user prose', () => withRulesRuntime(({ home, path }) => {
     const block = renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' });
-    const original = `${userBefore}${block}\n${released.get('## Progressive Due Diligence')}\n\n${userAfter}`;
-    const claudePath = join(home, '.claude', 'CLAUDE.md');
-    const target = join(home, 'dotfiles-CLAUDE.md');
-    mkdirSync(join(home, '.claude'), { recursive: true });
+    const outside = `\n${released.get('## Progressive Due Diligence')}\n\n${userAfter}`;
+    const original = `${userBefore}${block}${outside}`;
     writeFileSync(path, original);
-    writeFileSync(target, original);
-    symlinkSync(target, claudePath);
-    expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex', 'claude'], 'en'), home).status).toBe('ok');
-    const ledger = JSON.parse(readFileSync(join(home, '.repo-harness', 'config', 'ledger.json'), 'utf8'));
-    for (const file of [path, target]) {
-      expect(readFileSync(file, 'utf8'), file).not.toBe(original);
-      const backup = String(ledger.files[realpathSync(file)].backup).replace('sha256:', '');
-      expect(readFileSync(join(vaultDir(home), backup), 'utf8'), file).toBe(original);
-    }
-    expect(openHostConfigGate({ env: { HOME: home } }).revert([path, claudePath]).map((entry) => entry.action)).toEqual(['text_removed', 'text_removed']);
-    for (const file of [path, target]) expect(readFileSync(file, 'utf8'), file).toBe(original);
-    expect(lstatSync(claudePath).isSymbolicLink()).toBe(true);
-    if (process.getuid?.() === 0) return;
-    // No vault copy, no migration.
-    const other = `${original}## Later\n`;
-    writeFileSync(path, other);
-    chmodSync(vaultDir(home), 0o500);
-    try { expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home).status).toBe('failed'); }
-    finally { chmodSync(vaultDir(home), 0o700); }
-    expect(readFileSync(path, 'utf8')).toBe(other);
+    expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home).status).toBe('ok');
+    expect(readFileSync(path, 'utf8')).toContain(outside.trimEnd());
+    expect(readFileSync(path, 'utf8')).toStartWith(userBefore);
   }));
 
-  test('a flag migrates the legacy span, keeps every user section, and a second update is a no-op', () => withRulesRuntime(({ home, path, run }) => {
+  test('explicit language appends current rules without rewriting user prose; refresh is a no-op', () => withRulesRuntime(({ path, run }) => {
     writeFileSync(path, mixedLegacy);
-    const migrated = run('zh-CN');
-    expect(migrated.exitCode).toBe(0);
-    expect(rulesStep(migrated)).toMatchObject({
-      status: 'ok',
-      detail: `migrated-legacy:${path} (replaced: Global Working Rules, Sufficiency and Stop Boundaries, Progressive Due Diligence; kept user sections: Model Routing, Herdr 跨 harness 协作, Disk hygiene on the Mac mini)`,
-    });
-    const block = renderGlobalRulesBlock(ROOT, { preset: 'zh-CN', instruction: 'Use Chinese to report to user.' });
-    const expected = `${userBefore}${block}\n${userBetween}${userAfter}\n${workflow}`;
-    const content = readFileSync(path, 'utf-8');
-    expect(content).toBe(expected);
-    for (const removed of ['Rule 0: old wording.', 'Old stop rule.', '### P1: Architecture Map', 'Old map rule.']) {
-      expect(content).not.toContain(removed);
-    }
-
-    const again = run();
-    expect(again.exitCode).toBe(0);
-    expect(rulesStep(again)).toMatchObject({ status: 'ok', detail: `unchanged:${path}` });
-    expect(readFileSync(path, 'utf-8')).toBe(expected);
-
-    // The migration took out text with no ledger record, so the vault holds the file before it and a revert puts it back.
-    expect(openHostConfigGate({ env: { ...process.env, HOME: home } }).revert([path])).toEqual([{ path, action: 'text_removed', baseline: 'proved' }]);
-    expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
-
-    const edited = expected.replace('Rule 0:', 'Old rule 0:');
-    writeFileSync(path, edited);
-    const refresh = rulesStep(run('en'));
-    expect(refresh).toMatchObject({ status: 'ok', detail: expect.stringContaining(`replaced-edited:${path}`) });
-    expect(readFileSync(refresh!.detail!.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
-    expect(readFileSync(path, 'utf8')).toBe(expected);
+    expect(run('zh-CN').exitCode).toBe(0);
+    const installed = readFileSync(path, 'utf8');
+    expect(installed).toStartWith(mixedLegacy);
+    expect(inspectGlobalContext(installed, ROOT).language?.preset).toBe('zh-CN');
+    expect(run().exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(installed);
   }), 60_000);
 
   test('install also refreshes a released block', () => withRulesRuntime(({ path, run }) => {

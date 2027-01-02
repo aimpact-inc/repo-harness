@@ -7,14 +7,11 @@
 export const OPERATOR_REPOSITORIES_KIND = 'operator_repositories' as const;
 export const OPERATOR_REPOSITORIES_PROTOCOL = 1 as const;
 
-export type OperatorRepositoryAccessMode = 'read_only' | 'read_write';
-
 export interface OperatorRepositoryV1 {
   /** Registry id (`repo_` + 16 hex). */
   readonly repository_id: string;
   /** The basename of the registered root; the root itself stays on the server. */
   readonly display_name: string;
-  readonly access_mode: OperatorRepositoryAccessMode;
 }
 
 export interface OperatorRepositoriesV1 {
@@ -46,12 +43,11 @@ function exactRecord(value: unknown, keys: readonly string[]): Record<string, un
 }
 
 function decodeRepository(value: unknown): OperatorRepositoryV1 {
-  const record = exactRecord(value, ['repository_id', 'display_name', 'access_mode']);
-  const { repository_id: id, display_name: name, access_mode: access } = record;
+  const record = exactRecord(value, ['repository_id', 'display_name']);
+  const { repository_id: id, display_name: name } = record;
   if (typeof id !== 'string' || !REPOSITORY_ID.test(id)) invalid();
   if (typeof name !== 'string' || name.length === 0) invalid();
-  if (access !== 'read_only' && access !== 'read_write') invalid();
-  return Object.freeze({ repository_id: id, display_name: name, access_mode: access });
+  return Object.freeze({ repository_id: id, display_name: name });
 }
 
 /** Refuse any other protocol, kind or field at the browser boundary. */

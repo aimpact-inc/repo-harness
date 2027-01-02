@@ -15,7 +15,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "
 
 /** A durable queue fixture with FIFO processing and exact request-ID readback after a lost admission response. */
 export function fixturePm(board: Signal<string>, goalAccepted = false,
-  mailboxRoute: PmMailboxRouteStatus = {state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0},
+  mailboxRoute: PmMailboxRouteStatus = {state:"logical_active"},
   beforeSend?: (text:string)=>Promise<void>): PmChatPorts {
   let rows: readonly PmThreadEntry[] = [];
   let requestCount = 0;

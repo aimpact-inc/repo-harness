@@ -18,6 +18,9 @@ import { ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, currentSeatsConfig, newWorkerSeat
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { repositoryCreateWriteRoute } from '../../src/effects/operator/repository-open-route';
+import { OPERATOR_PROJECT_CREATE_PATH, validLocalProjectName } from '../../src/core/operator/project-create';
+import { PM_DEFAULT_BRAIN_PATH, decodePmDefaultBrainDiscovery } from '../../src/core/operator/pm-default-brain';
 import { readSeatOverridesSettings, readSeatsSettings, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { readAgyInstallation } from '../../src/effects/board/host-catalog-reader';
@@ -25,12 +28,11 @@ import { setSeat } from '../../src/cli/commands/seats';
 import { agyEnvironment, agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seats-dispatch/seat-routing';
-import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { decodeMachineLoadAnswer, decodeMachinesReport, OPERATOR_MACHINES_PATH } from '../../src/core/operator/machines';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
-import { repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
+import { repoHarnessRepoIdFor, canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot } from '../../src/effects/repo-registry';
 import { renderGlobalRulesBlock, renderHarnessWorkflowBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { createOperatorLanguageSettings } from '../../src/cli/commands/operator-actions';
 import { reportingLanguageWriteRoute } from '../../src/effects/operator/language-settings-route';
@@ -58,6 +60,7 @@ interface Harness {
   readonly harnessHome: string;
   readonly configPath: string;
   readonly writeToken: string;
+  readonly env: NodeJS.ProcessEnv;
   cache: AgentRuntimesCacheV1;
 }
 
@@ -77,9 +80,10 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
     writeFileSync(configPath, typeof config === 'string' ? config : `${JSON.stringify(config, null, 2)}\n`);
   }
   const state: { cache: AgentRuntimesCacheV1 } = { cache: { status: 'ready', probe: PROBE } };
+  const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: harnessHome };
   const server = await startOperatorServer({
     port: 0,
-    env: { HOME: home, REPO_HARNESS_HOME: harnessHome },
+    env,
     language_settings: createOperatorLanguageSettings({ HOME: home, REPO_HARNESS_HOME: harnessHome }, sourceRoot),
     read_agent_runtimes: () => state.cache,
     read_quota: readQuota,
@@ -89,7 +93,7 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
     await server.close();
     for (const path of [home, harnessHome]) rmSync(path, { recursive: true, force: true });
   });
-  return Object.defineProperty({ server, home, harnessHome, configPath, writeToken: server.write_token } as Harness, 'cache', {
+  return Object.defineProperty({ server, home, harnessHome, configPath, writeToken: server.write_token, env } as Harness, 'cache', {
     get: () => state.cache, set: (value: AgentRuntimesCacheV1) => { state.cache = value; },
   });
 }
@@ -127,7 +131,7 @@ describe('open repository route', () => {
     return root;
   }
 
-  test('POST registers an adopted folder read-only, and a second open keeps the row', async () => {
+  test('POST registers an Owner selected adopted folder writable, and a second open keeps the row', async () => {
     const h = await startHarness(undefined, undefined, undefined, {
       docs_collector: true, direction_collector: true, architecture_map_collector: true, on_demand_collectors: true,
     });
@@ -142,7 +146,7 @@ describe('open repository route', () => {
     const registry = join(h.harnessHome, 'registered-repos.json');
     const id = repoHarnessRepoIdFor(root);
     expect(await open(h, { path: root })).toEqual({ status: 200, body: { repository_id: id } });
-    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing', access_mode: 'read_only' }]);
+    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing' }]);
     // The board and the collectors read the registry on their own cycles; the new repository must not be refused until then.
     for (const path of ['board/seats', 'board/parents', 'docs/tree', 'direction', 'feature-tree', 'architecture/map']) {
       const response = await fetch(`${h.server.url}/api/v1/repositories/${id}/${path}`);
@@ -164,6 +168,101 @@ describe('open repository route', () => {
     const damaged = await open(h, { path: folder(h, 'existing', true) });
     expect([damaged.status, damaged.body.error.code]).toEqual([503, 'registry_unavailable']);
     expect(readFileSync(registry, 'utf8')).toBe('{ damaged');
+  });
+});
+
+describe('local project create route', () => {
+  const create = async (h: Harness, body: object, requestId = randomUUID(), authenticated = true) => {
+    const response = await fetch(`${h.server.url}${OPERATOR_PROJECT_CREATE_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(authenticated ? { 'X-Repo-Harness-Write-Token': h.writeToken } : {}) },
+      body: JSON.stringify({ request_id: requestId, ...body }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  test('creates a new local main Git root, adopts/registers it and replays the same receipt without recreating', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), name = 'new-app', root = join(parent, name);
+    const requestId = randomUUID();
+    const response = await create(h, { parent, name }, requestId);
+    const id = repoHarnessRepoIdFor(root);
+    expect(response).toEqual({ status: 200, body: { path: root, repository_id: id } });
+    expect(execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()).toBe('refs/heads/main');
+    expect(execFileSync('git', ['remote'], { cwd: root, encoding: 'utf8' })).toBe('');
+    expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
+    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name }]);
+    const auth=readRepoHarnessRegistryStrictSnapshot({env:h.env}).authorizationRevision;
+    expect(auth).toBeGreaterThan(0);
+    const pmRead=await fetch(h.server.url+PM_DEFAULT_BRAIN_PATH+'/read',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:'{}'});
+    expect(pmRead.status).toBe(200);
+    expect(decodePmDefaultBrainDiscovery(await pmRead.json())).toEqual({revision:'absent',brain:null,choices:[],runtimes:[]});
+    // Probe the actual native adapter with a fixture executable, not a fake HTTP inventory. No model prompt or quota use.
+    // Windows native Pi launch differs; its model-discovery adapter has separate platform coverage.
+    if(process.platform!=='win32'){
+      const bin=join(h.harnessHome,'pi');
+      writeFileSync(bin,"#!/bin/sh\nprintf '%s\\n' 'provider model context max-out thinking images' 'example model-1 100K 8K yes no'\n",{mode:0o755});
+      h.env.PATH=h.harnessHome;
+      try{
+        // This read exercises loadOarProcessBundle and the actual adapter listing.
+        const discovered=await fetch(h.server.url+PM_DEFAULT_BRAIN_PATH+'/read',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:'{"discover_brains":true}'});
+        expect(discovered.status).toBe(200);
+        const inventory=decodePmDefaultBrainDiscovery(await discovered.json());
+        expect(inventory.choices).toContainEqual({harness:'pi',model:'example/model-1',preferred:false});
+        expect(inventory.runtimes).toContainEqual({harness:'pi',installation:'installed',pm_connectable:true,seat_runtime:'pi',seat_models:['example/model-1']});
+      }finally{delete h.env.PATH;}
+    }
+    writeFileSync(join(root, 'mine.txt'), 'keep');
+    expect(await create(h, { parent, name }, requestId)).toEqual(response);
+    expect(readRepoHarnessRegistryStrictSnapshot({env:h.env}).authorizationRevision).toBe(auth);
+    expect((await create(h, { parent, name })).body.error.code).toBe('repository_create_exists');
+    expect(readFileSync(join(root, 'mine.txt'), 'utf8')).toBe('keep');
+  });
+  test('rejects unsafe names, unauthenticated writes, file or directory collisions and missing parents before modifying them', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), existing = join(parent, 'existing');
+    mkdirSync(existing);
+    writeFileSync(join(existing, 'mine.txt'), 'keep');
+    writeFileSync(join(parent, 'file'), 'keep');
+    for (const name of ['', '..', '../escape', 'sub/dir', 'sub\\dir', 'con', 'nul.txt', 'project.', 'a'.repeat(81)]) {
+      expect(validLocalProjectName(name)).toBe(false);
+      expect((await create(h, { parent, name })).status).toBe(400);
+    }
+    expect((await create(h, { parent, name: 'unauth' }, randomUUID(), false)).status).toBe(403);
+    expect(existsSync(join(parent, 'unauth'))).toBe(false);
+    for (const name of ['existing', 'file']) expect((await create(h, { parent, name })).body.error.code).toBe('repository_create_exists');
+    expect((await create(h, { parent: join(parent, 'missing'), name: 'child' })).body.error.code).toBe('repository_create_parent');
+    expect(readdirSync(existing)).toEqual(['mine.txt']);
+    expect(readFileSync(join(parent, 'file'), 'utf8')).toBe('keep');
+    expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
+  });
+  test('an existing registration is not silently recreated even if its folder is missing', async () => {
+    const h = await startHarness();
+    const parent=canonicalRepoPath(h.home), name='retired-local', root=join(parent,name);
+    mkdirSync(root);
+    execFileSync('git',['init','--quiet','--initial-branch=main'],{cwd:root});
+    mkdirSync(join(root,'.ai','harness'),{recursive:true});
+    writeFileSync(join(root,'.ai','harness','policy.json'),'{}');
+    const opened=await fetch(h.server.url+'/api/v1/repositories/open',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:JSON.stringify({request_id:randomUUID(),path:root})});
+    expect(opened.status).toBe(200);
+    const id=repoHarnessRepoIdFor(root);
+    const before=readRepoHarnessRegistryStrictSnapshot({env:h.env});
+    expect(before.repos.find(repo=>repo.id===id)?.path).toBe(root);
+    rmSync(root,{recursive:true,force:true});
+    expect((await create(h,{parent,name})).body.error.code).toBe('repository_create_exists');
+    expect(existsSync(root)).toBe(false);
+    expect(readRepoHarnessRegistryStrictSnapshot({env:h.env})).toEqual(before);
+  });
+  test('a failed Git initialization keeps the new folder and does not pretend registration succeeded', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), name = 'incomplete', root = join(parent, name);
+    const route = repositoryCreateWriteRoute({ HOME: h.home, REPO_HARNESS_HOME: h.harnessHome,
+      REPO_HARNESS_GIT_BIN: join(parent, 'missing-git-executable') }, () => { throw new Error('unexpected registration'); });
+    const result = await route.decode({ parent, name }, []).execute(randomUUID());
+    expect(result).toMatchObject({ status: 422, body: { error: { code: 'repository_create_incomplete' } } });
+    expect(readdirSync(root)).toEqual([]);
+    expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
+    await expect(route.decode({ parent, name }, []).execute(randomUUID())).rejects.toMatchObject({ code: 'repository_create_exists' });
+    expect(existsSync(root)).toBe(true);
   });
 });
 
@@ -189,7 +288,7 @@ describe('repository setup route', () => {
     expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
     expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('mine\n');
     const { repositories } = await (await fetch(`${h.server.url}/api/v1/repositories`)).json();
-    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain', access_mode: 'read_only' }]);
+    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain' }]);
   });
 
   test('POST reports the cause of a failed setup, and a retry runs the failed check again', async () => {
@@ -256,7 +355,7 @@ describe('language settings routes', () => {
     mkdirSync(join(root, '.ai', 'harness'), { recursive: true });
     const id = repoHarnessRepoIdFor(root);
     writeFileSync(join(h.harnessHome, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1,
-      repos: [{ id, path: root, accessMode: 'read_only', source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
+      repos: [{ id, path: root, source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
     return { path: `/api/v1/repositories/${id}/documentation-language`, policy: join(root, '.ai', 'harness', 'policy.json') };
   }
 
@@ -1008,10 +1107,10 @@ describe('seat settings contract without transport', () => {
     }
   });
 
-  test('old stored sections require update and GET exposes all seats and routing ranges', async () => {
+  test('old stored sections require explicit clean reinstall and GET exposes all seats and routing ranges', async () => {
     const original = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER };
-    expect(() => decodeSeatsConfig(original)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required', next_action: 'rh update' }));
-    expect(SEATS_CONFIGURATION_FAILURES.seats_config_migration_required.next_action).toBe('rh update');
+    expect(() => decodeSeatsConfig(original)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required', next_action: 'rh install --clean-reinstall' }));
+    expect(SEATS_CONFIGURATION_FAILURES.seats_config_migration_required.next_action).toBe('rh install --clean-reinstall');
     expect(() => decodeSeatsConfig({ ...original, extra: {} })).toThrow('seats_config_invalid');
     expect(() => decodeSeatsConfig({ worker: original.worker })).toThrow(expect.objectContaining({ code: "seats_config_migration_required" }));
     const home = mkdtempSync(join(tmpdir(), 'seats-contract-'));
@@ -1044,20 +1143,11 @@ describe('seat settings contract without transport', () => {
     mkdirSync(join(home, '.repo-harness'));
     const path = join(home, '.repo-harness', 'config.json');
     const agents = { ...PANE_AGENTS, enabled: ['claude', 'codex'] };
-    const originalSeats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER, 'worker-light': RETIRED_LIGHT };
+    const STORED = workerSeatId(RETIRED_WORKER);
+    const originalSeats = { ...DEFAULT_SEATS_CONFIG, workers: { ...only(RETIRED_WORKER), [HELIUM]: RETIRED_LIGHT }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(STORED), fast: routeList(HELIUM, STORED) } };
     writeFileSync(path, JSON.stringify({ agents, security: { mode: 'strict' }, seats: originalSeats }));
     const env = { HOME: home };
-    await expect(readSeatsSettings(env)).rejects.toMatchObject({ code: 'seats_config_migration_required' });
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(true);
-    const migratedBytes = readFileSync(path, 'utf8');
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(false);
-    expect(readFileSync(path, 'utf8')).toBe(migratedBytes);
-    const before = (await readSeatsSettings(env));
-    const decoded = decodeSeatsConfig(JSON.parse(migratedBytes).seats);
-    const STORED = workerSeatId(RETIRED_WORKER);
-    expect(decoded.orchestrator).toEqual(originalSeats.orchestrator);
-    expect(decoded.workers).toEqual({ ...only(RETIRED_WORKER), [HELIUM]: RETIRED_LIGHT });
-    expect(decoded.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(STORED), fast: routeList(HELIUM, STORED) });
+    const before = await readSeatsSettings(env);
     const routing: SeatRoutingV1 = { ...before.config.routing, claude_saving_below_remaining: 30, claude_hyper_at_or_above_remaining: 60, codex_credit_mode: 'review', codex_credit_floor: 2000,
       normal: routeList(OPUS_HIGH, STORED), fast: routeList(ASTRA_HIGH, STORED), frontend: routeList(OPUS_HIGH) };
     const { revision: _revision, ...storedSection } = before.config;
@@ -1074,23 +1164,7 @@ describe('seat settings contract without transport', () => {
       'seats.routing.codex_credit_mode', 'seats.routing.codex_credit_floor'] });
     const after = (await readSeatsSettings(env));
     expect(after.config).toEqual({ revision: sha256(path), ...section });
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, security: { mode: 'strict' }, seats: { ...section, orchestrator: decoded.orchestrator } });
-  });
-
-  test('the update migration refuses invalid sections without writing', () => {
-    const home = mkdtempSync(join(tmpdir(), 'seats-migration-'));
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-    mkdirSync(join(home, '.repo-harness'));
-    const path = join(home, '.repo-harness', 'config.json');
-    for (const seats of [
-      { orchestrator: {}, worker: { ...RETIRED_WORKER, runtime: 'unknown-active-runtime' } },
-      { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: RETIRED_WORKER, extra: {} },
-    ]) {
-      const original = JSON.stringify({ seats });
-      writeFileSync(path, original);
-      expect(() => migrateSeatsConfiguration({ HOME: home }, undefined, undefined, () => [])).toThrow('seats_config_invalid');
-      expect(readFileSync(path, 'utf8')).toBe(original);
-    }
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, security: { mode: 'strict' }, seats: { ...section, orchestrator: originalSeats.orchestrator, council: originalSeats.council } });
   });
 
   test('routing accepts percent thresholds and the credit mode range and rejects old stored fields on save', () => {
@@ -1188,31 +1262,6 @@ describe('seat settings routes', () => {
     expect(readSeatsConfiguration(env).seats.reviewer.model).toBe('gpt-6.3-astra');
   });
 
-  test.each([
-    ['codex', 'gpt-6.2-sol'], ['pi', 'magpie/codex/gpt-6.2-sol'],
-  ] as const)('upgrades a saved %s worker and removes gatekeeper-deep in one migration', async (runtime, model) => {
-    const worker = { ...RETIRED_WORKER, runtime, model };
-    const moved = { ...worker, model: runtime === 'pi' ? 'magpie/codex/gpt-6.3-astra' : 'gpt-6.3-astra' };
-    const id = workerSeatId(moved);
-    const { workers: _workers, routing: _routing, ...roles } = DEFAULT_SEATS_CONFIG;
-    const harness = await startHarness({ agents: ALL_PANE_AGENTS, seats: {
-      ...roles, worker,
-      'gatekeeper-deep': { ...DEFAULT_SEATS_CONFIG.gatekeeper, model: 'gpt-6.2-sol' },
-    } });
-    const env = { HOME: harness.home };
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(true);
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).seats).toEqual({
-      ...DEFAULT_SEATS_CONFIG, workers: { [id]: moved }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(id), fast: routeList(id) },
-    });
-    expect(migrateSeatsConfiguration(env, undefined, undefined, () => [])).toBe(false);
-
-    const { revision, ...section } = (await seats(harness)).config;
-    expect(section.workers[id]).toEqual(moved);
-    const saved = await post(harness, { expected_revision: revision, seats: section }, 'seats');
-    expect(saved.status).toBe(200);
-    expect((await seats(harness)).config.workers[id]).toEqual(moved);
-  });
-
   test('saves agy on all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-helium', efforts: ['high', 'xhigh'] }]);
@@ -1284,16 +1333,14 @@ describe('seat settings routes', () => {
     expect(sha256(harness.configPath)).toBe(revision);
   });
 
-  test('read-only agy workers of the retired shape survive update without silent edits and allow unrelated saves and explicit edit opt-in', async () => {
+  test('current read-only agy workers retain tools through unrelated saves and explicit edit opt-in', async () => {
     const readOnly = ['net', 'read', 'shell'] as const;
     const neonSeat = { runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: readOnly } as const satisfies SeatConfigV1;
     const lightSeat = { ...neonSeat, model: 'gemini-helium-xhigh' } as const;
     const harness = await startHarness({
       agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] },
-      seats: { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, 'worker-neon': neonSeat, 'worker-light': lightSeat },
+      seats: { ...DEFAULT_SEATS_CONFIG, workers: { [NEON_AGY]: neonSeat, [HELIUM]: lightSeat }, routing: { ...DEFAULT_SEATS_CONFIG.routing, normal: routeList(NEON_AGY), fast: routeList(HELIUM) } },
     });
-    // rh update must not fail or silently add edit/gh to read-only agy worker seats.
-    expect(migrateSeatsConfiguration({ HOME: harness.home }, undefined, undefined, () => [])).toBe(true);
 
     const read = await seats(harness);
     expect(read.config.workers).toEqual({ [NEON_AGY]: neonSeat, [HELIUM]: lightSeat });

@@ -329,7 +329,10 @@ describe("NSH desktop shell rendering", () => {
 
   test("renders shell, navigates across workspaces, and switches locale/theme", async () => {
     // The window's minimum size (nsh.json `window.minSize`): the narrowest title bar the console has.
-    const app = await open("./test-entries/ReadyShell.tsx", { width: 920, height: 620 });
+    const app = await open("./test-entries/ReadyShell.tsx", {
+      width: 920, height: 620,
+      network: { "http://127.0.0.1:43210/api/v1/repositories": { status: 503, body: {} } },
+    });
     expect(app.shows("id:console-shell")).toBe(true);
     expect(app.shows("id:nav-item-system")).toBe(false);
     expect(app.shows("id:nav-item-tests")).toBe(false);
@@ -348,7 +351,14 @@ describe("NSH desktop shell rendering", () => {
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);
     await app.press("id:nav-item-chat");
-    expect(app.shows("id:conversation-no-repository")).toBe(true);
+    // The registry is unavailable in this shell smoke test, not known empty.
+    // Selected-repository PM and explicit Worker Threads are covered with real
+    // registry fixtures in Conversation.test.tsx and NavRail.test.tsx.
+    await app.waitFor("id:project-pm-unavailable");
+    expect(app.texts()).toContain(translate("en","pm.unread"));
+    expect(app.shows("id:project-pm-page")).toBe(false);
+    expect(app.shows("id:whiteboard-no-repository")).toBe(false);
+    expect(app.shows("id:conversation-page")).toBe(false);
 
     await app.press("id:locale-toggle");
     expect(app.texts()).toContain("文档");

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,6 @@ import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox
 import type { VerifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { noteCandidates, noteFingerprint, verifiedDuePmNote } from '../../src/effects/operator/pm-note-wake';
-import { readLegacyPmHistoryEvidence } from '../../src/effects/operator/legacy-pm-history';
 import { shortQuote } from '../../src/core/operator/pm-chat';
 import { operatorStateDir } from '../../src/effects/operator/write-audit';
 
@@ -24,7 +24,7 @@ function fixture() {
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), GH_REPO: 'other/repo' };
   const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
   const world = { body: original, issue: 41, current: true, fact: 'true', unavailable: false, change: null as (() => void) | null };
-  const project: VerifiedPmInputScope = { registration_id: 'repo_fixture', github: 'owner/repo', default_branch: 'main', checkout: '/fixture', brains: [], scope,
+  const project: VerifiedPmInputScope = {kind:'github', registration_id: 'repo_fixture', github: 'owner/repo', default_branch: 'main', checkout: '/fixture', brains: [], scope,
     withCurrent(action) { return world.current ? action(scope) : null; },
     async readObservationCurrent(read) { return world.current ? read(scope) : null; } };
   const run: DevActivityProcessRunner = async (_command, argv, options) => {
@@ -93,45 +93,30 @@ test('same source is one durable note receipt across retry/restart/config and cl
   } finally { store.close(); rmSync(f.home, { recursive: true, force: true }); }
 });
 
-test('one bounded legacy recovery hold does not copy old notes or infer completion from file absence',()=>{
+test('current canonical note intake ignores retired history files and preserves their bytes',()=>{
   const f=fixture(),db=join(f.home,'mail.sqlite');let store=new MailboxStore(db);
-  try{
+  try {
     const note=readBoardText(original).notes[0]!;
     const source={source:'note' as const,board_issue:41,note_id:note.id,note_sha256:noteFingerprint(note)};
     const directory=join(operatorStateDir(f.env),'pm-chat','repo_fixture','owner__repo');
     mkdirSync(directory,{recursive:true});const file=join(directory,'turns.json');
-    const read=()=>readLegacyPmHistoryEvidence(f.project,f.env);
-    expect(read()?.state).toBe('absent');
-    writeFileSync(file,'{bad json');expect(read()).toBeNull();
-    const turn={turn_id:randomUUID(),at:now,source:'note',quotes:[shortQuote({id:note.id,title:note.text})],
-      prompt:note.text,state:'running',reply:'',tool:null,changes:[]};
-    writeFileSync(file,JSON.stringify([turn]));expect(read()).toBeNull();
-    writeFileSync(file,JSON.stringify([{...turn,state:'failed',effect_status:'unknown'}]));expect(read()).toBeNull();
-    const originalBytes=JSON.stringify([{...turn,state:'failed'}]);writeFileSync(file,originalBytes);
-    expect(read()?.state).toBe('present');
-    expect(JSON.stringify(read())).not.toContain(note.text);
-    expect(store.activatePmInbox(f.scope,now,true)).toBe(true);
-    expect(store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBe(true);
-    expect(store.hasPmNote(f.scope,source)).toBe(false); // no synthetic history receipt
-    expect(store.acceptPmCanonicalNote(f.scope,source,now)).toBeNull();
-    expect(readFileSync(file,'utf8')).toBe(originalBytes);
-    store.close();store=new MailboxStore(db);
-    rmSync(file); // isolated historical fixture; raw absence cannot discharge the hold
-    expect(store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBe(true);
-    expect(store.acceptPmCanonicalNote(f.scope,source,now)).toBeNull();
-    const settle=(text:string,distillation:import('../../src/core/board/pm-input-result').PmInputDistillation)=>{
-      const id=randomUUID();expect(store.acceptPmInput(f.scope,id,canonicalize({text,quotes:[]}),now)).not.toBeNull();
-      const row=store.claimPmInput(f.scope,randomUUID(),now)!;expect(row.request_id).toBe(id);
-      expect(store.settlePmInput(f.scope,id,row.attempt_id!,{state:'completed',reply:'checked',cleanup:'confirmed',effects:{kind:'none'},distillation},now)).toBe(true);
-    };
-    settle('other owner words',{kind:'no_change'});
-    expect(store.acceptPmCanonicalNote(f.scope,source,now)).toBeNull();
-    settle(LEGACY_PM_RECOVERY_PROMPT,{kind:'pending',reason:'record_missing_or_mismatch',references:[]});
-    expect(store.acceptPmCanonicalNote(f.scope,source,now)).toBeNull();
-    settle(LEGACY_PM_RECOVERY_PROMPT,{kind:'verified',references:['https://github.com/owner/repo/issues/41#issuecomment-8']});
-    expect(store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBeUndefined();
+    writeFileSync(file,'unreadable historical data');
+    expect(store.activatePmInbox(f.scope,now)).toBe(true);
+    expect(store.readPmMailboxRoute(f.scope).state).toBe('logical_active');
+    // Current v2 installations may already contain unused old columns. Preserve
+    // their historical bytes; they must not hold new canonical NOTE input.
+    store.close();
+    const prior=new Database(db);prior.exec("ALTER TABLE pm_inboxes ADD COLUMN legacy_recovery_pending INTEGER NOT NULL DEFAULT 1; ALTER TABLE pm_inboxes ADD COLUMN cutover_receipt TEXT; UPDATE pm_inboxes SET cutover_receipt='old receipt';");prior.close();
+    store=new MailboxStore(db);
+    expect(store.hasPmNote(f.scope,source)).toBe(false);
     const receipt=store.acceptPmCanonicalNote(f.scope,source,now);expect(receipt?.state).toBe('queued');
     expect(store.acceptPmCanonicalNote(f.scope,source,now)).toEqual(receipt);
     expect(store.acceptPmCanonicalNote({...f.scope,repo_key:'foreign'},source,now)).toBeNull();
+    store.close();store=new MailboxStore(db);
+    expect(store.hasPmNote(f.scope,source)).toBe(true);
+    expect(readFileSync(file,'utf8')).toBe('unreadable historical data');
+    store.close();const preserved=new Database(db,{readonly:true});
+    expect(preserved.query('SELECT legacy_recovery_pending,cutover_receipt FROM pm_inboxes').get()).toEqual({legacy_recovery_pending:1,cutover_receipt:'old receipt'});
+    preserved.close();store=new MailboxStore(db);
   }finally{store.close();rmSync(f.home,{recursive:true,force:true});}
 });

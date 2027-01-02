@@ -121,8 +121,19 @@ test('immutable confirmed cleanup qualifies but unknown cleanup, unverified sour
         expect(store.decidePmApproval(scope,{relay_id:opened.relay_id,attempt_id:row.attempt_id!,native_seq:opened.native_seq,action_sha256:offer.action_sha256,decision:'allow_once'},at)?.state).toBe('deciding');
       }
       expect(store.settlePmInput(scope,id,row.attempt_id!,{state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed'},at)).toBe(true);
-      expect(store.previewPmUnknownDisposition(scope,github,targetOf(row))).toEqual({state:'unavailable',reason:special==='approval'?'approval_unresolved':'source_unverified'});
-      expect(store.claimPmInput(scope,randomUUID())).toBeNull();
+      const preview=store.previewPmUnknownDisposition(scope,github,targetOf(row));
+      if(special==='legacy'){
+        // An actually unknown current SQLite input remains eligible for exact
+        // owner disposition, even though the historical command cannot rerun.
+        expect(preview).toMatchObject({state:'ready',cleanup_source:'settlement_confirmed'});
+        expect(store.claimPmInput(scope,randomUUID())).toBeNull();
+        if(preview.state!=='ready')throw Error('fixture preview');
+        expect(store.disposePmUnknown(scope,github,randomUUID(),decision(row,preview.expected_sha256),later)).not.toBeNull();
+        expect(store.readPmInput(scope,id,row.payload_sha256)?.state).toBe('unknown');
+      }else{
+        expect(preview).toEqual({state:'unavailable',reason:special==='approval'?'approval_unresolved':'source_unverified'});
+        expect(store.claimPmInput(scope,randomUUID())).toBeNull();
+      }
     }finally{store.close();}
   }
 });

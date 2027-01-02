@@ -9,6 +9,8 @@ import { repositoryLedgers } from '../../effects/host-config/store';
 import { requireHome } from '../../effects/repo-harness-home';
 import { syncDirectoryDurably } from '../../effects/atomic-append';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
+import { planRetiredSeats, retireSeats } from './retired-seats';
+import { planRetiredMailbox, withRetiredMailboxLock, type RetiredMailbox } from './retired-mailbox';
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
@@ -42,6 +44,11 @@ function oldInstall(raw: unknown): boolean {
  * replay, no whole user settings or project tree deletion. Old vaults remain
  * accessible in the private backup; external unknown effects are untouched. */
 export function planCleanReinstall(env: NodeJS.ProcessEnv): readonly string[] {
+  const seats = planRetiredSeats(env);
+  return [...planCleanReinstallWithMailbox(env, planRetiredMailbox(env)), ...(seats === null ? [] : [seats])];
+}
+
+function planCleanReinstallWithMailbox(env: NodeJS.ProcessEnv, mailbox: RetiredMailbox | null): readonly string[] {
   const home = realpathSync(requireHome(env));
   const root = join(home, '.repo-harness');
   assertRealPath(home, root);
@@ -50,7 +57,7 @@ export function planCleanReinstall(env: NodeJS.ProcessEnv): readonly string[] {
   const old = oldInstall(json(state));
   if (stat(state) && !old) {
     readRecordedInstallState(env); // A damaged or unknown state is not proof of retirement.
-    return [];
+    return mailbox === null ? [] : [mailbox.path];
   }
   const paths: string[] = [];
   const add = (path: string) => {
@@ -71,7 +78,22 @@ export function planCleanReinstall(env: NodeJS.ProcessEnv): readonly string[] {
     const raw = json(path);
     if (isRecord(raw) && raw.protocol === 1) add(path);
   }
+  // Only explicit clean reinstall with a verified obsolete installation may
+  // archive its old list. No entry is replayed. Malformed/linked unknown data stays.
+  if (old || paths.length > 0) {
+    const list = join(root, 'repository-excludes.json');
+    if (stat(list)?.isFile() && !stat(list)?.isSymbolicLink()) {
+      try {
+        const value = json(list);
+        if (isRecord(value) && Object.keys(value).sort().join(',') === 'entries,version'
+          && value.version === 1 && Array.isArray(value.entries) && value.entries.every(entry =>
+            isRecord(entry) && Object.keys(entry).sort().join(',') === 'exclude_path,repo_id,repo_path'
+            && Object.values(entry).every(field => typeof field === 'string'))) add(list);
+      } catch { /* unknown obsolete list preserved byte-for-byte */ }
+    }
+  }
   if (old) add(state); // state last: a stopped retirement remains discoverable.
+  if (mailbox !== null) paths.push(mailbox.path);
   return paths;
 }
 
@@ -84,23 +106,47 @@ export function cleanReinstall(env: NodeJS.ProcessEnv): { readonly archived: str
   // Reject links before the runtime lock creates a directory.
   if (planCleanReinstall(env).length === 0) return { archived: null, paths: [] };
   return withRuntimeTransactionLock(globalRuntimeScope(env), lock => {
-    const paths = planCleanReinstall(env);
-    if (!paths.length) return { archived: null, paths: [] };
-    const backups = join(root, 'retired-installations');
-    assertRealPath(root, backups);
-    mkdirSync(backups, { recursive: true, mode: 0o700 });
-    const archive = join(backups, randomUUID());
-    mkdirSync(archive, { mode: 0o700 });
-    for (const path of paths) {
-      lock.assertOwned();
-      assertRealPath(root, path);
-      const target = join(archive, relative(root, path));
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      renameSync(path, target);
-      syncDirectoryDurably(dirname(path));
-      syncDirectoryDurably(dirname(target));
-    }
-    console.error(`[setup] Saved obsolete RH installation metadata at ${archive}. Project files and user settings were kept. Installing the current version.`);
-    return { archived: archive, paths };
+    const mailbox = planRetiredMailbox(env);
+    const archivePaths = () => {
+      const currentMailbox = planRetiredMailbox(env);
+      if (currentMailbox?.path !== mailbox?.path) throw new Error('Obsolete mailbox changed while preparing repair; retry.');
+      const seats = planRetiredSeats(env);
+      const paths = [...planCleanReinstallWithMailbox(env, currentMailbox), ...(seats === null ? [] : [seats])];
+      if (!paths.length) return { archived: null, paths: [] };
+      const archives = new Map<string, string>();
+      const archiveFor = (ownerRoot: string) => {
+        const existing = archives.get(ownerRoot);
+        if (existing !== undefined) return existing;
+        const backups = join(ownerRoot, 'retired-installations');
+        assertRealPath(ownerRoot, backups);
+        mkdirSync(backups, { recursive: true, mode: 0o700 });
+        const archive = join(backups, randomUUID());
+        mkdirSync(archive, { mode: 0o700 });
+        archives.set(ownerRoot, archive);
+        return archive;
+      };
+      for (const path of paths) {
+        lock.assertOwned();
+        if (path === seats) {
+          retireSeats(env, lock, archiveFor(root));
+          continue;
+        }
+        const isMailbox = mailbox?.path === path;
+        const ownerRoot = isMailbox ? mailbox.root : root;
+        if (isMailbox && planRetiredMailbox(env)?.path !== path)
+          throw new Error('Preserved changed obsolete mailbox; stop the old writer and retry.');
+        assertRealPath(ownerRoot, path);
+        const target = join(archiveFor(ownerRoot), relative(ownerRoot, path));
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        renameSync(path, target);
+        syncDirectoryDurably(dirname(path));
+        syncDirectoryDurably(dirname(target));
+      }
+      for (const archive of archives.values())
+        console.error(`[setup] Saved obsolete RH installation metadata at ${archive}. Project files and user settings were kept. Installing the current version.`);
+      return { archived: archives.values().next().value ?? null, paths };
+    };
+    // Serialize with the existing daemon lock; never move a live database.
+    return mailbox === null ? archivePaths() : withRetiredMailboxLock(mailbox, archivePaths);
   });
 }

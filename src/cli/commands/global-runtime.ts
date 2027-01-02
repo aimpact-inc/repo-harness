@@ -6,7 +6,6 @@ import { desktopInstallerCommand, isDesktopRuntime } from "../installer/desktop"
 import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage } from '../installer/pi-package';
-import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
 import { delimiter } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
@@ -23,7 +22,7 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { MIGRATE_SEATS_STEP, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
+import { removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
@@ -141,14 +140,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       backupPath = writeUpdateBackup(path, text);
       steps.push({ step: 'back up global configuration', status: 'ok', detail: `Saved the configuration before update migrations to ${backupPath}.` });
     };
-    try {
-      const replaced: string[] = [];
-      const migrated = migrateSeatsConfiguration(env, opts.runtimeLock, beforeWrite, undefined, change => replaced.push(change));
-      steps.push({ step: MIGRATE_SEATS_STEP, status: migrated ? 'ok' : 'skipped', detail: migrated ? ['Wrote the migrated seat configuration.', ...replaced].join(' ') : 'No seats migration required.' });
-    } catch (error) {
-      steps.push({ step: MIGRATE_SEATS_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
-      return finalizeRuntimeResult(steps);
-    }
     const docsStep = 'remove retired docs host settings';
     try {
       const removed = removeDocsHostConfiguration(env, opts.runtimeLock, beforeWrite);
@@ -278,7 +269,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   if (steps.every((step) => step.status !== 'failed')) {
     steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && hostAdapters, env));
   }
-  steps.push(...writeRuntimeIgnoreRules(env, updateMode));
+  steps.push(...writeRuntimeIgnoreRules(env, opts.retireLegacyUserExcludes === true));
   if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
     const retirement = retireFleet(env, opts.transaction);
     if (retirement) steps.push(retirement);

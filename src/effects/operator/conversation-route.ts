@@ -1,3 +1,5 @@
+import type { JsonValue } from '../../core/evidence/types';
+import { isRepositoryOnboardingToolAction } from '../../core/operator/repository-onboarding';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { operatorId } from '../../core/board/bbs/contract';
 import { MAILBOX_FEEDBACK_MAX_BYTES } from '../../core/board/mailbox';
@@ -60,10 +62,13 @@ export function createOperatorConversationRoute(options: {
   const shellOpen: OperatorWriteRoute = {
     id: 'conversation_shell_open', path: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
     decode(fields) {
-      const repositoryId = operatorId(d.obj(fields, ['repository_id'], 'shell').repository_id);
-      const submit = service.prepareShellOpen(repositoryId);
+      const args=d.obj(fields,Object.hasOwn(fields,'tool_action')?['repository_id','tool_action']:['repository_id'],'shell');
+      const repositoryId=operatorId(args.repository_id);
+      const action=args.tool_action;
+      if(Object.hasOwn(fields,'tool_action')&&!isRepositoryOnboardingToolAction(action))throw invalid();
+      const submit=service.prepareShellOpen(repositoryId,isRepositoryOnboardingToolAction(action)?action:undefined);
       return {
-        operation: 'conversation_shell_open', target: `conversation:${repositoryId}`, input: {},
+        operation: 'conversation_shell_open', target: `conversation:${repositoryId}`, input: (isRepositoryOnboardingToolAction(action)?{tool_action:action}:{}) as JsonValue,
         execute: async () => ({ status: 200, body: { status: 'opened', ...await submit() } }),
       };
     },

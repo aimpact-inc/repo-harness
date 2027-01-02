@@ -1,6 +1,6 @@
 ---
 name: repo-harness-product
-description: Draft requested product requirements or prepare a native Goal session. Exclude ordinary code tasks.
+description: Explore product direction, draft requested requirements or prepare a native Goal session. Exclude ordinary code tasks.
 when_to_use: "repo-harness-product"
 ---
 
@@ -10,7 +10,7 @@ Bot entrypoint. Confirm the product goal and source requirements.
 
 ## Mode Selection
 
-- A real new product needs a PRD: `references/prd.md`.
+- For new product direction, use the Whiteboard, Feature Tree and Issue Brief. Prepare an optional PRD only if requested: `references/prd.md`.
 - A requested backlog ordering, issue splitting or worker dispatch uses `rh board` and the project PM workflow.
 - A requested bounded Goal session needs preparation: `references/goal.md`.
 

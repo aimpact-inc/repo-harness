@@ -1,7 +1,7 @@
 import { sha256Hex } from '../evidence/sha256';
-import { SCOPE_CHANGE_HEADER } from './seats-dispatch/dispatch-input';
+import { SCOPE_CHANGE_HEADER, SCOPE_CHANGE_CONFIRMED_HEADER } from './pm-work-intent';
 
-export const CONFIRMED_HEADER = `${SCOPE_CHANGE_HEADER} confirmed`;
+export const CONFIRMED_HEADER = SCOPE_CHANGE_CONFIRMED_HEADER;
 
 /** What a worker gets in its logical mailbox. It carries no words of an issue, only where to read them. */
 export const changeNotice = (issue: number, changed: number, url: string): string =>

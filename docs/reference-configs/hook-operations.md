@@ -33,7 +33,7 @@ This table is the one route inventory. It lists the 6 entries of `ROUTES` in `sr
 | --- | --- | --- | --- | --- |
 | `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record legacy session input sequence without the prompt text for PM cutover, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
+| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Emit a non-blocking WorkerMeter advisory for live worker seats when elapsed time or transcript size reaches the soft threshold. |
 | `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
@@ -221,7 +221,7 @@ input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; pr
 
 ## Reviewed security findings
 
-`rh doctor` and `rh setup check` report adapter status. Neither scans user commands. Run the optional scan only when you want to review hooks and automatic tasks.
+`rh doctor` and `rh setup check` report adapter status. Neither scans user commands. Run the optional scan only when you want to compare identifiable RH hook artifacts with the current installer projection. Native harnesses own their hook security and permissions; RH does not classify native commands or editor tasks.
 
 Run `rh security scan --json` to get the fields for a reviewed exception. Then record the
 findings that you reviewed with `rh security review --file <json>`. The file is a JSON array.
@@ -240,10 +240,9 @@ For a hook command, copy the `commandSha256` value or supply the exact `command`
 you supply both, the scan uses `commandSha256`. Antigravity reports omit command text, so use
 `commandSha256` for these hooks. If you set `group`, it must match the reported group.
 A command edit invalidates its exception.
-Only `warn` findings can move to `reviewedFindings`. A shell wrapper such as `/bin/sh -c`
-warns in a user-level hook when no higher-risk pattern matches. Inline interpreter
-execution, higher-risk patterns, and suspicious commands in project-level hooks or
-VS Code tasks still fail the scan.
+Only RH artifact difference warnings can move to `reviewedFindings`. This records a note
+about a specific digest; it grants no permission and does not change native hooks.
+A missing RH runtime preventing verification of an identifiable RH artifact remains a failed finding.
 
 ## Hook Failure Playbook
 

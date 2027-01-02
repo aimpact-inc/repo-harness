@@ -8,6 +8,8 @@ import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
+import { CodeShell } from "../features/conversation/code-dock";
+import { openShell, useConversation } from "../features/conversation/conversation-api";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { ProjectThreadsPane } from "../features/conversation/ProjectThreadsPane";
 import { opening } from "../features/conversation/conversation-state";
@@ -17,7 +19,7 @@ import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
-import { toolTab, toolsLocation } from "../api/location";
+import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
 import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
@@ -50,6 +52,7 @@ export interface WorkspaceHostProps {
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const guidedProject=signal<string|null>(null);
+  const openedShell=CodeShell();
   const layouts: CodeLayouts = new Map();
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
@@ -147,7 +150,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
           code={props.store.code()}
           layouts={layouts}
-          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId && r.access_mode === "read_write")}
+          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId)}
           onCode={props.store.setCode}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}
@@ -174,7 +177,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             view={props.home}
             repositories={props.store.repositories()}
             onNavigate={props.store.navigate}
-            onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
+            onOpenChat={() => { const id=props.store.selectedRepoId(); if(id!==null) props.store.openProjectPm(id); else props.store.navigate(PM_LOCATION); }}
           />
         </If>
 
@@ -220,6 +223,16 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             repository={selectedRepository()}
             projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
             projectLoading={projectToolsLoader.refreshing()}
+            active={props.store.code()===null}
+            launchDeveloperAction={async (repositoryId,action)=>{
+              const origin=props.origin;
+              if(!origin||selectedRepository()?.id!==repositoryId||props.store.code()!==null)return false;
+              const reply=await useConversation<Awaited<ReturnType<typeof openShell>>|null>(repositoryId,read=>read.state==="ok"?openShell(repositoryId,action):Promise.resolve(null));
+              if(!reply?.threadId||props.origin!==origin||selectedRepository()?.id!==repositoryId||workspace()!=="tools"||props.store.code()!==null)return false;
+              openedShell?.set({repositoryId,threadId:reply.threadId});
+              props.store.setCode({repositoryId,binding:null});
+              return true;
+            }}
             removeMcp={async target => {
               const result = await removeMcpDeclaration(target);
               props.onRefresh();

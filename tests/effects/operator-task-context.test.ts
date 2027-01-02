@@ -19,7 +19,7 @@ function fixture() {
   put(join(root,'.ai/harness/.gitkeep'),'');
   git(root,'add','.');git(root,'commit','-qm','empty repository');
   const repo=repoHarnessRepoIdFor(root),at='2026-09-22T00:00:00.000Z';
-  const entry={id:repo,path:root,accessMode:'read_only',source:'adopt',registeredAt:at,lastSeenAt:at};
+  const entry={id:repo,path:root,source:'adopt',registeredAt:at,lastSeenAt:at};
   const registryPath=join(home,'registered-repos.json');put(registryPath,JSON.stringify({version:1,authorizationRevision:1,repos:[entry]}));
   const input={repository_id:repo,task_id:taskId,env:{REPO_HARNESS_HOME:home}};
   return {root,home,input,entry,registryPath};

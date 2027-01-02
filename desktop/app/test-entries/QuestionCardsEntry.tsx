@@ -17,7 +17,7 @@ mount(() => {
   <Window id="main" title="Question cards">
     <BoardPage
       locationItem={null}
-      repositories={[{ repository_id: repositoryId, display_name: "repo-harness", access_mode: "read_write" }]}
+      repositories={[{ repository_id: repositoryId, display_name: "repo-harness" }]}
       selectedRepoId={repositoryId}
       origin="http://127.0.0.1:1"
       refreshTick={0}

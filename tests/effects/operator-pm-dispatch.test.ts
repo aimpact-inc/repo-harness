@@ -39,7 +39,7 @@ async function start() {
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const id = repoHarnessRepoIdFor(home);
   const at = '2026-12-30T00:00:00.000Z';
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: home, accessMode: 'read_only', source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
+  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: home, source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
   const item = (number: number, more: Partial<Item> = {}): [number, Item] => [number, { id: 1000 + number, body: `Body of ${number}.`, labels: [], state: 'open', parent: null, comments: [], ...more }];
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
@@ -126,7 +126,7 @@ async function start() {
 
 const source = `${REPO}/issues/7`;
 const order = {
-  number: 7, goal: { text: 'Keep a thought for later.', source: `${REPO}/issues/41` }, limits: [{ text: 'P2: only the PM writes.', source }],
+  number: 7, work_intent: 'feature' as const, goal: { text: 'Keep a thought for later.', source: `${REPO}/issues/41` }, limits: [{ text: 'P2: only the PM writes.', source }],
   done_when: [{ text: 'A pinned note is on the page after a restart.', source }], modules: ['desktop.direction'],
 };
 const dispatched = (h: Awaited<ReturnType<typeof start>>) => {
@@ -247,9 +247,44 @@ test('a dispatch goes through rh with one issue number, and the instruction is o
   expect(h.comments(5)[0]).toStartWith('repo-harness issue claim\nStatus: active\nRole: coordinator\n');
   expect(h.comments(5)[0]).toContain('Agent: project-pm, logical Bot (PM chat (rh app))');
   expect(h.comments(5)[0]).not.toContain('Agent: claude, session');
-  const instruction = `**Instruction from the PM**\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
+  const instruction = `**Instruction from the PM**\n\nWork intent: feature\nEvidence focus: Deliver the intended user outcome and verify the named scenarios at the actual user or system boundary.\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
   expect(h.comments(7)).toEqual([instruction]);
   expect(actions).toEqual([{ kind: 'dispatched', number: 7, url: `${REPO}/issues/7#issuecomment-71`, text: instruction, parent: 5, issues: [] }]);
+});
+
+test('the PM specifies one work intent with its evidence focus; neither route nor tier changes', async () => {
+  for (const [work_intent, expected] of [
+    ['fix', 'Reproduce the observed failure'], ['performance', 'Compare before and after'],
+    ['simplification', 'Remove redundant logic'], ['refactor', 'no compatibility layer by default'],
+  ] as const) {
+    const h = await start();
+    h.world.rh = argv => {
+      if (argv.includes('--dry-run')) return ok('#7 ready on worker-a: normal\n');
+      expect(h.comments(7).at(-1)).toContain(`Work intent: ${work_intent}`);
+      expect(h.comments(7).at(-1)).toContain(expected);
+      return ok('#7 started on worker-a: normal\n');
+    };
+    expect(JSON.parse((await h.use('dispatch_issue', { ...order, work_intent })).said).started).toBe(7);
+    expect(h.world.issues.get(7)?.labels).toEqual(['bug', 'tier:low']);
+    expect(h.world.argv).toEqual([['board', 'dispatch', '--parent', '5', '--issues', '7', '--dry-run'], ['board', 'dispatch', '--parent', '5', '--issues', '7', '--json']]);
+  }
+});
+
+test('a material work intent change writes one canonical reason and asks the exact worker to confirm', async () => {
+  const h = await start();
+  const claim = h.writer(7);
+  const missing = await h.use('change_issue', { number: 7, work_intent: 'refactor' });
+  expect(missing.said).toContain('invalid_input');
+  const { said } = await h.use('change_issue', { number: 7, work_intent: 'refactor', modules: ['cap.new'], why: 'Owner changed the target: ' + source });
+  const result = JSON.parse(said);
+  expect(result.admitted).toEqual([7]);
+  expect(result.note).toContain('not confirmation');
+  expect(h.body(7)).toBe('Goal: notes.\r\nThe note stays.');
+  expect(h.comments(7).at(-1)).toContain('Work intent: refactor');
+  expect(h.comments(7).at(-1)).toContain('Modules: cap.new');
+  expect(h.comments(7).at(-1)).toContain('Why: Owner changed the target: ' + source);
+  expect(h.world.sent[0]).toMatchObject({ target_issue: 7, claim_urls: [claim], report_url: result.url });
+  expect(h.mailbox.listAllMessages()[0]!.body).toContain('A mailbox acknowledgment is not confirmation');
 });
 
 test('verified dispatch claim is an operational receipt, not an unknown or task completion', async () => {
@@ -282,6 +317,8 @@ test('a partially created issue records the known receipt, refuses duplicate ret
 test('a dispatch that rh or its form refuses starts nothing and writes nothing', async () => {
   const h = await start();
   const say = async (input: Record<string, unknown>) => (await h.use('dispatch_issue', { ...order, ...input })).said;
+  expect(await say({ work_intent: undefined })).toContain('invalid_input');
+  expect(await say({ work_intent: 'unknown' })).toContain('invalid_input');
   expect(await say({ modules: ['../other/checkout'] })).toContain('not a path');
   expect(await say({ goal: { text: 'x', source: '/home/x' } })).toContain('invalid_input');
   expect(await say({ done_when: [] })).toContain('when the work counts as done');

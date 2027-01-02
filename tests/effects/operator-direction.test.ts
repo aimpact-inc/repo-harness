@@ -27,7 +27,7 @@ function fixture() {
   mkdirSync(repo); mkdirSync(home);
   const id = repoHarnessRepoIdFor(repo);
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [
-    { id, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: AT, lastSeenAt: AT },
+    { id, path: repo, source: 'adopt', registeredAt: AT, lastSeenAt: AT },
   ] }));
   return { id, home, env: { ...process.env, REPO_HARNESS_HOME: home } };
 }

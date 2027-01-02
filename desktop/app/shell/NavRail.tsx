@@ -1,6 +1,7 @@
 import { computed, signal, Storage, Text, View } from "nsh";
 import {
   DEFAULT_LOCATION,
+  PM_LOCATION,
   sidebarWorkspace,
   WORKSPACES,
   type SidebarWorkspace,
@@ -133,7 +134,9 @@ export function NavRail(props: NavRailProps) {
 
   const selectWorkspace = (ws: SidebarWorkspace) => {
     if (ws === "chat") {
-      props.store.openConversation(props.store.selectedRepoId());
+      const id=props.store.selectedRepoId();
+      if(id!==null) props.store.openProjectPm(id);
+      else props.store.navigate(PM_LOCATION);
       return;
     }
     const loc: WorkspaceLocation =

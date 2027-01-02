@@ -19,4 +19,3 @@ source:
   exclude:
     - docs/reference-configs/external-tooling.md
     - docs/reference-configs/install-profiles.md
-    - docs/reference-configs/chatgpt-coding-mcp.md

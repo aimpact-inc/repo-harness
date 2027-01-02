@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   acceptance,
   carriedPassContext,
-  confinedCarriedPasses,
   reviewForRule,
 } from '../../src/core/board/acceptance-gate/review-rules';
 import type { BoardCommentV1, BoardPullRequestReadV1 } from '../../src/core/board/source';
@@ -208,8 +207,8 @@ function makeRead(headSha: string, comments: BoardCommentV1[]): BoardPullRequest
   } as unknown as BoardPullRequestReadV1;
 }
 
-describe('acceptance() round 4-5 cap and zero-FAIL clean-rebase PASS carry', () => {
-  test.each([4, 5])('accepts Round %i dual PASS rows on head_sha', (round) => {
+describe('acceptance() preserves the three-round stop and exact-head review evidence', () => {
+  test.each([4, 5, 6])('rejects Round %i dual PASS rows on head_sha', (round) => {
     const comments = [
       claimComment(1001, HEAD_NEXT, 'gatekeeper', '2027-01-01T00:00:00Z'),
       claimComment(1002, HEAD_NEXT, 'reviewer', '2027-01-01T00:00:01Z'),
@@ -218,40 +217,18 @@ describe('acceptance() round 4-5 cap and zero-FAIL clean-rebase PASS carry', () 
     ];
     const read = makeRead(HEAD_NEXT, comments);
     const result = acceptance(reviewForRule(read, 'dual', []), GREEN_CHECK, ['high']);
-    expect(result.status).toBe('accepted');
-  });
-
-  test('rejects Round 6 PASS rows on head_sha', () => {
-    const comments = [
-      claimComment(1001, HEAD_NEXT, 'gatekeeper', '2027-01-01T00:00:00Z'),
-      claimComment(1002, HEAD_NEXT, 'reviewer', '2027-01-01T00:00:01Z'),
-      acceptanceComment({ id: 2001, round: 6, seat: 'gatekeeper', model: 'claude-sonnet-4', subject: HEAD_NEXT, verdict: 'PASS', createdAt: '2027-01-01T00:01:00Z' }),
-      acceptanceComment({ id: 2002, round: 6, seat: 'reviewer', model: 'gpt-5', subject: HEAD_NEXT, verdict: 'PASS', createdAt: '2027-01-01T00:02:00Z' }),
-    ];
-    const read = makeRead(HEAD_NEXT, comments);
-    const result = acceptance(reviewForRule(read, 'dual', []), GREEN_CHECK, ['high']);
     expect(result.status).toBe('not_accepted');
   });
 
-  test('carries zero-FAIL prior PASS on safe observed delta and refuses on unobserved or protected delta', () => {
+  test('an observed ordinary-file delta does not establish a clean rebase or carry a prior PASS', () => {
     const comments = [
       claimComment(1001, HEAD_PREV, 'gatekeeper', '2027-01-01T00:00:00Z'),
       acceptanceComment({ id: 2001, round: 2, seat: 'gatekeeper', model: 'claude-sonnet-4', subject: HEAD_PREV, verdict: 'PASS', createdAt: '2027-01-01T00:01:00Z' }),
+      claimComment(1002, HEAD_NEXT, 'reviewer', '2027-01-01T00:02:00Z'),
+      acceptanceComment({ id: 2002, round: 2, seat: 'reviewer', model: 'gpt-5', subject: HEAD_NEXT, verdict: 'PASS', createdAt: '2027-01-01T00:03:00Z' }),
     ];
     const read = makeRead(HEAD_NEXT, comments);
-    const ctx = carriedPassContext(read);
-    expect(ctx.subject_sha).toBe(HEAD_PREV);
-    expect(ctx.fail_rows).toEqual([]);
-    expect(ctx.hops).toEqual([{ from: HEAD_PREV, to: HEAD_NEXT }]);
-    expect(ctx.rows).toHaveLength(1);
-
-    // Safe observed delta carries.
-    expect(confinedCarriedPasses(ctx, ['src/safe.ts'])).toHaveLength(1);
-    // Unobserved delta refuses carry.
-    expect(confinedCarriedPasses(ctx, null)).toEqual([]);
-    // Protected I3 path delta refuses carry.
-    expect(confinedCarriedPasses(ctx, ['src/core/other/rule.ts'], { i3_paths: ['src/core/other/**'] })).toEqual([]);
-    // Credentials PR refuses carry.
-    expect(confinedCarriedPasses(ctx, ['src/safe.ts'], { touches_credentials: true })).toEqual([]);
+    expect(carriedPassContext(read).rows).toEqual([]);
+    expect(acceptance(reviewForRule(read, 'dual', ['src/safe.ts']), GREEN_CHECK, ['high']).status).toBe('not_accepted');
   });
 });
