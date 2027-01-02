@@ -13,6 +13,7 @@ import { ProjectThreadsPane } from "../features/conversation/ProjectThreadsPane"
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
@@ -27,7 +28,7 @@ import type { QuestionFeedView } from "../features/questions/question-feed";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { t } from "../i18n";
-import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ResizablePanel, ResizablePanelGroup } from "../ui";
+import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ResizablePanel, ResizablePanelGroup } from "../ui";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -39,6 +40,7 @@ export interface WorkspaceHostProps {
   readonly questions: QuestionFeedView;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
+  readonly onboardingHost?: () => {readonly origin:string}|null;
   readonly onRepairInstallation?: () => void;
 }
 
@@ -47,6 +49,7 @@ export interface WorkspaceHostProps {
  * Routes the operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
+  const guidedProject=signal<string|null>(null);
   const layouts: CodeLayouts = new Map();
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
@@ -136,6 +139,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
 
   return (
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
+      <If when={props.onboardingHost!==undefined}>
+        <PmOnboarding store={props.store} host={props.onboardingHost!} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
+      </If>
       <If when={workspace() === "chat" || props.store.code() !== null}>
         <ConversationPage
           openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
@@ -268,6 +274,14 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                             <Button onPress={useHandoff}>{t("architecture.steward.useDraft")}</Button>
                             <Button variant="outline" onPress={() => driftHandoff.set(null)}>{t("architecture.steward.dismissDraft")}</Button>
                           </View>
+                        </If>
+                        <If when={guidedProject()===pm.repositoryId&&!pm.chat.unread()&&pm.chat.view()!==null}>
+                          <Card size="sm" class="gap-2">
+                            <Text class="text-sm text-muted-foreground">{t("pm.onboard.promptHint")}</Text>
+                            <Button testID="pm-onboard-start" size="sm" disabled={pm.chat.busy()||pm.chat.pending()!==null||pm.chat.draft().trim()!==""||pm.chat.quotes().length!==0}
+                              onPress={()=>{if(pm.chat.offerDraft(t("pm.onboard.prompt"))){clearPmOnboardingCheckpoint();guidedProject.set(null);}}}>{t("pm.onboard.start")}</Button>
+                            <Button variant="ghost" size="sm" onPress={()=>{clearPmOnboardingCheckpoint();guidedProject.set(null);}}>{t("pm.onboard.later")}</Button>
+                          </Card>
                         </If>
                         <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
                       </ResizablePanel>

@@ -32,14 +32,14 @@ export type PmBrainChoice = Pick<PmConfiguredBrain, 'harness' | 'model'> & { rea
 export interface PmConfigurationDiscovery {
   readonly settings: ProjectPmSettingsView;
   readonly choices: readonly PmBrainChoice[];
+  readonly default_brain: Pick<PmConfiguredBrain, "harness" | "model"> | null;
 }
 
 /** A native model list is observation, not a claim that an inference has run. */
-export function decodePmConfigurationDiscovery(raw: unknown, registrationId: string): PmConfigurationDiscovery {
-  if (!isRecord(raw) || Object.keys(raw).sort().join() !== 'choices,settings' || !Array.isArray(raw.choices) || raw.choices.length > 128) throw new Error('Invalid PM Brain discovery');
-  const settings = decodePmConfigurationView(raw.settings, registrationId);
+export function decodePmBrainChoices(raw: unknown): readonly PmBrainChoice[] {
+  if (!Array.isArray(raw) || raw.length > 128) throw new Error('Invalid PM Brain choices');
   const seen = new Set<string>();
-  const choices = raw.choices.map(choice => {
+  return raw.map(choice => {
     if (!isRecord(choice) || Object.keys(choice).sort().join() !== 'harness,model,preferred' || typeof choice.preferred !== 'boolean') throw new Error('Invalid PM Brain choice');
     const identity = decodePmBrainIdentity({ harness: choice.harness, model: choice.model });
     if (!identity) throw new Error('Invalid PM Brain choice');
@@ -48,13 +48,19 @@ export function decodePmConfigurationDiscovery(raw: unknown, registrationId: str
     seen.add(key);
     return { ...identity, preferred: choice.preferred };
   });
-  return { settings, choices };
 }
 
-/** Never replace the owner's existing PM automatically; choose only an unambiguous native default. */
+export function decodePmConfigurationDiscovery(raw: unknown, registrationId: string): PmConfigurationDiscovery {
+  if (!isRecord(raw) || Object.keys(raw).sort().join() !== 'choices,default_brain,settings') throw new Error('Invalid PM Brain discovery');
+  const settings = decodePmConfigurationView(raw.settings, registrationId);
+  const default_brain = raw.default_brain === null ? null : decodePmBrainIdentity(raw.default_brain);
+  if (raw.default_brain !== null && default_brain === null) throw new Error('Invalid PM default brain');
+  return { settings, choices: decodePmBrainChoices(raw.choices), default_brain };
+}
+
+/** Never replace the owner's existing PM automatically; use only the explicitly configured local default when actually observed. */
 export function automaticPmBrain(discovery: PmConfigurationDiscovery): PmBrainChoice | undefined {
-  if (discovery.settings.pm !== null) return undefined;
-  if (discovery.choices.length === 1) return discovery.choices[0];
-  const preferred = discovery.choices.filter(choice => choice.preferred);
-  return preferred.length === 1 ? preferred[0] : undefined;
+  if (discovery.settings.pm !== null || discovery.default_brain === null) return undefined;
+  const brain = discovery.default_brain;
+  return discovery.choices.find(choice => choice.harness === brain.harness && choice.model === brain.model);
 }

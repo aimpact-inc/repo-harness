@@ -39,7 +39,10 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute } from './repository-open-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
-import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { admitPmConfigurationChannel } from './pm-configuration-channel';
+import { OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE, OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE } from '../../core/operator/pm-default-brain';
+import { pmDefaultBrainWriteRoute, readPmDefaultBrainRoute } from './pm-default-brain-route';
 import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
 import { createProjectToolsRead } from './project-tools-route';
 import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-route';
@@ -133,6 +136,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_unknown_status', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true }),
+  Object.freeze({ id: 'pm_default_brain_read', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_default_brain_apply', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_unknown_dispose', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source, write: true }),
@@ -397,6 +402,7 @@ export async function startOperatorServer(
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
     pmConfigurationWriteRoute(options.env),
+    pmDefaultBrainWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
@@ -504,7 +510,12 @@ export async function startOperatorServer(
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
       return;
     }
-    if (OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
+    if (OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.test(pathname)) {
+      if (write) await readPmDefaultBrainRoute({ request, response, url, headOnly }, writeToken, options.env);
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
+      return;
+    }
+    if ((OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) || OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.test(pathname)) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
     if (OPERATOR_QUESTION_ANSWERS_ROUTE.test(pathname) && (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined || url.search !== '')) {
       sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can answer questions.','Use the desktop app.'),headOnly);return;
     }
