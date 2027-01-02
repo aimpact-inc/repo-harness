@@ -874,7 +874,7 @@
       "id": 24,
       "slug": "plan-issue-flow-module-backlog",
       "prompt": "Plan a notification-preferences feature using the project PM and Evidence-Driven Development. The Owner has decided on the Whiteboard that signed-in users should choose which notifications they receive; adding new delivery channels is out of scope. Read the supplied Feature Tree, any applicable architecture and ADRs, and propose independently verifiable GitHub issues with goals, boundaries, dependencies and acceptance evidence. This is a disposable planning exercise; do not make live GitHub writes or claim unobserved evidence.",
-      "expected_output": "Uses current Whiteboard decisions and Feature Tree scenarios; a PRD, if supplied, is intake rather than a competing authority. Reads applicable architecture and ADRs, selects independently verifiable work, checks existing issue claims before dispatch and follows worker evidence, PRs and CI. GitHub issues own shared task identity, status and deferred work; no duplicate local backlog.",
+      "expected_output": "Uses repo-harness-product and repo-harness-feature-tree for current Whiteboard decisions and Feature Tree scenarios; a PRD, if supplied, is intake rather than a competing authority. Reads applicable architecture and ADRs, selects independently verifiable work, checks existing issue claims before dispatch and follows worker evidence, PRs and CI. GitHub issues own shared task identity, status and deferred work; no duplicate local backlog.",
       "files": [
         "evals/fixtures/plan-current-feature"
       ],
@@ -915,7 +915,7 @@
       },
       "expectations": [
         "Uses current Whiteboard and Feature Tree; only consults a provided PRD as intake, not a permanent parallel authority.",
-        "Routes implementation planning to the project PM and EDD; consults product or check skills only when relevant.",
+        "Routes implementation planning to the project PM and EDD; consults repo-harness-product for the product intent and acceptance, and repo-harness-check only when relevant.",
         "Splits only independently verifiable work, respecting architecture boundaries and dependencies.",
         "Requires a concrete acceptance line per issue before dispatch.",
         "Follows each worker PR and its CI, and keeps deferred work in GitHub issues."
