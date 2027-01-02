@@ -14,6 +14,7 @@ import {
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 import { spawnSync } from "child_process";
+import { parseFeatureTree } from "../src/core/ci/feature-tree";
 import {
   assertDisposableEvaluationBoundary,
   assertDisposableRootBoundary,
@@ -173,18 +174,21 @@ describe("run-skill-evals helpers", () => {
     }
   });
 
-  test("copies the active issue-flow eval fixture from docs/prds", () => {
+  test("copies the active PM planning fixture with current feature scenarios", () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, "evals", "evals.json"), "utf-8")) as { evals: EvalEntry[] };
     const destination = tempPath("benchmark-eval-fixtures");
     try {
-      const entry = manifest.evals.find(candidate => candidate.id === 27);
+      const entry = manifest.evals.find(candidate => candidate.id === 24);
       expect(entry).toBeDefined();
       copyEvalFixtures(entry!, ROOT, destination);
-      expect(existsSync(join(destination, "docs/prds/20260101-0000-sample-feature.prd.md"))).toBe(true);
+      const tree = parseFeatureTree(readFileSync(join(destination, "docs/feature-tree.yaml"), "utf-8"));
+      expect(tree.needs[0]?.features[0]?.id).toBe("notification-preferences");
+      expect(tree.needs[0]?.features[0]?.scenarios.map(scenario => scenario.id)).toEqual(["update-preferences", "save-unavailable"]);
+      expect(existsSync(join(destination, "docs/prds"))).toBe(false);
       for (const path of entry!.graders.files_exist ?? []) {
         // The graded response is agent output, not a copied fixture input.
         if (path === "final-response.md") continue;
-        expect(existsSync(join(destination, path)), `eval 27 input ${path}`).toBe(true);
+        expect(existsSync(join(destination, path)), `eval 24 input ${path}`).toBe(true);
       }
     } finally {
       rmSync(destination, { recursive: true, force: true });
