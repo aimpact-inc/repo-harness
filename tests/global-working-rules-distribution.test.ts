@@ -126,7 +126,7 @@ describe("global working rules distribution", () => {
     );
   });
 
-  test("the host blocks carry migration, owner, publication and documentation rules", () => {
+  test("the host blocks carry the active contract, owner, publication and documentation rules", () => {
     const global = renderedManagedBlock("en", "Use English to report to user.");
     expect(global).toContain("one-shot migration");
     expect(global).toContain("deletion that git cannot restore");
