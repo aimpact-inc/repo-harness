@@ -664,8 +664,9 @@ moment for them. A project that cannot be read keeps its record. Checks and
 reviews are recorded from the first run of this version on. Merges of the last
 7 days come with the first snapshot. `previous` names the last earlier day with a
 record. `merges_complete` is true when an answer of GitHub proves that the day holds each
-merge of the owner's own pull requests: for a finished day an answer from after
-its end, for today one from the last 90 minutes. It proves nothing about checks,
+merge of the owner's own pull requests: an answer from after the end of the
+shown time. So a day that still runs is a lower bound (`at least 3`), and so is a
+project without a GitHub remote. It proves nothing about checks,
 reviews, worker starts or other authors. A worker start that names only an issue
 has no end, because no record proves one.
 
