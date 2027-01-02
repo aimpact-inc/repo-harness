@@ -14,6 +14,7 @@ const UNITS: Readonly<Record<string, OperatorMessageKey>> = {
 const ONE_SIDED: Readonly<Record<string, OperatorMessageKey>> = {
   not_public: "direction.choice.private",
   not_answered: "direction.choice.unanswered",
+  body_not_answered: "direction.choice.bodyUnanswered",
 };
 
 const nameOf = ({ unit, mine, theirs }: DirectionChoiceV1): string => {
@@ -83,14 +84,14 @@ export function BoardChoices(props: {
                 when={choice().kind === "both_changed"}
                 else={
                   <View class="items-start gap-2">
-                    <Text class="text-sm text-foreground">{choice().mine?.text ?? t("direction.choice.removed")}</Text>
+                    <If when={choice().kind !== "body_not_answered" || choice().mine !== null}><Text class="text-sm text-foreground">{choice().mine?.text ?? t("direction.choice.removed")}</Text></If>
                     <Text class="text-xs text-warning-text">{t(ONE_SIDED[choice().kind] ?? "direction.choice.noPlace")}</Text>
-                    <If
+                    <If when={choice().kind !== "body_not_answered"}><If
                       when={choice().kind === "not_answered"}
                       else={<Button testID={`direction-choice-${choice().unit}-drop`} size="sm" variant="outline" disabled={busy()} onPress={() => void choose(choice().id, "theirs")}>{t("direction.choice.drop")}</Button>}
                     >
                       <Button testID={`direction-choice-${choice().unit}-again`} size="sm" variant="outline" disabled={busy()} onPress={() => void choose(choice().id, "mine")}>{t("direction.choice.again")}</Button>
-                    </If>
+                    </If></If>
                   </View>
                 }
               >

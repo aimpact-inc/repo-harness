@@ -332,8 +332,9 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
           // Words that somebody else changed in the meantime are new to this session.
           if (boardDifferences(result.text.replaceAll(reportToCome(report.replace(/#.*$/u, ''), result.id), report), now).length === 0) context.saw(now);
           reference(report);
+          if (outcome.state === 'unknown') uncertain();
           context.changed({ report, entries: result.entries.map(changedQuote) });
-          return answer({ changed: true, report, ...(outcome.state === 'sent' ? {} : { sent: false, detail: 'The board has the change. GitHub gets it with its report as soon as it answers; do nothing for that.' }) });
+          return answer({ changed: true, report, ...(outcome.state === 'sent' ? {} : { sent: false, detail: outcome.state === 'unknown' ? 'The change is saved here. GitHub did not confirm submission. Do not resend it; the app will look for the original.' : 'The change is saved here and waits to be sent in order.' }) });
         }
         if (result.code === 'same') return answer({ changed: false, reason: 'same' });
         if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. Use public HTTPS links without credentials or session parameters. Write it as [words](address), or put a space after it.');

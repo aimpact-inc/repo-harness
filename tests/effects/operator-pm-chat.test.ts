@@ -487,10 +487,10 @@ test('without an answer of GitHub a change stays on the board here, and its repo
   expect(readPmToolEffects(h.id, refusal.turn_id, env)).toEqual({ kind: 'none' });
   expect(h.github.comments).toHaveLength(0);
   h.github.fail = 'comment_after_effect';
-  step = async ({ call }) => { expect(JSON.parse((await call('change_board', { edits: [live], ...reason })).text)).toMatchObject({ changed: true, sent: false, report: URL_41 }); return 'Saved.'; };
+  step = async ({ call }) => { expect(JSON.parse((await call('change_board', { edits: [live], ...reason })).text)).toMatchObject({ changed: true, sent: false, report: URL_41, effect_status: 'unknown' }); return 'Saved.'; };
   const saved = await h.say('Change it.') as PmChatTurnV1;
-  expect(saved).toMatchObject({ state: 'completed', changes: [{ report: URL_41, entries: [{ id: 'P14' }] }] });
-  expect(readPmToolEffects(h.id, saved.turn_id, env)).toEqual({ kind: 'resolved', references: [URL_41] });
+  expect(saved).toMatchObject({ state: 'failed', effect_status: 'unknown', changes: [{ report: URL_41, entries: [{ id: 'P14' }] }] });
+  expect(readPmToolEffects(h.id, saved.turn_id, env)).toEqual({ kind: 'unknown', references: [URL_41] });
   expect(readFileSync(operatorAuditPath(env), 'utf8')).not.toContain(live.new_text);
   expect(h.direction()).toMatchObject({ snapshot: { issue: { body: expect.stringContaining('[Live trial]') }, local: { waiting: 1 } } });
   // GitHub answers again: the comment that it has is found by its mark.
@@ -501,6 +501,27 @@ test('without an answer of GitHub a change stays on the board here, and its repo
   expect(h.github.comments).toHaveLength(1);
   expect(h.github.body).toContain('[Live trial]');
   expect(h.direction()).not.toMatchObject({ snapshot: { local: expect.anything() } });
+});
+
+test('a body submission without an answer remains unknown in the native PM audit and is not replayed on later turns', async () => {
+  let step: Script = () => '';
+  const h = await start(turn => step(turn));
+  h.github.fail = 'body';
+  step = async ({ call }) => {
+    expect(JSON.parse((await call('change_board', { edits: [live], ...reason })).text)).toMatchObject({ changed: true, sent: false, effect_status: 'unknown', report: URL_41 });
+    return 'Saved locally, GitHub submission unknown.';
+  };
+  const turn = await h.say('Change it.');
+  const env = { ...process.env, HOME: h.home, REPO_HARNESS_HOME: h.harness };
+  expect(turn).toMatchObject({ state: 'failed', effect_status: 'unknown' });
+  expect(readPmToolEffects(h.id, turn.turn_id, env)).toEqual({ kind: 'unknown', references: [URL_41] });
+  expect(h.github.argv.filter(argv => argv.includes('PATCH'))).toHaveLength(1);
+  h.github.fail = null;
+  step = () => 'Looked.';
+  await h.say('Look again.');
+  expect(h.github.argv.filter(argv => argv.includes('PATCH'))).toHaveLength(1);
+  expect(h.github.body).toContain('[Manual trial]');
+  expect(h.direction()).toMatchObject({ snapshot: { local: { waiting: 1, choices: [{ kind: 'body_not_answered' }] } } });
 });
 
 test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {
