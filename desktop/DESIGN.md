@@ -186,6 +186,8 @@ conversation threads and the environment chat.
 - `ThreadItem`: the line leaves the mark of an item, runs down beside it and turns with a round corner into each result.
   A result is a thing to recognise: an icon, a title, a number. It is never a raw address.
 - `QuotedAbove`: a short line leaves a quoted row and turns down into the message or the input under it.
+- The PM shows as the carrot mark at `18 × 24pt`, so each of its cells is `2pt`, and the line starts under its tip. An agent
+  keeps its own tile. The environment chat is not the PM and keeps the `bot` icon.
 - The line is `1pt` in `border`, light and dark. It carries no state and no color. Without something at its end there is no line.
 - No colored bar stands at the left of a block, in a conversation or on any other page. A quote, a result or a note shows
   what it is by its place on the line, its icon or its words.
