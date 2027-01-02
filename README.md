@@ -13,7 +13,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
-[Why it keeps getting better](#why-it-keeps-getting-better) · [Quick start](#quick-start) · [The app](#the-app) · [How one change gets done](#how-one-change-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
+[Why it keeps getting better](#why-it-keeps-getting-better) · [Quick start](#quick-start) · [In the app](#where-to-find-it-in-the-app) · [How one change gets done](#how-one-change-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
@@ -47,8 +47,8 @@
 
 ### 1. Install the app
 
-You need Git, the [GitHub CLI](https://cli.github.com/) signed in to your account,
-and at least one [supported agent](#supported-hosts) that is installed and signed in.
+You need Git and at least one [supported agent](#supported-hosts) that is installed
+and signed in.
 
 ```bash
 # macOS and Linux
@@ -71,18 +71,21 @@ instruction, follow it. Codex runs the new hooks only after you approve them wit
 
 ### 2. Open your first project
 
-1. Open **Repo Harness** and choose **Open repository**. Select the folder of a
-   project that is on GitHub.
+1. Open **Repo Harness**. Choose **Open repository** for a project folder that you
+   have, or **New project** to start from an empty one.
 2. If the folder is new to Repo Harness, press **Set up and open**. The setup adds
    an `.ai` folder and a few `.gitignore` lines. Your code stays unchanged.
 3. Choose the agent and the model for your PM. The app lists the ones that it
    finds on your computer.
-4. Choose which agents write and review code, or keep the current settings.
+4. Choose which agents write and review code, or press **Keep current preferences**.
 5. Press **Start project introduction**. Read the message that the app prepares,
    change it if you want, and send it.
 
-The PM reads the project, tells you what is already there and asks for the
+The PM reads the project, tells you what is already there and asks only for the
 decisions that it needs.
+
+You can start on your computer alone. The whiteboard, issues and pull requests need a
+GitHub repository. When you want them, sign in to GitHub under **Tools**.
 
 ### Update or remove
 
@@ -92,17 +95,18 @@ Repo Harness added to your agents, preview with `rh uninstall --dry-run`, then r
 Your project files stay. The [usage guide](docs/usage.md#update-and-remove) has the
 details.
 
-## The app
+## Where to find it in the app
 
-| Page | What you do there |
+| You want to | Open |
 | --- | --- |
-| **Whiteboard** | See the goal, the decisions, the assumptions and the open questions as one map, and what changed since you last looked. Talk with the PM beside it. Switch to the **feature tree** to see what the product does and how far each feature is. |
-| **Home** | See what waits for you in all projects, what is stuck and what was merged today. |
-| **Project PM** | Press a project in the sidebar. Talk with its PM at the left and follow its agents at the right. |
-| **Progress** | Follow the work as a list, a production line or a live map of all projects. |
-| **Architecture** | See how the code is built, and which modules an idea or a pull request touches. |
-| **Conversation** and **Docs** | Read what the agents did in their terminals, and the specs and decisions of the project. |
-| **Environment** and **Tools** | Choose agents and models, see the quota that is left, and repair the setup of this computer. |
+| See the goal and what is decided, and correct it in one sentence | **Whiteboard** |
+| See what the product does for its users, and how far each feature is | **Whiteboard**, then the **feature tree** |
+| Know what needs you, in all projects | **Home** |
+| Talk with the PM of a project and follow its agents | The project in the sidebar |
+| See where the work is | **Progress** |
+| See how the code is built and what a change touches | **Architecture** |
+| Read what the agents did and what was decided | **Conversation** and **Docs** |
+| Choose agents and models, see the quota, repair the setup | **Environment** and **Tools** |
 
 Switch from **Bot** to **Code** to work in the terminals of your agents. The app is in
 English and Chinese, in light and dark. When it cannot read something, it shows that
