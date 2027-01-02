@@ -70,6 +70,21 @@ After a real repeated failure, shift the cause left into the simplest effective 
 
 When a lesson no longer applies, remove it and any obsolete enforcer after checking real consumers. The PM may consolidate, rename, prune or retire the note; Git history retains earlier evidence. No mandatory watermark, cumulative counter, promotion or separate retro PR is required. The optional maintenance tool still accepts its structured entries when they are useful.
 
+For a note that the optional maintenance tool can read, adapt this example to real evidence:
+
+```markdown
+- Date: <YYYY-MM-DD>
+- Name: <short name>
+- Mistake pattern: <theme key>
+- Prevention rule: <rule>
+- Enforced by: judgment
+- Why: <observed failure>
+- Triggered by correction: <issue/PR/commit>
+- Seen: 1×
+```
+
+Use the actual cumulative count if keeping a repeated theme. Set `Enforced by` to the actual structural check or test when one exists. `Missed by` and `Promoted` are optional historical notes, not obligations.
+
 ## Internal and external PRs
 Every PR is internal or external, never both. Classify it with the single rule in the `repo-harness-check` reference `references/pr-verification.md`, section Classification. An ambiguous result is external.
 
