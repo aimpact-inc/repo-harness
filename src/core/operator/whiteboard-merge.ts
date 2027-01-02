@@ -171,10 +171,10 @@ export function mergeBoards(base: string, mine: string, theirs: string): BoardMe
 /** Puts one version of a unit on the board, or takes the unit off. */
 export function placeUnit(text: string, { key, section, mine }: BoardClash): string {
   const sections = sectionsOf(text);
-  const held = unitsByKey(sections).has(key);
+  const held = unitsByKey(sections).get(key)?.section === section;
   const next = sections.map((each) => ({
     ...each,
-    units: each.units.flatMap((unit) => (unit.key !== key ? [unit] : mine === null ? [] : [{ ...unit, text: mine }])),
+    units: each.units.flatMap((unit) => (unit.key !== key ? [unit] : mine === null || !held ? [] : [{ ...unit, text: mine }])),
   }));
   if (!held && mine !== null) {
     let home = next.find((each) => each.name === section);

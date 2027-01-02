@@ -62,6 +62,18 @@ test('the same entry changed on both sides stays as the other side has it, and n
   expect(unitWords('item:P13', clashes[0]!.mine!)).toMatchObject({ id: 'P13', title: 'Delivery route', standing: 'owner', parent: 'M2' });
 });
 
+test('the choice for mine also takes the section that mine is in', () => {
+  const [entry] = /- \*\*P13\*\*.*\n(?: .*\n)*/u.exec(BOARD_TEXT)!;
+  const moved = entry.replace('queues notices', 'drops notices');
+  const mine = change('## Open & Disputed', `## Expansion: Delivery v1\n\n${moved}\n## Open & Disputed`, change(entry, ''));
+  const { text, clashes } = mergeBoards(BOARD_TEXT, mine, change('queues notices', 'holds notices'));
+  expect(clashes.map(({ key, section }) => [key, section])).toEqual([['item:P13', 'Expansion: Delivery']]);
+  const chosen = placeUnit(text, clashes[0]!);
+  expect(chosen.match(/\*\*P13\*\*/gu)).toHaveLength(1);
+  const [, expansion] = chosen.split('## Expansion: Delivery v1');
+  expect(expansion!.split('\n## ')[0]).toContain('drops notices');
+});
+
 test('an entry that one side took off and the other changed is a choice, in both directions', () => {
   const line = '- **P14** [Assumed] M2 · [Manual trial](https://example.com/p14): The contract can be tested without live push.\n  Meets `capability.core.board`, `capability.gone`.\n';
   const without = change(line, '');

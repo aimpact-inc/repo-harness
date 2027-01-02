@@ -3,8 +3,6 @@
 // the lists are not read again. The names and the lists stay on this machine, so a start, a lost network and an empty
 // budget show the last ones with their time.
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { projectDevActivity, type DevActivityRawPullRequest } from '../../core/dev-activity/projection';
@@ -74,10 +72,10 @@ function decodeNames(value: unknown): SavedNames {
   })) };
 }
 
-/** `gh repo set-default` changes what gh calls the repository, and no remote. */
-function chosenRemote(checkout: string): string {
-  try { return [...readFileSync(join(checkout, '.git', 'config'), 'utf8').matchAll(/gh-resolved.*/gu)].join('\n'); }
-  catch { return ''; }
+/** `gh repo set-default` marks one remote and changes none, so the name of that remote counts. Git fails when there is no mark. */
+async function chosenRemote(repo: { readonly path: string }, ctx: CollectionContext): Promise<string> {
+  const marks = await ctx.run('git', ['--no-optional-locks', 'config', '--get-regexp', '^remote\\..*\\.gh-resolved$'], { cwd: repo.path, env: ctx.env, timeout_ms: ctx.timeout_ms, signal: ctx.signal });
+  return marks.ok ? marks.stdout : '';
 }
 
 /** Nothing to show yet, and no question to GitHub now. */
@@ -120,9 +118,11 @@ export function createGithubSource(options: { readonly env: NodeJS.ProcessEnv; r
     },
     known: (id) => names.get(id)?.github,
     name: async (repo, remotes, ctx) => {
-      const key = sha256Hex(JSON.stringify([remotes, chosenRemote(repo.path)]));
+      const key = sha256Hex(JSON.stringify([remotes, await chosenRemote(repo, ctx)]));
       const last = names.get(repo.id);
       const held = last?.key === key ? last : null;
+      // Nothing reads or writes the earlier repository while the new name is not known.
+      if (held === null) names.delete(repo.id);
       if (held !== null && ctx.now() - held.at < GITHUB_NAME_AGE_MS) return named(held, ctx);
       const failed = recentFailure(key, [repo.id], ctx.now());
       if (failed !== null) return held === null ? { github: null, facts: failed } : named(held, ctx);

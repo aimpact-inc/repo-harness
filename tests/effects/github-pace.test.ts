@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 interface Pull { number: number; state: 'OPEN' | 'MERGED' | 'CLOSED'; updated: number; ci?: 'pending' | 'done' }
 
-/** Registered projects, a clock that the test moves, and a GitHub that counts what it is asked. No process starts. */
+/** Registered projects, a clock that the test moves, and a GitHub that counts what it is asked. Only Git's own settings are real. */
 function world(count: number) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-pace-')));
   roots.push(root);
@@ -46,6 +47,10 @@ function world(count: number) {
   };
   const run: DevActivityProcessRunner = async (command, argv, { cwd }) => {
     if (command === 'git') {
+      if (argv.includes('config')) {
+        const { status, stdout } = spawnSync('git', argv, { cwd, encoding: 'utf8' });
+        return status === 0 ? { ok: true, stdout } : { ok: false, code: 'failed' };
+      }
       if (argv.includes('remote')) return { ok: true, stdout: `origin\thttps://github.com/${w.remote.get(cwd)}.git (fetch)\n` };
       return argv.includes('worktree') ? { ok: true, stdout: '' } : { ok: false, code: 'failed' };
     }
@@ -158,6 +163,30 @@ test('another remote is seen at once, and the saved list of the earlier one is n
   const snapshot = await cycle();
   expect(snapshot.repositories[0]!.github).toBe('acme/other');
   expect(snapshot.items).toEqual([]);
+});
+
+test('another default of gh is seen at once, and the earlier repository is no answer while GitHub is away', async () => {
+  const w = world(1);
+  const [path] = w.paths as [string];
+  const git = (...argv: string[]) => expect(spawnSync('git', argv, { cwd: path }).status).toBe(0);
+  git('init', '-q');
+  git('config', 'remote.origin.gh-resolved', 'base');
+  const { github_source, cycle } = w.start();
+  await cycle();
+  w.asked();
+  w.now += MINUTE;
+  await cycle();
+  expect(w.asked()).toEqual([]);
+  git('config', '--unset', 'remote.origin.gh-resolved');
+  git('config', 'remote.upstream.gh-resolved', 'base');
+  w.online = false;
+  w.now += MINUTE;
+  await cycle();
+  expect(github_source.known(w.ids[0]!)).toBeUndefined();
+  w.online = true;
+  w.now += 10 * MINUTE;
+  expect((await cycle()).repositories[0]!.github).toBe('acme/p0');
+  expect(w.asked().filter(line => line.startsWith('name'))).toEqual(['name lost', 'name acme/p0']);
 });
 
 test('a low budget slows every project together, and the last part stays for the owner and the agents', async () => {
