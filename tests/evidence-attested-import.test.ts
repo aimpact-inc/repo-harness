@@ -1,4 +1,4 @@
-import { parseVerificationPlanFromContractText } from '../src/core/evidence/verification-plan';
+import { verificationPlanFromFixtureText } from "./helpers/verification-plan-fixture";
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
 import { fixtureReviewResult } from './helpers/repo-fixture';
 import { afterEach, describe, expect, test } from "bun:test";
@@ -565,7 +565,7 @@ describe("scripts/acceptance-receipt.ts record: attested-import wiring", () => {
     git(root, ["add", "-A"]);
     git(root, ["commit", "-q", "-m", "candidate"]);
     admissions.set(root, seedReviewAdmissionFixture(root, home, { reviewer: 'Claude', userWaiver: 'allowed', actor: 'fixture-owner',
-      allowedPaths: ['*'], oracles: [], plan: parseVerificationPlanFromContractText(readFileSync(join(root, 'tasks/contracts/fixture-cli.contract.md'), 'utf8')) }));
+      allowedPaths: ['*'], oracles: [], plan: verificationPlanFromFixtureText(readFileSync(join(root, 'tasks/contracts/fixture-cli.contract.md'), 'utf8')) }));
     writeNativeVerification(root);
 
     return { root, home };

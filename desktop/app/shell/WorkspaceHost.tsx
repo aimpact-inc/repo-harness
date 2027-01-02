@@ -19,7 +19,7 @@ import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
-import { toolTab, toolsLocation } from "../api/location";
+import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
 import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
@@ -150,7 +150,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
           code={props.store.code()}
           layouts={layouts}
-          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId && r.access_mode === "read_write")}
+          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId)}
           onCode={props.store.setCode}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}
@@ -177,7 +177,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             view={props.home}
             repositories={props.store.repositories()}
             onNavigate={props.store.navigate}
-            onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
+            onOpenChat={() => { const id=props.store.selectedRepoId(); if(id!==null) props.store.openProjectPm(id); else props.store.navigate(PM_LOCATION); }}
           />
         </If>
 

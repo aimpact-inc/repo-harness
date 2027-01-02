@@ -132,7 +132,7 @@ describe('open repository route', () => {
     return root;
   }
 
-  test('POST registers an adopted folder read-only, and a second open keeps the row', async () => {
+  test('POST registers an Owner selected adopted folder writable, and a second open keeps the row', async () => {
     const h = await startHarness(undefined, undefined, undefined, {
       docs_collector: true, direction_collector: true, architecture_map_collector: true, on_demand_collectors: true,
     });
@@ -147,7 +147,7 @@ describe('open repository route', () => {
     const registry = join(h.harnessHome, 'registered-repos.json');
     const id = repoHarnessRepoIdFor(root);
     expect(await open(h, { path: root })).toEqual({ status: 200, body: { repository_id: id } });
-    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing', access_mode: 'read_only' }]);
+    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing' }]);
     // The board and the collectors read the registry on their own cycles; the new repository must not be refused until then.
     for (const path of ['board/seats', 'board/parents', 'docs/tree', 'direction', 'feature-tree', 'architecture/map']) {
       const response = await fetch(`${h.server.url}/api/v1/repositories/${id}/${path}`);
@@ -191,7 +191,7 @@ describe('local project create route', () => {
     expect(execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()).toBe('refs/heads/main');
     expect(execFileSync('git', ['remote'], { cwd: root, encoding: 'utf8' })).toBe('');
     expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
-    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name, access_mode: 'read_write' }]);
+    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name }]);
     const auth=readRepoHarnessRegistryStrictSnapshot({env:h.env}).authorizationRevision;
     expect(auth).toBeGreaterThan(0);
     const pmRead=await fetch(h.server.url+PM_DEFAULT_BRAIN_PATH+'/read',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:'{}'});
@@ -236,7 +236,7 @@ describe('local project create route', () => {
     expect(readFileSync(join(parent, 'file'), 'utf8')).toBe('keep');
     expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
   });
-  test('an existing read-only registration is not upgraded even if its folder is missing', async () => {
+  test('an existing registration is not silently recreated even if its folder is missing', async () => {
     const h = await startHarness();
     const parent=canonicalRepoPath(h.home), name='retired-local', root=join(parent,name);
     mkdirSync(root);
@@ -247,7 +247,7 @@ describe('local project create route', () => {
     expect(opened.status).toBe(200);
     const id=repoHarnessRepoIdFor(root);
     const before=readRepoHarnessRegistryStrictSnapshot({env:h.env});
-    expect(before.repos.find(repo=>repo.id===id)?.accessMode).toBe('read_only');
+    expect(before.repos.find(repo=>repo.id===id)?.path).toBe(root);
     rmSync(root,{recursive:true,force:true});
     expect((await create(h,{parent,name})).body.error.code).toBe('repository_create_exists');
     expect(existsSync(root)).toBe(false);
@@ -289,7 +289,7 @@ describe('repository setup route', () => {
     expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
     expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('mine\n');
     const { repositories } = await (await fetch(`${h.server.url}/api/v1/repositories`)).json();
-    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain', access_mode: 'read_only' }]);
+    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain' }]);
   });
 
   test('POST reports the cause of a failed setup, and a retry runs the failed check again', async () => {
@@ -356,7 +356,7 @@ describe('language settings routes', () => {
     mkdirSync(join(root, '.ai', 'harness'), { recursive: true });
     const id = repoHarnessRepoIdFor(root);
     writeFileSync(join(h.harnessHome, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1,
-      repos: [{ id, path: root, accessMode: 'read_only', source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
+      repos: [{ id, path: root, source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
     return { path: `/api/v1/repositories/${id}/documentation-language`, policy: join(root, '.ai', 'harness', 'policy.json') };
   }
 

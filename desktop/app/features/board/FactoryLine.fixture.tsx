@@ -16,11 +16,11 @@ const many=signal(false),missing=signal(false),opened=signal<string|null>(null);
 const onHome = signal(false);
 const navigate = (next: WorkspaceLocation) => { onHome.set(next.workspace === "home"); opened.set(next.item); };
 const registered:readonly OperatorRepositoryV1[]=[
-  { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
-  { repository_id: "repo_fedcba9876543210", display_name: "Mobile", access_mode: "read_write" },
-  { repository_id: "repo_1111111111111111", display_name: "Offline", access_mode: "read_write" },
+  { repository_id: "repo_0123456789abcdef", display_name: "repo-harness" },
+  { repository_id: "repo_fedcba9876543210", display_name: "Mobile" },
+  { repository_id: "repo_1111111111111111", display_name: "Offline" },
 ];
-const more=Array.from({length:22},(_,i):OperatorRepositoryV1=>({repository_id:`repo_${String(i+1).padStart(16,"0")}`,display_name:`Project ${i+4}`,access_mode:"read_write"}));
+const more=Array.from({length:22},(_,i):OperatorRepositoryV1=>({repository_id:`repo_${String(i+1).padStart(16,"0")}`,display_name:`Project ${i+4}`}));
 const at="2027-01-01T12:00:00.000Z";
 const factory=(unknown:boolean):NonNullable<HomeView["factory"]>=>({observed_at:at,repositories:[{
   repository_id:"1",operator_repository_id:registered[0]!.repository_id,

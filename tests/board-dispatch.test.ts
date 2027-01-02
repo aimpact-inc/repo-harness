@@ -1511,7 +1511,7 @@ test.skipIf(process.platform === 'win32')('runDispatch starting three units prob
     writeFileSync(join(home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
       version: 1,
       authorizationRevision: 0,
-      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
     }));
     const claudeQuotaPath = join(home, '.repo-harness', 'quota', 'claude.json');
     const resetsAt = Math.floor(Date.now() / 1000) + 84 * 3600;

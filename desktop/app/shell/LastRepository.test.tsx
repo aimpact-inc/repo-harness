@@ -5,7 +5,7 @@ const B = "repo_0000000000000002";
 const ORIGIN = "http://127.0.0.1:43210";
 const registry = (...ids: string[]) => ({
   protocol: 1, kind: "operator_repositories",
-  repositories: ids.map(repository_id => ({ repository_id, display_name: "same-name", access_mode: "read_write" })),
+  repositories: ids.map(repository_id => ({ repository_id, display_name: "same-name" })),
   stale_registrations: 0,
 });
 

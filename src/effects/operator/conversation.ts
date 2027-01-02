@@ -40,7 +40,6 @@ const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailabl
 const d = decodeReaders(() => { throw unavailable(); });
 
 interface Registration {
-  readonly writable: boolean;
   readonly root: string;
   readonly generation: string;
 }
@@ -49,7 +48,7 @@ function registration(env: NodeJS.ProcessEnv, id: string): Registration | null {
   const { repos, authorizationRevision } = readRepoHarnessRegistryStrictSnapshot({ env });
   const entry = repos.find(repo => repo.id === id);
   if (!entry || !registeredRootReadable(entry)) return null;
-  return { root: entry.path, writable: entry.accessMode === 'read_write', generation: canonicalize([authorizationRevision, entry.registeredAt, entry.accessMode]) };
+  return { root: entry.path, generation: canonicalize([authorizationRevision, entry.registeredAt]) };
 }
 
 export interface ConversationPorts {
@@ -259,7 +258,7 @@ export function createOperatorConversation(options: {
     if (closed || current !== view || view.controller.signal.aborted || isSeatContext(env)
       || (view.grant && view.grant.expires_at <= Date.now())) throw noAccess();
     const entry = ports.registration(env, view.id);
-    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation || entry.writable !== view.registration.writable) throw noAccess();
+    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation) throw noAccess();
   }
 
   async function acquire(view: View): Promise<Grant> {
@@ -480,7 +479,7 @@ export function createOperatorConversation(options: {
     const shell = view?.shells?.get(binding);
     if (view && view.id === id && grant && shell !== undefined) return observeShell(view, grant, shell, thread, binding, interactive, proof, signal);
     const target = view?.displayed?.get(binding);
-    if (!view || view.id !== id || !grant || !target || (interactive && !view.registration.writable)
+    if (!view || view.id !== id || !grant || !target
       || mailboxThreadRef(id, target.seat.thread_id).thread_id !== thread) throw noAccess();
     if (!bound(target) || !target.hc_address) throw workerPaneUnavailable();
     check(view);
@@ -512,7 +511,7 @@ export function createOperatorConversation(options: {
   function observeShell(view: View, grant: Grant, shell: ShellObservation, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
     check(view);
     const { address } = shell;
-    if ((interactive && (!view.registration.writable || shell.finished)) || conversationShell(view.id, shellRegistration(view), address).thread_id !== thread) throw noAccess();
+    if ((interactive && shell.finished) || conversationShell(view.id, shellRegistration(view), address).thread_id !== thread) throw noAccess();
     if (proof === null) return { address };
     const row = d.obj(proof, ['core', 'created_ms', 'terminal'], 'observation');
     const core = d.match(row.core, /^\S+$/u, 'core');
@@ -534,9 +533,6 @@ export function createOperatorConversation(options: {
     const view = current;
     if (!view || view.id !== id || !view.grant) throw noAccess();
     check(view);
-    if (!view.registration.writable) {
-      throw new OperatorWriteRefusal(403, 'repository_read_only', 'This project is read only.', 'Allow writes for the project, then try again.');
-    }
     return view;
   }
 

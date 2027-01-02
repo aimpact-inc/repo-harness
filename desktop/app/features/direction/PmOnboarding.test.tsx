@@ -22,7 +22,6 @@ test("project selection precedes runtime discovery; real explicit nonpreferred m
   }}});
   await app.waitFor("id:pm-onboard-project-"+FIRST);
   expect(calls).toEqual([{path:PATH+"/read",body:{}}]);
-  expect(app.texts("id:pm-onboard-project-readonly")).toEqual([]);
   await app.press("id:pm-onboard-project-"+FIRST);
   await app.waitFor("id:pm-onboard-brain-claude-claude-model");
   expect(calls.length).toBe(2);
@@ -191,7 +190,7 @@ test("create local project chooses a parent, performs exactly one typed create, 
   const calls:{path:string;body:Record<string,unknown>}[]=[];
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
     network:{
-      "http://127.0.0.1:43123/api/v1/repositories":{body:JSON.stringify({protocol:1,kind:"operator_repositories",repositories:[{repository_id:created,display_name:"my-app",access_mode:"read_write"}],stale_registrations:0})},
+      "http://127.0.0.1:43123/api/v1/repositories":{body:JSON.stringify({protocol:1,kind:"operator_repositories",repositories:[{repository_id:created,display_name:"my-app"}],stale_registrations:0})},
       [`http://127.0.0.1:43123/api/v1/repositories/${created}/onboarding-facts`]:{body:JSON.stringify({protocol:1,kind:"repository_onboarding_facts",repository_id:created,github:"local_only",tools:{gh:"missing",cf:"missing"},github_auth:"unknown",cf_auth:"unknown",actions:[]})}
     },
     modules:{"repo-harness-native":{

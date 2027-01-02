@@ -84,7 +84,7 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
       await store.refresh(expected.origin,expected);
       const observed=store.registryObservation();
       if(host()!==expected||observed?.hostEpoch!==expected||
-         !observed.repositories.some(row=>row.repository_id===reply.data.repository_id&&row.access_mode==="read_write")){
+         !observed.repositories.some(row=>row.repository_id===reply.data.repository_id)){
         problem.set({code:"repository_create_incomplete",path:reply.data.path,detail:null});return;
       }
       problem.set(null);onOpened(reply.data.repository_id);

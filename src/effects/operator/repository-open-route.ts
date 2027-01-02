@@ -10,7 +10,6 @@ import {
   canonicalRepoPath,
   repoHarnessCheckoutRejection,
   readRepoHarnessRegistryStrictSnapshot,
-  setRepoHarnessAccessMode,
   RepoHarnessRegistryStrictError,
   type RepoHarnessBackfillRejectionReason,
 } from '../repo-registry';
@@ -48,6 +47,7 @@ function refuseFolder(reason: RepoHarnessBackfillRejectionReason, message: strin
 
 /** Registers the folder; null when it has no repo-harness yet. */
 function register(path: string, env?: NodeJS.ProcessEnv): string | null {
+  if (isSeatContext(env ?? process.env)) throw new OperatorWriteRefusal(403, 'owner_required', 'Only the Owner can register a project.', 'Open or set up the project outside a Worker seat.');
   let result;
   try { result = backfillRepoHarnessRegistry([path], { env }); }
   catch (error) {
@@ -139,7 +139,7 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
         operation: 'repository_create', target: 'repository_registry', input: { parent, name },
         execute: async () => {
           // An explicit native owner create authorizes writes only in the new checkout, never an existing registration.
-          if (isSeatContext(env ?? process.env)) throw new OperatorWriteRefusal(403, 'owner_required', 'Only the owner can create a writable project.', 'Create it through the desktop app.');
+          if (isSeatContext(env ?? process.env)) throw new OperatorWriteRefusal(403, 'owner_required', 'Only the owner can create a registered project.', 'Create it through the desktop app.');
           let prior;
           // Check the same registry authority before making any local change.
           try { prior = readRepoHarnessRegistryStrictSnapshot({ env }); }
@@ -155,7 +155,7 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
             throw new OperatorWriteRefusal(409, 'repository_create_parent', 'The chosen parent is not a readable directory.', 'Choose an existing parent folder.');
           }
           const root = join(directory, name);
-          // A missing directory can still have an old read-only registration. Do not recreate or change its authorization.
+          // A missing directory can still have a prior registration. Do not recreate that identity.
           if (prior.repos.some(repo => process.platform === 'win32' ? repo.path.toLowerCase() === root.toLowerCase() : repo.path === root)) throw new OperatorWriteRefusal(409, 'repository_create_exists',
             'This project path is already registered.', 'Choose another name or inspect the existing registration.');
           try {
@@ -188,12 +188,7 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
             const registration = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(repo => repo.id === id);
             if (canonicalRepoPath(root) !== createdRoot || current.dev !== createdIdentity.dev || current.ino !== createdIdentity.ino
               || registration?.path !== createdRoot || prior.repos.some(repo => repo.id === id)) {
-              return incomplete('The project identity changed before local write access could be granted.');
-            }
-            const access = setRepoHarnessAccessMode(root, 'read_write', { env });
-            const observed = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(repo => repo.id === id);
-            if (!access.registered || observed?.path !== canonicalRepoPath(root) || observed.accessMode !== 'read_write') {
-              return incomplete('The project was created, but local write access could not be confirmed.');
+              return incomplete('The new project identity or its registration could not be confirmed.');
             }
             registered(id);
             return { status: 200, body: { repository_id: id, path: root } };

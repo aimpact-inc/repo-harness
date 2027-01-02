@@ -19,7 +19,7 @@ async function registrationFor(head: Head, env: NodeJS.ProcessEnv, signal: Abort
   const clean = withoutRepositorySelectingGitEnv(env);
   for (const entry of readRepoHarnessRegistryStrictSnapshot({ env }).repos) {
     if (signal.aborted) return null;
-    if (entry.accessMode !== 'read_write' || !registeredRootReadable(entry)) continue;
+    if (!registeredRootReadable(entry)) continue;
     try {
       const common = await resolveGitCommonDirectoryAsync(entry.path, undefined, 1500, clean);
       if (hostConfigRepositoryKey(common) === head.repo_key) return entry.id;

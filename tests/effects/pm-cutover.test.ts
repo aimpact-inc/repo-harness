@@ -11,7 +11,7 @@ import {verifiedPmInputScope} from '../../src/effects/board/pm-input-scope';
 import {gitExecFileSync} from '../../src/effects/git/runner';
 import {hostConfigRepositoryKey} from '../../src/effects/git/repository-identity';
 import {resolveGitCommonDirectory} from '../../src/effects/git/common-directory';
-import {registerRepoHarnessRepo,repoHarnessRepoIdFor,setRepoHarnessAccessMode} from '../../src/effects/repo-registry';
+import {registerRepoHarnessRepo,repoHarnessRepoIdFor} from '../../src/effects/repo-registry';
 import {repoHarnessHome} from '../../src/effects/repo-harness-home';
 import {operatorStateDir} from '../../src/effects/operator/write-audit';
 import {readLegacyPmHistoryEvidence} from '../../src/effects/operator/legacy-pm-history';
@@ -42,7 +42,7 @@ async function fixture(){
     gitExecFileSync(['-C',repo,'remote','add','origin','https://github.com/example/pm.git'],{env});
     mkdirSync(join(repo,'.ai','harness'),{recursive:true});writeFileSync(join(repo,'.ai','harness','policy.json'),'{"version":1}');
     expect(registerRepoHarnessRepo(repo,'manual',{env}).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(repo,'read_write',{env}).registered).toBe(true);
+    expect(registerRepoHarnessRepo(repo, 'manual', {env}).registered).toBe(true);
     const registration=repoHarnessRepoIdFor(repo),key=hostConfigRepositoryKey(resolveGitCommonDirectory(repo,undefined,undefined,env));
     const config=join(repoHarnessHome(env),'repos',key,'config.json');
     mkdirSync(dirname(config),{recursive:true});

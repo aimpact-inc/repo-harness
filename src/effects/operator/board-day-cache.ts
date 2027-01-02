@@ -32,7 +32,7 @@ async function readScope(id: string, env: NodeJS.ProcessEnv, signal: AbortSignal
     const root = realpathSync(entry!.path);
     const stat = statSync(root);
     if (!stat.isDirectory()) throw new Error('repository root is unavailable');
-    return { root, registration: [entry!.id, entry!.path, entry!.registeredAt, entry!.accessMode, stat.dev, stat.ino] };
+    return { root, registration: [entry!.id, entry!.path, entry!.registeredAt, stat.dev, stat.ino] };
   };
   try {
     const before = snapshot(repo);

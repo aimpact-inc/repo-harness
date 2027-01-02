@@ -36,7 +36,7 @@ function fixture() {
   writeFileSync(join(tree, 'feature.txt'), 'feature'); commitAll(tree, 'feature');
   git(main, 'update-ref', 'refs/remotes/origin/main', git(tree, 'rev-parse', 'HEAD'));
   const env = { ...process.env, REPO_HARNESS_WORKTREE_ROOT: root, REPO_HARNESS_HOME: home };
-  const repo: RepoHarnessRegisteredRepo = { id: repoHarnessRepoIdFor(main), path: main, accessMode: 'read_only', source: 'adopt', registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() };
+  const repo: RepoHarnessRegisteredRepo = { id: repoHarnessRepoIdFor(main), path: main, source: 'adopt', registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() };
   const inspect = () => inspectWorktree(main, tree, main, { env, processes: [] });
   return { parent, main, root, home, tree, git, env, repo, inspect, cleanup: () => rmSync(parent, { recursive: true, force: true }) };
 }

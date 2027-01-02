@@ -5,7 +5,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { seedReviewAdmissionFixture } from "../helpers/review-admission-fixture";
-import { parseVerificationPlanFromContractText, hashVerificationPlan } from "../../src/core/evidence/verification-plan";
+import { hashVerificationPlan } from "../../src/core/evidence/verification-plan";
+import { verificationPlanFromFixtureText } from "../helpers/verification-plan-fixture";
 import type { ReviewAdmissionSource } from "../../src/effects/evidence/verification-execution";
 import { main as verificationMain } from "../../scripts/verification-plan";
 import legacyHashedCheckFixture from "../fixtures/evidence/legacy-hashed-check-id.json";
@@ -36,7 +37,7 @@ function currentAuthority(repoRoot: string, fixturePath: string): ReviewAdmissio
   const key = `${repoRoot}/${fixturePath}`;
   const previous = approvedFixtures.get(key);
   if (!existsSync(join(repoRoot, fixturePath)) && previous) return previous.source;
-  const plan = parseVerificationPlanFromContractText(readFileSync(join(repoRoot, fixturePath), "utf8"));
+  const plan = verificationPlanFromFixtureText(readFileSync(join(repoRoot, fixturePath), "utf8"));
   if (previous && hashVerificationPlan(previous.admission.verification_plan) === hashVerificationPlan(plan)) return previous.source;
   const home = previous?.source.authorityHome ?? mkdtempSync(join(tmpdir(), "verification-authority-"));
   if (!previous) authorityHomes.push(home);

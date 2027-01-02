@@ -66,7 +66,7 @@ import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 const TASK_ID = 'a'.repeat(64);
 /** Board GETs read only memory; this cache answers pending to every board read. */
 const PENDING_BOARD_CACHE: BoardObserverReads = { seats: () => ({ state: 'pending' }), board: () => ({ state: 'pending' }), parents: () => ({ state: 'pending' }) };
-function registryHome(entries: readonly { readonly path: string; readonly accessMode: 'read_only' | 'read_write' }[]): {
+function registryHome(entries: readonly { readonly path: string }[]): {
   readonly env: NodeJS.ProcessEnv;
   readonly home: string;
   readonly ids: readonly string[];
@@ -76,7 +76,6 @@ function registryHome(entries: readonly { readonly path: string; readonly access
   const repos = entries.map((entry) => ({
     id: repoHarnessRepoIdFor(entry.path),
     path: entry.path,
-    accessMode: entry.accessMode,
     source: 'adopt' as const,
     registeredAt: now,
     lastSeenAt: now,
@@ -188,9 +187,9 @@ describe('operator serve command and HTTP boundary', () => {
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-operator-registry-roots-')));
     for (const name of ['beta', 'alpha']) mkdirSync(join(parent, name));
     const registry = registryHome([
-      { path: join(parent, 'beta'), accessMode: 'read_write' },
-      { path: join(parent, 'alpha'), accessMode: 'read_only' },
-      { path: join(parent, 'gone'), accessMode: 'read_write' },
+      { path: join(parent, 'beta') },
+      { path: join(parent, 'alpha') },
+      { path: join(parent, 'gone') },
     ]);
     const server = await startOperatorServer({ port: 0, env: registry.env });
     try {
@@ -216,8 +215,8 @@ describe('operator serve command and HTTP boundary', () => {
       expect(JSON.parse(text)).toEqual({
         protocol: 1, kind: 'operator_repositories', stale_registrations: 1,
         repositories: [
-          { repository_id: registry.ids[1], display_name: 'alpha', access_mode: 'read_only' },
-          { repository_id: registry.ids[0], display_name: 'beta', access_mode: 'read_write' },
+          { repository_id: registry.ids[1], display_name: 'alpha' },
+          { repository_id: registry.ids[0], display_name: 'beta' },
         ],
       });
       expect(text).not.toContain(parent);
@@ -1004,7 +1003,7 @@ test('architecture GET and HEAD match CLI digests and keep closed argv with zero
   const fixture = realpathSync(moduleRepository());
   const scratch = mkdtempSync('/tmp/oui-b-argv-');
   const root = watchedPath(fixture);
-  const registered = registryHome([{ path: root, accessMode: 'read_only' }]);
+  const registered = registryHome([{ path: root }]);
   const registry = { ids: registered.ids, home: watchedPath(registered.home) };
   const git = architectureGit(scratch);
   // The thread root and the CLI root register the ownership port only for a selected plugin.
@@ -1057,7 +1056,7 @@ test('architecture GET and HEAD match CLI digests and keep closed argv with zero
 
 test('architecture rejects query injections before any child and refuses cross-site API calls', async () => {
   const root = realpathSync(moduleRepository()), scratch = mkdtempSync('/tmp/oui-b-reject-');
-  const registry = registryHome([{ path: root, accessMode: 'read_only' }]), git = architectureGit(scratch);
+  const registry = registryHome([{ path: root }]), git = architectureGit(scratch);
   const processSpy = spyOn(childProcess, 'spawn');
   const server = await startOperatorServer({ port: 0, board_cache: PENDING_BOARD_CACHE, env: { ...process.env, ...registry.env, ...git.env } });
   const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}`;
@@ -1085,7 +1084,7 @@ test('architecture rejects query injections before any child and refuses cross-s
 
 test('architecture slow git leaves health responsive and returns a bounded timeout', async () => {
   const root = realpathSync(moduleRepository()), scratch = mkdtempSync('/tmp/oui-b-slow-');
-  const registry = registryHome([{ path: root, accessMode: 'read_only' }]), git = architectureGit(scratch, true);
+  const registry = registryHome([{ path: root }]), git = architectureGit(scratch, true);
   const server = await startOperatorServer({ port: 0, timeout_ms: 3000, max_concurrency: 1, env: { ...process.env, ...registry.env, ...git.env } });
   const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules`;
   try {
@@ -1102,7 +1101,7 @@ test('architecture slow git leaves health responsive and returns a bounded timeo
 
 test('architecture public outputs hide secrets and path escape never reads an outside file', async () => {
   const secrets = ['sk-' + 'a'.repeat(32), 'https://hooks.slack.com/services/TFAKE/BFAKE/secret', 'https://user:pass@host.invalid/db', 'https://host.invalid/endpoint?token=fake', '/Users/fake/private-file'];
-  const root = realpathSync(moduleRepository({ contractText: secrets.join('\n') })), registry = registryHome([{ path: root, accessMode: 'read_only' }]);
+  const root = realpathSync(moduleRepository({ contractText: secrets.join('\n') })), registry = registryHome([{ path: root }]);
   const node = Bun.YAML.parse(readFileSync(join(root, MODULE_NODE), 'utf8')) as Record<string, unknown>;
   node.name = secrets[0]; node.summary = secrets.join(' '); fixtureWrite(root, MODULE_NODE, fixtureYaml(node)); fixtureCommit(root);
   const server = await startOperatorServer({ port: 0, env: { ...process.env, ...registry.env } });
@@ -1288,7 +1287,7 @@ describe('architecture map', () => {
 
   test('the collector is pending, then serves the child map; a failed or foreign child result is unavailable', async () => {
     const root = realpathSync(moduleRepository());
-    const registry = registryHome([{ path: root, accessMode: 'read_only' }]);
+    const registry = registryHome([{ path: root }]);
     const id = registry.ids[0]!;
     const collector = startArchitectureMapCollector({ env: registry.env, interval_ms: 60_000 });
     try {
@@ -1399,7 +1398,7 @@ describe('architecture map', () => {
 
   test('on-demand architecture map collector starts no child until read and evicts after lease expiry', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-archmap-ondemand-')));
-    const registry = registryHome([{ path: root, accessMode: 'read_only' }]);
+    const registry = registryHome([{ path: root }]);
     const id = registry.ids[0]!;
     const started: string[] = [];
     const run_process = (async (argv: readonly string[]) => {
@@ -1427,7 +1426,7 @@ describe('architecture map', () => {
 
   test('a repository is served when its child returns, and a closed collector starts and publishes nothing', async () => {
     const roots = [0, 1].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-cycle-'))));
-    const registry = registryHome(roots.map(path => ({ path, accessMode: 'read_only' as const })));
+    const registry = registryHome(roots.map(path => ({ path })));
     const [first, second] = [...registry.ids].sort() as [string, string];
     const pending = { state: 'unavailable', reason: 'architecture_map_pending' } as const;
     const gates = new Map<string, () => void>();
@@ -1525,7 +1524,7 @@ describe('architecture map working-tree constraints', () => {
   /** Two registered checkouts and a collector whose children wait for the test's answer. */
   async function withCollector(run: (collector: ReturnType<typeof startArchitectureMapCollector>, children: Child[], ids: readonly [string, string]) => Promise<void>) {
     const roots = [0, 1].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-constraints-'))));
-    const registry = registryHome(roots.map(path => ({ path, accessMode: 'read_only' as const })));
+    const registry = registryHome(roots.map(path => ({ path })));
     const children: Child[] = [];
     const run_process = ((argv: readonly string[], options: { signal: AbortSignal }) => new Promise(resolve => {
       children.push({ id: argv[1]!, measured: JSON.parse(readFileSync(argv[3]!, 'utf8')), mode: lstatSync(argv[3]!).mode & 0o777, answer: resolve });
@@ -1641,7 +1640,7 @@ describe('architecture map change check', () => {
 
   /** A collector whose map children wait for the test's answer. They return no map, because only the order of the reads matters here. */
   async function withChildren(paths: readonly string[], { interval_ms, env }: { readonly interval_ms: number; readonly env?: NodeJS.ProcessEnv }, run: (collector: Collector, children: Children, registered: readonly string[]) => Promise<void>) {
-    const registry = registryHome(paths.map(path => ({ path, accessMode: 'read_only' as const })));
+    const registry = registryHome(paths.map(path => ({ path })));
     const ids: string[] = [];
     const gates: (() => void)[] = [];
     const run_process = ((argv: readonly string[], options: { signal: AbortSignal }) => new Promise(resolve => {

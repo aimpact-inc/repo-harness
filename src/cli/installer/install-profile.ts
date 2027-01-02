@@ -811,10 +811,11 @@ export function rollbackLegacyCleanupBackup(transaction: InstallHostTransaction,
   if (failures.length) throw new AggregateError(failures, 'legacy cleanup rollback failed');
 }
 
-/** Refresh state versions after the gate refreshed the recorded paths. */
+/** Record the running package after a successful complete refresh of the unchanged selection. */
 export function refreshInstallStateVersions(env: NodeJS.ProcessEnv): void {
   const current = readInstallState(env);
-  if (current) writeState({ ...current, ...versions(enabledPlugins(current)) }, env);
+  if (!current || current.core.version === PACKAGE_VERSION) return;
+  writeState({ ...current, ...versions(enabledPlugins(current)) }, env);
 }
 
 export function rollbackInstallHostTransaction(

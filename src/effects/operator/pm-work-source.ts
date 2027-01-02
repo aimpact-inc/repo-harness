@@ -11,7 +11,7 @@ import { readDispatchProofSnapshot } from './pm-tool-audit';
 
 export type PmCanonicalWorkRead =
   | { readonly state: 'observed'; readonly observations: readonly PmCanonicalWorkObservation[] }
-  | { readonly state: 'unavailable'; readonly reason: 'audit_unavailable' };
+  | { readonly state: 'unavailable'; readonly reason: 'audit_unavailable' | 'provider_unavailable' };
 
 /** One project-cycle read of canonical work. A logical assignment and completed typed dispatch prove the source identity, not the native process. */
 export async function readPmCanonicalWork(options:{
@@ -23,6 +23,7 @@ export async function readPmCanonicalWork(options:{
   readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[])=>Promise<boolean>;
 },signal:AbortSignal):Promise<PmCanonicalWorkRead> {
   const {project,workers,env,get,gh}=options;
+  if(project.kind!=='github')return {state:'unavailable',reason:'provider_unavailable'};
   const dispatchProofs=readDispatchProofSnapshot(project.registration_id,env);
   if(dispatchProofs===null)return {state:'unavailable',reason:'audit_unavailable'};
   const eligible=dispatchProofs.issueCandidates(project.github);

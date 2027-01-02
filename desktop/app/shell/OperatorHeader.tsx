@@ -141,7 +141,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         <If when={props.store.code() ? dock?.() : null}>
           {(controls) => <>
             <If when={!controls().writable()}>
-              <Badge testID="header-code-readonly" variant="warning">{t("code.readOnly")}</Badge>
+              <Badge testID="header-code-unregistered" variant="warning">{t("code.unregistered")}</Badge>
             </If>
             <SegmentedControl testID="header-code-layout" accessibilityLabel={t("code.layout")}
               disabled={!controls().multiple} value={controls().mode()} onPick={mode => controls().preset(mode)}

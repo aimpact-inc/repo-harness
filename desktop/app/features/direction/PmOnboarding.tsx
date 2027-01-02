@@ -44,7 +44,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   void Storage.getItem(DEFERRED).catch(()=>null).then(value=>{if(live)deferred.set(value==="yes");});
   const registered=()=> {
     const scope=props.store.registryObservation(),host=props.host();
-    return scope&&host&&scope.hostEpoch===host?scope.repositories.filter(row=>row.access_mode==="read_write"):null;
+    return scope&&host&&scope.hostEpoch===host?scope.repositories:null;
   };
   const read=async(host:Host,discover:boolean) => {
     const reply=await OperatorHost.postWrite(`${PM_DEFAULT_BRAIN_PATH}/read`,JSON.stringify(discover?{discover_brains:true}:{}));

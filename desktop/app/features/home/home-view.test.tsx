@@ -18,8 +18,8 @@ const FORMAT: HomeViewFormat = {
 };
 
 const REGISTRY: readonly OperatorRepositoryV1[] = [
-  { repository_id: "repo_0123456789abcdef", display_name: "alpha", access_mode: "read_write" },
-  { repository_id: "repo_fedcba9876543210", display_name: "beta", access_mode: "read_write" },
+  { repository_id: "repo_0123456789abcdef", display_name: "alpha" },
+  { repository_id: "repo_fedcba9876543210", display_name: "beta" },
 ];
 
 const onlyCard = (index: number, patch: Partial<BbsHomeV1["repositories"][number]>): BbsHomeV1 => {
