@@ -109,6 +109,12 @@ export function dayName(date: string, now: number): { readonly key: "today" | "y
   return { key: "date", words: t("home.day.date", { month: month!, day: day! }) };
 }
 
+/** The oldest answer of GitHub that the count of a running day rests on. */
+export const dayReadAt = (day: FactoryDayV1): number | null => {
+  const times = day.repositories.flatMap(repo => (repo.merges_read_at === null ? [] : [Date.parse(repo.merges_read_at)]));
+  return times.length ? Math.min(...times) : null;
+};
+
 /** What the day came to, in one sentence: what this app saw of the owner's own work. Without each merge, the count is a lower bound. */
 export function daySentence(day: FactoryDayV1, now: number): string {
   const projects = dayProjects(day);

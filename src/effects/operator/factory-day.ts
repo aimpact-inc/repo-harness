@@ -14,6 +14,7 @@ import { readLifecycleIndex, type IndexedEvent } from '../board/board-snapshot/l
 import { BoardCollectError } from '../board/collect-gh';
 import { dayWindow, workerStarts } from '../board/day-read';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
+import { GITHUB_GAP_MS } from './github-pace';
 import { errorBody, jsonHeaders, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import { operatorStateDir, prepareOperatorStateDir } from './write-audit';
 
@@ -26,6 +27,8 @@ const OBSERVE_MS = 30_000;
 const SAVE_MS = 10 * 60_000;
 const KEEP_DAYS = 8;
 const DAY_MS = 86_400_000;
+/** GitHub is asked about a quiet project once an hour. An answer that is clearly older means that GitHub could not be read. */
+const ANSWER_AGE_MS = GITHUB_GAP_MS.quiet * 1.5;
 const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-light', 'reviewer']);
 
 export const factoryRecordPath = (env: NodeJS.ProcessEnv): string => join(operatorStateDir(env), 'factory-record.json');
@@ -112,7 +115,7 @@ export function createFactoryDay(options: {
 
   const read = (date: string): FactoryDayV1 => {
     const at = now();
-    const { from, to } = dayWindow(date, at);
+    const { from, to, finished } = dayWindow(date, at);
     const current = observe();
     const starts = launches();
     const activity = options.activity();
@@ -127,11 +130,18 @@ export function createFactoryDay(options: {
       repositories: registered.map(repo => {
         const github = activity.repositories.find(row => row.repository_id === repo.id)?.sources.find(source => source.kind === 'github');
         // The account-scoped projection drops merged rows outside its rolling seven-day window.
-        // An exact count covers the whole displayed interval, not the time before a recent answer alone.
+        // A finished day needs an answer from after its end. A day that still runs is counted up to its last answer, and it
+        // names the time of that answer. The snapshot keeps an old answer when GitHub gives no new one.
+        const needed = finished ? to.getTime() : Math.max(from.getTime(), at.getTime() - ANSWER_AGE_MS);
         const observed = github?.status === 'ok' && github.observed_at !== null ? Date.parse(github.observed_at) : null;
         const collected = activity.collected_at === null ? null : Date.parse(activity.collected_at);
-        const answered = observed !== null && observed >= to.getTime() && collected !== null && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
-        return { repository_id: repo.id, merges_complete: answered, launches: starts.get(repo.id) ?? [] };
+        const answered = observed !== null && observed >= needed && collected !== null && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
+        // A project that has no GitHub repository, and no pull request in the record, has no merge to miss.
+        const local = github?.status === 'not_configured' && !Object.keys(current.repositories[repo.id]?.pulls ?? {}).length;
+        return {
+          repository_id: repo.id, merges_complete: answered || local, launches: starts.get(repo.id) ?? [],
+          merges_read_at: !finished && observed !== null ? new Date(observed).toISOString() : null,
+        };
       }),
     });
   };

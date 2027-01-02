@@ -31,7 +31,7 @@ const observe = (...snapshots: readonly DevActivitySnapshotV2[]): FactoryRecord 
   snapshots.reduce((record, next) => recordFactoryObservation(record, next, KEEP), EMPTY_FACTORY_RECORD);
 const kinds = (record: FactoryRecord) => record.repositories[REPO]!.events.map(event => [event.kind, event.at, event.timed]);
 const day = (record: FactoryRecord, launches: readonly FactoryLaunch[] = [], complete = true) => projectFactoryDay({
-  date: '2027-01-02', from: at(0), to: at(18), previous: null, record, repositories: [{ repository_id: REPO, merges_complete: complete, launches }],
+  date: '2027-01-02', from: at(0), to: at(18), previous: null, record, repositories: [{ repository_id: REPO, merges_complete: complete, merges_read_at: null, launches }],
 });
 
 const launch = (fields: Partial<FactoryLaunch>): FactoryLaunch => ({ id: 'w', kind: 'work_started', at: at(10), seat: 'worker-1', agent: 'codex', issue: 7, pull_request: null, ...fields });
@@ -225,27 +225,35 @@ describe('the operator source of the factory day', () => {
     now = new Date(2027, 0, 2, 8, 1);
     const second = createFactoryDay({ env, activity: () => current, now: () => now });
     const today = second.read('2027-01-02');
-    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: false, events: [], workers: [] }] });
+    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: true, merges_read_at: at(8), events: [], workers: [] }] });
     expect(second.read('2027-01-01').repositories[0]!.events).toHaveLength(1);
     expect(() => second.read('2027-01-03')).toThrow();
     second.close();
   });
 
-  test('a recent answer cannot certify the unobserved interval or an unconfigured historical project', () => {
+  test('a day that runs is counted up to its last answer and names the time of it', () => {
     const { env } = setup();
     let current = snapshot(at(0), []);
     const source = createFactoryDay({ env, activity: () => current, now: () => new Date(2027, 0, 2, 12) });
     const repository = source.read('2027-01-02').repositories[0]!.repository_id;
-    const complete = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-02').repositories[0]!.merges_complete; };
-    expect([complete(at(11)), complete(at(10, 29)), complete(at(12))]).toEqual([false, false, true]);
+    const count = (date = '2027-01-02') => { const row = source.read(date).repositories[0]!; return [row.merges_complete, row.merges_read_at]; };
+    const answered = (when: string) => { current = snapshot(when, [], repository); return count(); };
+    expect([answered(at(11)), answered(at(12))]).toEqual([[true, at(11)], [true, at(12)]]);
+    // GitHub gave no new answer for too long.
+    expect(answered(at(10, 29))).toEqual([false, at(10, 29)]);
     const health = (status: 'unavailable' | 'not_configured') => {
       current = snapshot(at(12), [], repository);
       current.repositories[0]!.sources[0] = { kind: 'github', status, reason: 'reason', observed_at: at(12) };
-      return source.read('2027-01-02').repositories[0]!.merges_complete;
+      return count();
     };
-    // A missing remote today does not establish what was merged earlier.
-    expect([health('unavailable'), health('not_configured')]).toEqual([false, false]);
-    expect(source.read('2027-01-01').repositories[0]!.merges_complete).toBe(false);
+    // A project that never had a pull request has no merge to miss.
+    expect([health('unavailable'), health('not_configured')]).toEqual([[false, null], [true, null]]);
+    expect(count('2027-01-01')).toEqual([true, null]);
+    // A remote that is gone does not prove what happened to the recorded work.
+    current = snapshot(at(11, 30), [pull(1)], repository);
+    count();
+    expect(health('not_configured')).toEqual([false, null]);
+    current = snapshot(at(12), [], repository);
     // A finished day needs an answer from after its end.
     const before = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-01').repositories[0]!.merges_complete; };
     expect([before(at(23, 50, 1)), before(at(0, 5))]).toEqual([false, true]);

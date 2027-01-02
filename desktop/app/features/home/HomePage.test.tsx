@@ -388,6 +388,15 @@ describe("the day of the factory on Home", () => {
     await sees(app, "Today: at least 3 of yours merged.");
   });
 
+  test("today says how old its oldest answer of GitHub is, and an earlier day does not", async () => {
+    const app = await openDay("usual", YESTERDAY);
+    await app.waitFor("id:home-day-read");
+    expect(app.texts("id:home-day-read")).toEqual(["Updated 17:50"]);
+    await app.press("id:home-day-earlier");
+    await sees(app, "Yesterday: 3 of yours merged.");
+    expect(app.shows("id:home-day-read")).toBe(false);
+  });
+
   test("a service that stops answering leaves the last picture with its time, and not as the present", async () => {
     let answers = true;
     const body = sampleDay("usual", TODAY, localInstant(TODAY, 18), null, PROJECTS);
