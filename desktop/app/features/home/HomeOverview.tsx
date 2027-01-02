@@ -16,8 +16,8 @@ export type HomeAnswer =
 export interface HomeOverviewActions {
   /** The page with every step of every pull request. */
   readonly onOpenReplay: () => void;
-  /** A building opens the conversation with the PM of its project. */
-  readonly onOpenProject: (id: string) => void;
+  /** A building opens its project. `at` is the moment of the replay, or null while the picture rests. */
+  readonly onOpenProject: (id: string, at: number | null) => void;
   /** Adds the first project. Without it, the page names the command. */
   readonly onAddProject?: () => void;
   /** An ordinary question answered on its row. The service still decides: the row says answered only when it did. */
@@ -321,7 +321,7 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} isToday={isToday()} height={height()} onOpenProject={id => { if (id) props.onOpenProject(id); }} />
+            <HomeFactory day={shown()} projects={buildings()} isToday={isToday()} height={height()} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
           )}</If>
           <If when={!empty()}>
             <Button testID="home-open-replay" size="sm" variant="ghost" class="self-end" onPress={() => props.onOpenReplay()}>

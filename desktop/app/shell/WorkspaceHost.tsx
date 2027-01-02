@@ -229,7 +229,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={props.origin}
             onAddProject={openFolder === null ? undefined : () => void openFolder.pick()}
             onNavigate={props.store.navigate}
-            onOpenProject={props.store.openProjectPm}
+            onOpenProject={id => props.store.openProjectPm(id)}
           />
         </If>
 

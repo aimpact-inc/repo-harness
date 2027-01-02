@@ -55,7 +55,8 @@ export function HomeFactory(props: {
   readonly projects: readonly FactoryProject[];
   readonly isToday: boolean;
   readonly height: number;
-  readonly onOpenProject: (id: string) => void;
+  /** `at` is the moment that the picture shows, or null while it rests. */
+  readonly onOpenProject: (id: string, at: number | null) => void;
 }) {
   const project = campusProjection();
   const name = (id: string) => props.projects.find(row => row.id === id)?.name ?? "";
@@ -126,7 +127,7 @@ export function HomeFactory(props: {
             const { x, y } = event.position;
             const target = hits.filter(hit => Math.abs(x - hit.x) <= hit.radius && Math.abs(y - hit.y) <= hit.radius)
               .sort((a, b) => Math.hypot(x - a.x, y - a.y) - Math.hypot(x - b.x, y - b.y))[0];
-            if (target) props.onOpenProject(target.id);
+            if (target) props.onOpenProject(target.id, player.atEnd() ? null : time());
           }}
           draw={(cx, size) => {
             hits = drawCampus(cx, size.width, size.height, {
