@@ -4,10 +4,10 @@ import type { HomeView } from "../home/home-view";
 
 const projects = Array.from({ length: 25 }, (_, index) => ({ id: `repo_${index}`, label: `Project ${index}` }));
 const home: HomeView = {
-  gap: null, updated: "12:00", waiting: null, running: null, reading: false, stats: [], waits: [], nextCheck: null, merges: [], unreported: [],
+  gap: null, updated: "12:00", waiting: null, running: null, reading: false, waits: [], unreported: [],
   repositories: [
-    { id: projects[0]!.id, name: projects[0]!.label, state: "active", count: 2, doing: null, workers: [], progress: null, observed: null },
-    { id: projects[1]!.id, name: projects[1]!.label, state: "stale", count: null, doing: null, workers: [], progress: null, observed: "11:00" },
+    { id: projects[0]!.id, name: projects[0]!.label, state: "active", count: 2, observed: null },
+    { id: projects[1]!.id, name: projects[1]!.label, state: "stale", count: null, observed: "11:00" },
   ],
 };
 

@@ -72,6 +72,7 @@ import { handleArchitectureRead } from './architecture-reads';
 import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
 export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
 import { createBoardDayCache } from './board-day-cache';
+import { createFactoryDay, createFactoryDayRead, OPERATOR_FACTORY_DAY_PATH } from './factory-day';
 import { createProgressRead, OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
 export { OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
 import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } from './docs-reads';
@@ -112,6 +113,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'health', method: 'GET', pattern: OPERATOR_HEALTH_PATH, write: false }),
   Object.freeze({ id: 'runtime_status', method: 'GET', pattern: OPERATOR_RUNTIME_STATUS_PATH, write: false }),
   Object.freeze({ id: 'dev_activity', method: 'GET', pattern: OPERATOR_DEV_ACTIVITY_PATH, write: false }),
+  Object.freeze({ id: 'factory_day', method: 'GET', pattern: OPERATOR_FACTORY_DAY_PATH, write: false }),
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
   // A read on POST: the native write token proves the caller, and the body is exactly {}.
   Object.freeze({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false }),
@@ -593,6 +595,7 @@ export async function startOperatorServer(
 
     const read = { request, response, url, headOnly };
     if (handleHomeRead(read, home)
+      || readFactoryDay(read)
       || handleArchitectureRead(read, architecture)
       || await readProgress(read)
       || readDocs(read)
@@ -708,6 +711,8 @@ export async function startOperatorServer(
       }));
     },
   });
+  const factoryDay = createFactoryDay({ env: boardEnvironment, activity: home.activity });
+  const readFactoryDay = createFactoryDayRead(factoryDay);
   const readProgress = createProgressRead(boardReads, dayCache);
   const readDocs = createDocsRead(
     readDocsCache,
@@ -739,6 +744,7 @@ export async function startOperatorServer(
     const onError = (error: Error) => {
       server.removeListener('listening', onListening);
       runtimeService?.close();
+      factoryDay.close();
       void devActivity?.close();
       void setup?.close();
       void botAccess?.close();
@@ -778,6 +784,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
+      factoryDay.close();
       await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), whiteboard.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
