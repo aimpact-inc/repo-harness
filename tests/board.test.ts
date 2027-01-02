@@ -5,7 +5,6 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixtur
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
 import { FIXED_SEATS, workerSeats } from './helpers/seat-config-fixture';
 import { itemHoldState, itemSeatUnknown, itemStage } from '../desktop/app/features/board/board-facts';
-import { STALLED_WORKING_MS } from '../src/core/board/attention-constants';
 import { supervisorObservationWindowMs } from '../src/effects/board/supervisor-loop';
 import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
@@ -14,10 +13,7 @@ import { createBoardSupervisor, supervisorObservationCollector } from '../src/ef
 import { openBbsCache } from '../src/effects/board/bbs-cache';
 import { askQuestionStorePath } from '../src/effects/board/attention-inbox/ask-question';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
-import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
-import { recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { decodeBoard, projectBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
 import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from '../src/core/board/plan-block';
@@ -26,7 +22,7 @@ import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readi
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import {
   collectBoard, collectBoardThrough, collectBoardForReview,
-  seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
+  seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../src/effects/board/collect';
 import {
   BOARD_GH_CONCURRENCY, BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError,
@@ -63,7 +59,7 @@ import { DEFAULT_SEATS_CONFIG, defaultSeatsConfig } from '../src/core/board/seat
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/seats-dispatch/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/board-snapshot/parents';
-import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/seats-dispatch/desk';
+import { hcStatusClass } from '../src/core/board/seats-dispatch/desk';
 import { renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../src/core/board/acceptance-gate/review';
@@ -1055,68 +1051,7 @@ test('worker briefs batch read-only probes across runtimes', () => {
   ]) expect(brief).toContain(instructions);
 });
 
-test('the room counts follow the recorded PRs and the plan: queue and worker limit', async () => {
-  const board = await replay();
-  const counts = (value: BoardV1) => ({ queue: value.pull_requests.filter(isQueued).length, worker_limit: workerLimit(value) });
-  expect(counts(board)).toEqual({ queue: 1, worker_limit: ISSUE_FLOW_WORKER_LIMIT });
-  const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [], holds: [], seat_limits: { worker: 4 } } as const;
-  const planned: BoardV1 = { ...board, plan: { status: 'observed', comment_url: 'https://github.com/plan', created_at: board.observed_at, revision: 1,
-    block },
-    pull_requests: board.pull_requests.map(pr => pr.number === 1494 ? { ...pr, required_check: { status: 'failure', completed_at: board.observed_at, contexts: [] } }
-      : pr.number === 1499 ? { ...pr, state: 'closed' } : pr) };
-  expect(counts(planned)).toEqual({ queue: 1, worker_limit: 4 });
-  const accepted = planned.pull_requests.find(pr => pr.number === 1491)!;
-  const reopened: BoardV1 = { ...planned,
-    items: planned.items.map(item => item.number === 1475 ? { ...item, pull_requests: [1491, 1500] } : item),
-    pull_requests: [...planned.pull_requests.map(pr => pr.number === 1491 ? { ...pr, state: 'closed' as const } : pr),
-      { ...accepted, number: 1500, state: 'open', acceptance: { status: 'not_accepted' } }],
-  };
-  expect(counts(reopened).queue).toBe(1);
-  expect(counts({ ...reopened, pull_requests: reopened.pull_requests.map(pr => pr.number === 1500
-    ? { ...pr, required_check: { status: 'pending', contexts: [] } } : pr) }).queue).toBe(0);
-  // Without an observed plan the issue-flow limit applies.
-  for (const plan of [
-    { status: 'absent', truncated: false },
-    { status: 'unavailable', comment_url: 'https://github.com/plan', reason: 'plan block invalid' },
-  ] as const) expect(counts({ ...planned, plan }).worker_limit).toBe(ISSUE_FLOW_WORKER_LIMIT);
-});
-
-test('each live seat outside the stage takes the desk state of the room rules', async () => {
-  const board = await replay();
-  if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
-  const seat = board.execution.terminals[0]!, pr = board.pull_requests.find(entry => entry.number === 1499)!, item = board.items.find(entry => entry.number === 1476)!;
-  const check = (required_check: BoardV1['pull_requests'][number]['required_check']) => ({ ...pr, state: 'open' as const, acceptance: { status: 'not_accepted' as const }, required_check });
-  const completed = { completed_at: board.observed_at };
-  const known = { status_kind: 'unknown' } as const, none = { status_kind: 'none' } as const;
-  const desks = (value: BoardV1, terminals: readonly BoardTerminalV1[]) => liveSeats(terminals).filter(hasDesk).map((entry) => {
-    const owned = seatItem(value, entry);
-    return { seat: entry.seat, agent: entry.agent, issue: entry.issue, pr: entry.pr, state: deskState(entry, owned, seatPullRequest(value, entry, owned)) };
-  });
-  for (const [state, labels, status, source, claim_status] of [
-    ['blocked', { issue: null, pr: null }, 'blocked', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['error', {}, 'error', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['unknown', { issue: null, pr: null }, 'working', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['unknown', { issue: null, pr: null }, 'done', check({ status: 'missing', contexts: [] }), known],
-    ['ci_failed', {}, 'working', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['ci_pending', {}, 'working', check({ status: 'pending', contexts: [] }), none],
-    ['acceptance_queue', {}, 'working', check({ status: 'success', ...completed, contexts: [] }), none],
-    ['no_claim_status', {}, 'working', check({ status: 'missing', contexts: [] }), none],
-    ['coding', {}, 'working', check({ status: 'missing', contexts: [] }), known],
-    ['done', {}, 'done', check({ status: 'missing', contexts: [] }), known],
-    ['no_claim_status', {}, 'done', check({ status: 'missing', contexts: [] }), none],
-    ['idle', {}, 'idle', check({ status: 'missing', contexts: [] }), known],
-    ['idle', {}, null, check({ status: 'missing', contexts: [] }), known],
-    ['idle', {}, 'thinking', check({ status: 'missing', contexts: [] }), known],
-  ] as const) {
-    const terminal = { ...seat, ...labels, status } as BoardTerminalV1;
-    const one: BoardV1 = { ...board, pull_requests: [source], items: [{ ...item, claim_status }] };
-    expect(desks(one, [terminal])).toEqual([{ seat: 'worker-astra-medium', agent: 'codex', issue: 'issue' in labels ? null : 1476, pr: 'pr' in labels ? null : 1499, state }]);
-  }
-  const finished = { ...seat, state: 'finished' } as BoardTerminalV1, orchestrator = { ...seat, seat: 'orchestrator' } as BoardTerminalV1;
-  expect(desks(board, [finished, orchestrator])).toEqual([]);
-});
-
-test('one classifier reads the hc status word for the desk rules', () => {
+test('one classifier reads the hc status word for live seat state', () => {
   for (const [word, reading] of [
     ['working', 'working'], ['blocked', 'blocked'], ['error', 'error'], ['done', 'done'], ['idle', 'idle'], [null, 'unreported'], ['thinking', 'other'],
   ] as const) expect([word, hcStatusClass(word)]).toEqual([word, reading]);
@@ -1162,6 +1097,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 16, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 16');
   expect(() => decodeBoard({ protocol: 17, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 17');
   expect(() => decodeBoard({ protocol: 18, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 18');
+  expect(() => decodeBoard({ protocol: 19, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 19');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -1200,18 +1136,11 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
     pull({ review_records: undefined }), pull({ review_records: { status: 'observed', gatekeeper: 'x', reviewer: null, head: { gatekeeper: false, reviewer: false } } }),
     pull({ review_records: { status: 'observed', gatekeeper: null, reviewer: null } }), pull({ review_records: { status: 'observed', claude: null, codex: null, pi: null } }),
     pull({ second_review: undefined }), pull({ second_review: 'maybe' }), pull({ gatekeeper_review: undefined }), pull({ gatekeeper_review: 'maybe' }),
-    { ...recorded, seat_liveness: undefined },
-    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: -1, screen_hash: null, child_pids_digest: null, transcript_bytes: null }] } },
-    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null }] } },
-    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: 'bad', transcript_bytes: null }] } },
-    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: -1 }] } },
-    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: 1.5 }] } }]) {
+    ]) {
     expect(() => decodeBoard(invalid)).toThrow('invalid board');
   }
-  const validProbe = { address: 't1', status_ms: 1, turn: 1, children: 1, screen_hash: 'a'.repeat(64), child_pids_digest: 'b'.repeat(64), transcript_bytes: 4096 };
-  const nullProbe = { address: 't2', status_ms: null, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: null };
-  for (const valid of [plan(null), plan(7), { ...recorded, acceptance_merge: 'unknown' }, board(null), board('main'),
-    { ...recorded, seat_liveness: { status: 'observed', probes: [validProbe, nullProbe] } }]) expect(decodeBoard(valid)).toEqual(valid);
+  for (const valid of [plan(null), plan(7), { ...recorded, acceptance_merge: 'unknown' }, board(null), board('main')]) expect(decodeBoard(valid)).toEqual(valid);
+  expect(recorded).not.toHaveProperty('seat_liveness');
   for (const invalid of [parents(undefined), parents(''), { ...parents(null), seats: undefined }]) expect(() => decodeBoardSeats(invalid)).toThrow('board seat');
   expect(decodeBoardSeats(parents('main')).seats[0]!.branch).toBe('main');
   // A status message that leaves the server is one redacted line within the limit, and null is no message.

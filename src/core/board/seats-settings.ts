@@ -15,6 +15,7 @@ import {
   isHistoricalControlSeat,
   requireCurrentRoute,
   RETIRED_SECTION_KEYS,
+  HISTORICAL_CONTROL_SEAT_IDS,
   RETIRED_ROUTING_KEYS,
   SeatsConfigMigrationRequiredError,
 } from './seats-dispatch/seats-settings-migration';
@@ -24,10 +25,10 @@ import { workerSeatId } from './worker-seat-id';
 export const ROUTING_CLASSES = ['deep', 'normal', 'fast', 'frontend'] as const;
 export type RoutingClass = typeof ROUTING_CLASSES[number];
 /** The seats with a fixed role. A worker seat has a derived id instead; see `workerSeatId`. */
-export const ROLE_SEAT_IDS = ['orchestrator', 'council', 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
+export const ROLE_SEAT_IDS = ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
 export type RoleSeatId = typeof ROLE_SEAT_IDS[number];
 /** Only these roles participate in current configuration, routing and operator settings. */
-export const CURRENT_ROLE_SEAT_IDS = ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
+export const CURRENT_ROLE_SEAT_IDS = ROLE_SEAT_IDS;
 export type CurrentRoleSeatId = typeof CURRENT_ROLE_SEAT_IDS[number];
 export const isCurrentRoleSeatId = (id: string): id is CurrentRoleSeatId => (CURRENT_ROLE_SEAT_IDS as readonly string[]).includes(id);
 
@@ -36,19 +37,18 @@ export type WorkerSeatId = `worker-${string}`;
 export type SeatId = RoleSeatId | WorkerSeatId;
 export type CurrentSeatId = CurrentRoleSeatId | WorkerSeatId;
 export const isCurrentSeatId = (id: string): id is CurrentSeatId => isCurrentRoleSeatId(id) || isWorkerSeat(id);
-/** Retired role IDs remain readable in historical configuration, but cannot launch. The fallback launches as gatekeeper. */
+/** The fallback launches as gatekeeper, not as a separate terminal. */
 export const LAUNCH_ROLE_SEAT_IDS = ['gatekeeper','gatekeeper-light','reviewer'] as const;
 export type LaunchSeatId = typeof LAUNCH_ROLE_SEAT_IDS[number] | WorkerSeatId;
 export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead. Obsolete installations require clean reinstall.';
 export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched. Use the configured project PM to coordinate independent judgment.';
 /** The seats that may be null in the section. */
-export type OptionalSeatId = 'gatekeeper-fallback' | 'council';
+export type OptionalSeatId = 'gatekeeper-fallback';
 export const isRoleSeatId = (id: string): id is RoleSeatId => (ROLE_SEAT_IDS as readonly string[]).includes(id);
 export const isWorkerSeat = (id: string): id is WorkerSeatId => WORKER_SEAT_ID.test(id);
 export const isSeatId = (id: string): id is SeatId => isRoleSeatId(id) || isWorkerSeat(id);
 export const isLaunchSeatId = (id: string): id is LaunchSeatId => isWorkerSeat(id) || (LAUNCH_ROLE_SEAT_IDS as readonly string[]).includes(id);
-export const isCouncilSeat = (id: string): id is 'council' => id === 'council';
-export const isOptionalSeat = (id: string): id is OptionalSeatId => id === 'gatekeeper-fallback' || isCouncilSeat(id);
+export const isOptionalSeat = (id: string): id is OptionalSeatId => id === 'gatekeeper-fallback';
 export const isReviewSeat = (id: string): id is 'gatekeeper' | 'gatekeeper-fallback' | 'gatekeeper-light' | 'reviewer' =>
   id === 'gatekeeper' || id === 'gatekeeper-fallback' || id === 'gatekeeper-light' || id === 'reviewer';
 
@@ -72,17 +72,12 @@ export type SeatTool = typeof SEAT_TOOLS[number];
 export const AGY_READONLY_SEAT_TOOLS = ['net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 export const AGY_WORKER_SEAT_TOOLS = ['edit', 'gh', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 const AGY_WORKER_REQUIRED_TOOLS = ['edit', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
-const ORCHESTRATOR_TOOLS = Object.freeze(['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const satisfies readonly SeatTool[]);
 
 export function agySeatTools(id: SeatId): readonly SeatTool[] {
-  if (id === 'orchestrator') return ORCHESTRATOR_TOOLS;
   return isWorkerSeat(id) ? AGY_WORKER_SEAT_TOOLS : AGY_READONLY_SEAT_TOOLS;
 }
 
 export function isAgyToolsValid(id: SeatId, tools: readonly SeatTool[]): boolean {
-  if (id === 'orchestrator') {
-    return tools.length === ORCHESTRATOR_TOOLS.length && ORCHESTRATOR_TOOLS.every(tool => tools.includes(tool));
-  }
   const isReadonly = tools.length === AGY_READONLY_SEAT_TOOLS.length
     && AGY_READONLY_SEAT_TOOLS.every(tool => tools.includes(tool));
   if (isWorkerSeat(id)) {
@@ -175,13 +170,7 @@ export type SeatsConfigV1 = { readonly [seat in Exclude<RoleSeatId, OptionalSeat
   readonly routing: SeatRoutingV1;
 };
 
-export type CurrentSeatsConfigV1 = Omit<SeatsConfigV1, 'orchestrator' | 'council'>;
-
-/** The only current settings projection. Historical values stay on disk until explicit cutover. */
-export function currentSeatsConfig(seats: SeatsConfigV1): CurrentSeatsConfigV1 {
-  const { orchestrator: _orchestrator, council: _council, ...current } = seats;
-  return current;
-}
+export type CurrentSeatsConfigV1 = SeatsConfigV1;
 
 export function workerSeatIds(seats: Pick<SeatsConfigV1, 'workers'>): readonly WorkerSeatId[] {
   return (Object.keys(seats.workers) as WorkerSeatId[]).sort();
@@ -191,20 +180,17 @@ export function allSeatIds(seats: Pick<SeatsConfigV1, 'workers'>): readonly Curr
   return [...CURRENT_ROLE_SEAT_IDS, ...workerSeatIds(seats)];
 }
 
-export function getSeatConfig<Id extends Exclude<CurrentRoleSeatId, OptionalSeatId>>(seats: CurrentSeatsConfigV1, id: Id): SeatConfigV1;
-export function getSeatConfig(seats: CurrentSeatsConfigV1, id: CurrentSeatId): SeatConfigV1 | null;
 export function getSeatConfig<Id extends Exclude<RoleSeatId, OptionalSeatId>>(seats: SeatsConfigV1, id: Id): SeatConfigV1;
 export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null;
-export function getSeatConfig(seats: CurrentSeatsConfigV1 | SeatsConfigV1, id: SeatId): SeatConfigV1 | null {
+export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null {
   if (isCurrentRoleSeatId(id)) return seats[id];
-  if (isRoleSeatId(id)) return (seats as Partial<SeatsConfigV1>)[id] ?? null;
   return Object.hasOwn(seats.workers, id) ? seats.workers[id]! : null;
 }
 
 /** The same section with this seat. A null worker seat leaves the map. */
 export function withSeatConfig<S extends CurrentSeatsConfigV1>(seats: S, id: CurrentSeatId, seat: SeatConfigV1 | null): S;
 export function withSeatConfig(seats: SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): SeatsConfigV1;
-export function withSeatConfig(seats: CurrentSeatsConfigV1 | SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): CurrentSeatsConfigV1 {
+export function withSeatConfig(seats: SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): CurrentSeatsConfigV1 {
   if (isRoleSeatId(id)) return { ...seats, [id]: seat };
   const { [id]: _previous, ...others } = seats.workers;
   return { ...seats, workers: seat === null ? others : { ...others, [id]: seat } };
@@ -240,19 +226,6 @@ export function seatRequiresEnabledHost(id: SeatId, seat: SeatConfigV1): boolean
     || seat.tools.length !== starter.tools.length || !starter.tools.every(tool => seat.tools.includes(tool));
 }
 
-export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
-
-const COUNCIL_MODEL_ENTRIES = Object.freeze([
-  Object.freeze({ runtime: 'claude' as const, model: 'fable' }),
-  Object.freeze({ runtime: 'pi' as const, model: PI_GOOGLE_AI_ULTRA_MODELS.carbon }),
-  Object.freeze({ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }),
-  Object.freeze({ runtime: 'pi' as const, model: PI_ASTRA_MODEL }),
-  Object.freeze({ runtime: 'codex' as const, model: ASTRA_MODEL }),
-]);
-
-export const isCouncilModelEntry = (runtime: SeatRuntime, model: string | null): boolean =>
-  model !== null && COUNCIL_MODEL_ENTRIES.some(entry => entry.runtime === runtime && entry.model === model);
-
 /** The limits of a section that the setup has not filled: the product prefers no model, so the lists are empty. */
 const UNFILLED_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,
@@ -273,11 +246,6 @@ const UNFILLED_ROUTING: SeatRoutingV1 = Object.freeze({
  * fails closed when none is detected; Claude and Antigravity models never fall back to Magpie.
  */
 export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<RoleSeatId, readonly SeatConfigV1[]>> = Object.freeze({
-  orchestrator: Object.freeze([
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS }),
-    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.neon, advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS }),
-  ]),
-  council: Object.freeze([]),
   gatekeeper: Object.freeze([
     Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS }),
     Object.freeze({ runtime: 'pi', model: PI_ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS }),
@@ -393,7 +361,6 @@ export class AgySeatSettingsError extends SeatsDecodeError {
 
 function checkAgySeat(id: SeatId, seat: SeatConfigV1): void {
   if (!seatModelShapeValid('agy', seat.model)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
-  if (isCouncilSeat(id) && !isCouncilModelEntry('agy', seat.model)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
   if (!agyEffortValid(seat.model, seat.effort)) throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort');
   if (seat.advisor_model !== null) throw new AgySeatSettingsError('seat_model_invalid', id, 'advisor_model');
   if (!isAgyToolsValid(id, seat.tools)) {
@@ -503,14 +470,9 @@ function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false
   const tools = field('tools', () => ascending(record.tools, isTool, code));
   if (runtime !== 'agy' && !tools.includes('read')) at('tools');
   if (runtime !== 'agy' && isReviewSeat(id) && tools.some(tool => !REVIEW_TOOLS.includes(tool))) at('tools');
-  if (runtime !== 'agy' && isCouncilSeat(id) && tools.some(tool => !COUNCIL_TOOLS.includes(tool))) at('tools');
   const model = record.model === null ? null
     : seatModelShapeValid(runtime, record.model, forEditing) ? record.model
       : runtime === 'agy' ? null : at('model');
-  if (runtime !== 'agy') {
-    if (isCouncilSeat(id) && !isCouncilModelEntry(runtime, model)) at('model');
-    if (id === 'orchestrator' && (model === ASTRA_MODEL || model === PI_ASTRA_MODEL)) at('model');
-  }
   const seat: SeatConfigV1 = {
     runtime,
     model,
@@ -523,10 +485,8 @@ function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false
   return seat;
 }
 
-const REQUIRED_SECTION_KEYS = [...ROLE_SEAT_IDS, 'workers', 'routing'];
-const SECTION_KEYS = [...REQUIRED_SECTION_KEYS, 'pi_sub_agent_models'];
-const CURRENT_REQUIRED_SECTION_KEYS = [...CURRENT_ROLE_SEAT_IDS, 'workers', 'routing'];
-const CURRENT_SECTION_KEYS = CURRENT_REQUIRED_SECTION_KEYS;
+const CURRENT_SECTION_KEYS = [...CURRENT_ROLE_SEAT_IDS, 'workers', 'routing'];
+const RETIRED_REPAIR_SECTION_KEYS = [...CURRENT_SECTION_KEYS, ...RETIRED_SECTION_KEYS, ...HISTORICAL_CONTROL_SEAT_IDS, 'pi_sub_agent_models'];
 
 /** The id must be the one that the seat gives, so that a name never disagrees with its model. */
 function decodeWorkers(value: unknown, code: string, forEditing: boolean): Readonly<Record<string, SeatConfigV1>> {
@@ -580,19 +540,9 @@ function decodeCurrentSeatsRecord(record: Record<string, unknown>, code: string,
   return { ...roles, workers, routing };
 }
 
-/** Read the active configuration independently of retired control values. Their raw records are
- * preserved by settings and update until the Owner/PM explicitly archives them. */
+/** Runtime and explicit-retirement validation share exactly the current shape. */
 function decodeSeatsRecord(record: Record<string, unknown>, code: string, forEditing = false): SeatsConfigV1 {
-  const active = Object.fromEntries(Object.entries(record).filter(([id]) => !isHistoricalControlSeat(id)));
-  // Historical typed readers can still inspect a valid stored seat. Invalid historical records
-  // remain available verbatim in the underlying config, never as a selectable route.
-  const retiredSeat = (id: 'orchestrator' | 'council') => {
-    if (record[id] === undefined || record[id] === null) return DEFAULT_SEATS_CONFIG[id];
-    try { return decodeSeat(id, record[id], code, forEditing); }
-    catch { return DEFAULT_SEATS_CONFIG[id]; }
-  };
-  return { ...decodeCurrentSeatsRecord(object(active, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code, forEditing),
-    orchestrator: retiredSeat('orchestrator') ?? DEFAULT_SEATS_CONFIG.orchestrator, council: retiredSeat('council') };
+  return decodeCurrentSeatsRecord(object(record, CURRENT_SECTION_KEYS, code, CURRENT_SECTION_KEYS), code, forEditing);
 }
 
 /** Find a retired model in a section submitted for save. */
@@ -664,14 +614,13 @@ export function retiredSeatsReset(stored: Record<string, unknown>): { kind: 'fla
 export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
-  const stored = object(value, [...SECTION_KEYS, ...RETIRED_SECTION_KEYS], code, []);
-  const active = Object.fromEntries(Object.entries(stored).filter(([id]) => !isHistoricalControlSeat(id)));
-  const routing = active.routing;
-  const workers = active.workers;
+  const stored = object(value, RETIRED_REPAIR_SECTION_KEYS, code, []);
+  const routing = stored.routing;
+  const workers = stored.workers;
   try {
-    if (Object.keys(active).some(id => RETIRED_SECTION_KEYS.includes(id) || id === 'pi_sub_agent_models')
+    if (Object.keys(stored).some(id => isHistoricalControlSeat(id) || RETIRED_SECTION_KEYS.includes(id) || id === 'pi_sub_agent_models')
         || (isRecord(routing) && Object.keys(routing).some(key => RETIRED_ROUTING_KEYS.includes(key)))
-        || Object.values(active).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet'))
+        || Object.values(stored).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet'))
         || (isRecord(workers) && Object.values(workers).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet')))) throw new SeatsConfigMigrationRequiredError();
     return decodeSeatsRecord(stored, code, forEditing);
   } catch (error) {
@@ -733,13 +682,13 @@ export function decodeSeatsSettings(value: unknown): SeatsSettingsV1 {
   const code = 'seats_settings_invalid';
   const record = object(value, ['protocol', 'kind', 'config', 'defaults', 'ranges'], code);
   if (record.protocol !== 1 || record.kind !== 'operator_seats_settings') invalid(code);
-  const config = object(record.config, ['revision', ...CURRENT_SECTION_KEYS], code, ['revision', ...CURRENT_REQUIRED_SECTION_KEYS]);
+  const config = object(record.config, ['revision', ...CURRENT_SECTION_KEYS], code, ['revision', ...CURRENT_SECTION_KEYS]);
   const revision = text(config.revision, code);
   if (!REVISION.test(revision)) invalid(code);
   const { revision: _revision, ...section } = config;
   return {
     protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodeCurrentSeatsRecord(section, code, true) },
-    defaults: decodeCurrentSeatsRecord(object(record.defaults, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code), ranges: decodeRanges(record.ranges, code),
+    defaults: decodeCurrentSeatsRecord(object(record.defaults, CURRENT_SECTION_KEYS, code, CURRENT_SECTION_KEYS), code), ranges: decodeRanges(record.ranges, code),
   };
 }
 
@@ -749,7 +698,7 @@ export function decodeSeatsSettingsRequest(fields: Readonly<Record<string, unkno
   const record = object(fields, ['expected_revision', 'seats'], code);
   const expected = text(record.expected_revision, code);
   if (!REVISION.test(expected)) invalid(code);
-  return { expected_revision: expected, seats: decodeCurrentSeatsRecord(object(record.seats, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code) };
+  return { expected_revision: expected, seats: decodeCurrentSeatsRecord(object(record.seats, CURRENT_SECTION_KEYS, code, CURRENT_SECTION_KEYS), code) };
 }
 
 export function decodeSeatsSettingsResult(value: unknown): SeatsSettingsResultV1 {

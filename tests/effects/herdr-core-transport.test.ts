@@ -20,7 +20,6 @@ import { createMachinesReader, createOperatorMachinesReader } from '../../src/ef
 import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
-import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -65,88 +64,7 @@ async function asyncFailure(call: () => Promise<unknown>): Promise<HerdrCoreErro
     (error: unknown) => { expect(error).toBeInstanceOf(HerdrCoreError); return error as HerdrCoreError; });
 }
 
-test('win32 child counts use one process snapshot without spawning ps and ignore stale parent PIDs', () => {
-  const startTimes = new Map<number, string | null>([
-    [10, 'win32:100'],
-    [12, 'win32:200'],
-    [13, 'win32:250'],
-    [14, 'win32:300'],
-    [15, 'win32:50'],  // started before reused parent 10 -> stale th32ParentProcessID
-    [16, 'win32:150'], // parent 99 exited (absent from snapshot) -> stale
-    [20, null],        // exited between snapshot and start-time probe -> stale
-    [21, 'win32:400'],
-  ]);
-  const ports = boardHostPorts({}, {
-    platform: 'win32',
-    windowsProcessParents: () => [
-      { pid: 10, ppid: 1 },
-      { pid: 12, ppid: 10 },
-      { pid: 13, ppid: 10 },
-      { pid: 14, ppid: 12 },
-      { pid: 15, ppid: 10 },
-      { pid: 16, ppid: 99 },
-      { pid: 20, ppid: 1 },
-      { pid: 21, ppid: 20 },
-    ],
-    windowsStartTime: pid => startTimes.get(pid) ?? null,
-    spawnProcess: () => { throw new Error('unexpected ps'); },
-  });
-  expect(ports.childProcessCounts()).toEqual({
-    status: 'observed', counts: new Map([[10, 2], [12, 1]]), child_pids: new Map([[10, [12, 13]], [12, [14]]]),
-  });
-  expect(boardHostPorts({}, { platform: 'win32', windowsProcessParents: () => null }).childProcessCounts())
-    .toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
-  expect(boardHostPorts({}, {
-    platform: 'win32',
-    openWindowsKernel32: () => { throw new Error('dlopen kernel32.dll failed'); },
-    spawnProcess: () => { throw new Error('unexpected ps'); },
-  }).childProcessCounts()).toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
-});
 
-test('POSIX child counts retain the ps command and its unavailable result', () => {
-  let status = 0;
-  const ports = boardHostPorts({ env: { PATH: '/bin' }, timeoutMs: 500 }, {
-    platform: 'darwin',
-    windowsProcessParents: () => { throw new Error('unexpected Windows snapshot'); },
-    spawnProcess: (file, args, options) => {
-      expect([file, ...args]).toEqual(['ps', '-A', '-o', 'pid=,ppid=']);
-      expect(options).toMatchObject({ encoding: 'utf8', env: { PATH: '/bin', LC_ALL: 'C' }, timeout: 500 });
-      return { status, stdout: ' 12 10\nignored\n 13 10\n', stderr: '', pid: 99, signal: null, output: [] };
-    },
-  });
-  expect(ports.childProcessCounts()).toEqual({
-    status: 'observed', counts: new Map([[10, 2]]), child_pids: new Map([[10, [12, 13]]]),
-  });
-  status = 1;
-  expect(ports.childProcessCounts()).toEqual({ status: 'unavailable', reason: 'ps_unavailable' });
-});
-
-test.if(process.platform === 'win32')('win32 child counts read a live child process from the native Tool Help snapshot', async () => {
-  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); await Bun.sleep(30_000);'], {
-    stdout: 'pipe', stderr: 'ignore',
-  });
-  try {
-    const reader = child.stdout.getReader();
-    await reader.read();
-    reader.releaseLock();
-    const observed = boardHostPorts().childProcessCounts();
-    expect(observed.status).toBe('observed');
-    if (observed.status !== 'observed') throw new Error('expected observed snapshot');
-    expect(observed.child_pids?.get(process.pid)).toContain(child.pid);
-    expect(observed.counts.get(process.pid)).toBeGreaterThanOrEqual(1);
-    child.kill();
-    await child.exited;
-    const after = boardHostPorts().childProcessCounts();
-    expect(after.status).toBe('observed');
-    if (after.status !== 'observed') throw new Error('expected observed snapshot');
-    expect(after.child_pids?.get(process.pid) ?? []).not.toContain(child.pid);
-  } finally {
-    if (child.exitCode === null) {
-      child.kill();
-      await child.exited;
-    }
-  }
-});
 
 // hc and herdr-app are POSIX-only binaries spawned with shell: false; fake POSIX scripts cannot run on win32.
 const posixTest = test.skipIf(process.platform === 'win32');

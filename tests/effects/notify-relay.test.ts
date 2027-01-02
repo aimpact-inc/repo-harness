@@ -4,7 +4,7 @@ import { recordPluginSelection } from '../helpers/install-ownership';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { assertBotEvent } from '../../assets/herdr/github-events/bot-event.mjs';
+import { assertBotEvent } from '../../assets/herdr/bot-event.mjs';
 import { askMasked } from '../../src/cli/commands/herdr-actions';
 import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';

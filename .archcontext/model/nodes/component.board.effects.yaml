@@ -8,10 +8,10 @@ layer: "effects"
 summary: Coordinates shared Board reads and host operations.
 responsibilities:
   - Assemble board observations and provide the common GitHub and terminal operations.
-  - Run the mailbox service and current project PM supervisory observations in one Supervisor process.
+  - Run the mailbox service and current project PM supervisory observations in one Supervisor process. Route current Worker reports and gatekeeper results to the durable logical PM input, with native wakes only for current seat deliveries. Do not redeliver old native role work; close definitely unsubmitted retired wakes and preserve submitted or unknown wake evidence for real lease and turn reconciliation.
   - Keep the BBS journals in one file that is written only under the daemon lock, and serve them only for checkouts verified against the strict registry.
-  - Limit BBS reads to the current orchestrator of the repository and to temporary Desktop home grants that end with their scope.
-  - Issue a separate temporary conversation grant for one registered repository. It reads no BBS view. It permits only live bound native roster/observation and scoped historical report links. It cannot enqueue messages and ends with its scope or with a change of those bindings.
+  - Scope BBS reads to verified current Worker and gatekeeper seat bindings, the claimed logical PM attempt, or temporary Desktop home grants that end with their scope. Exclude retired native role messages and assignments from current unread and active counts; retain every outstanding real execution lease until reconciled.
+  - Issue a separate temporary conversation grant for one registered repository. It reads no BBS view. It permits only current live bound Worker roster and native terminal observation. It cannot enqueue messages and ends with its scope or with a change of those bindings.
 source:
   include:
     - "src/effects/board/*.ts"

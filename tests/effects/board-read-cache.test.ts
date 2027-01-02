@@ -31,8 +31,8 @@ const unchanged = { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stde
 
 const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
 const host: BoardHostPortsV1 = {
-  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
-  childProcessCounts: unavailable, closeTerminal: unavailable,
+  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable,
+  closeTerminal: unavailable,
 };
 
 function residentGh(root: string) {
@@ -124,7 +124,7 @@ test('Supervisor composition publishes scoped questions and service counts, then
       return inner(scope, svc, scopedEnv, signal, slots, observe);
     };
     const scopeContains = (id: string) => activeScope(cache.readScope([id])).repositories.has(id);
-    const initial = { parent: 11, repo_root: repo, deliver: false, review: false };
+    const initial = { parent: 11, repo_root: repo };
     supervisor = await startSupervisor(env, supervisorOptions, { compose, initial });
     const file = join(supervisor.paths.directory, 'bbs.json');
     const limit = Date.now() + 5_000;

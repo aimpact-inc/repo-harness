@@ -40,7 +40,8 @@ export const requireCurrentRoute= (model: string, field: string): string => {
 };
 
 
-export const isHistoricalControlSeat = (id: string): boolean => id === 'orchestrator' || id === 'council' || id === 'planner';
+export const HISTORICAL_CONTROL_SEAT_IDS = ['orchestrator', 'council', 'planner'] as const;
+export const isHistoricalControlSeat = (id: string): boolean => (HISTORICAL_CONTROL_SEAT_IDS as readonly string[]).includes(id);
 export const RETIRED_SECTION_KEYS: readonly string[] = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'worker-important', 'worker-important-fast', 'planner', 'custom', 'gatekeeper-deep', 'advisor'];
 export const RETIRED_ROUTING_KEYS: readonly string[] = ['mode', 'hyper', 'important_deep', 'simple_deep', 'important_fast', 'simple_fast', 'codex_hyper_at_or_above_remaining', 'agy_saving_below_remaining', 'low_quota_explorer'];
 export function hasRetiredOverrideNote(override: unknown): override is Record<string, unknown> {

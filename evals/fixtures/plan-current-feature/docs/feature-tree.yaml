@@ -1,0 +1,19 @@
+schema: repo-harness.feature-tree/v2
+needs:
+  - id: relevant-notifications
+    name: Receive relevant notifications
+    features:
+      - id: notification-preferences
+        name: Manage notification preferences
+        story: A signed-in user selects which notifications they receive.
+        scenarios:
+          - id: update-preferences
+            name: Save selected preferences
+            given: A signed-in user has existing notification preferences.
+            when: The user changes the preferences and saves them.
+            then: The new preferences are retained and apply to subsequent notifications.
+          - id: save-unavailable
+            name: Report a failed save
+            given: The preference store cannot save the change.
+            when: The user submits new preferences.
+            then: The UI reports failure and does not claim the preferences were saved.

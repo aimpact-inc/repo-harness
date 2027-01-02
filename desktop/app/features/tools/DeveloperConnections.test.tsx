@@ -20,7 +20,7 @@ test("shows only available native actions and refreshes facts after return from 
       "OperatorHost.postWrite":(path:string,body:string)=>{
         nativeCalls.push([path,JSON.parse(body)]);
         return {status:200,body:JSON.stringify(path.endsWith("/read")
-          ? {protocol:3,kind:"operator_conversation",repository_id:ID,orchestrator:null,workers:[],shells:[]}
+          ? {protocol:4,kind:"operator_conversation",repository_id:ID,workers:[],shells:[]}
           : path.endsWith("/shell-open") ? {status:"opened",thread_id:`thread_${"c".repeat(32)}`} : {status:"closed"})};
       },
     }} });

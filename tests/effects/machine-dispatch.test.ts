@@ -3,7 +3,7 @@ import { rmSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:
 import { rankMachines, type MachineCandidate } from '../../src/core/board/seats-dispatch/machine-choice';
 import { join } from 'node:path';
 import { registeredReposFixture, writeRegistry, git } from '../helpers/registered-repos';
-import { registeredCheckout, originRepository, dispatchOnMachine, type MachineDispatchInput, type MachineDispatchPorts } from '../../src/effects/board/seats-dispatch/machine-dispatch';
+import { registeredCheckout, originRepository, spaceForCheckout, dispatchOnMachine, type MachineDispatchInput, type MachineDispatchPorts } from '../../src/effects/board/seats-dispatch/machine-dispatch';
 import { hcMachineExecAsync, HerdrCoreError, type HcMachineRun } from '../../src/effects/terminal/herdr-core';
 import { initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 
@@ -68,10 +68,10 @@ async function dispatch(options: {
 
 describe('dispatch on another machine', () => {
   test('rh there plans first and then starts the unit in the space that shows its checkout', async () => {
-    const { calls, result } = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: STARTED } }, space: 's4' });
+    const { calls, result } = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: ok('#7 started on worker-a: route\n', { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }], space: 's4' }) } }, space: 's4' });
     expect(result).toEqual({ machine: 'box', text: '#7 started on worker-a: route', started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] });
     const rh = ['rh', 'board', 'dispatch', '--parent', '5', '--issues', '7', '--as-machine', 'box', '--repository', 'o/r', '--json'];
-    expect(calls.map(call => call.argv.slice(3))).toEqual([[...rh, '--dry-run'], [...rh, '--space', 's4']]);
+    expect(calls.map(call => call.argv.slice(3))).toEqual([[...rh, '--dry-run'], [...rh, '--space', JSON.stringify({ checkout: '/home/p/r', id: 's4' })]]);
   });
 
   test('a dry run starts nothing, and a seat that Herdr.app cannot show says so', async () => {
@@ -80,6 +80,10 @@ describe('dispatch on another machine', () => {
     expect(dry.result).toMatchObject({ machine: 'box', started: [] });
     const hidden = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: STARTED } } });
     expect((hidden.result as { text: string }).text).toContain('does not show the seat');
+    const replaced = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: STARTED } }, space: 's4' });
+    expect(replaced.calls).toHaveLength(2);
+    expect(replaced.result).toMatchObject({ machine: 'box', started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] });
+    expect((replaced.result as { text: string }).text).toContain('does not show the seat');
   });
 
   test('a machine that cannot take the unit starts nothing and gives the reason', async () => {
@@ -158,8 +162,8 @@ describe('dispatch on another machine', () => {
 (process.platform === 'win32' ? test.skip : test)('remote receiver admits only its own registered checkout; actual machine.exec never replays an unknown launch', async () => {
   const target = registeredReposFixture(join(root, 'remote'));
   const local = registeredReposFixture(join(root, 'local'));
-  const make = (f: ReturnType<typeof registeredReposFixture>) => {
-    const repo = join(f.root, 'repo'); mkdirSync(repo);
+  const make = (f: ReturnType<typeof registeredReposFixture>, folder = 'repo') => {
+    const repo = join(f.root, folder); mkdirSync(repo);
     git(f, repo, 'init', '-q', '-b', 'main');
     git(f, repo, 'remote', 'add', 'origin', 'git@github.com:O/R.git');
     mkdirSync(join(repo, '.ai', 'harness'), {recursive: true});
@@ -171,6 +175,13 @@ describe('dispatch on another machine', () => {
   expect(originRepository(there, {...target.env, GIT_DIR: join(here,'.git')})).toBe('o/r');
   expect(registeredCheckout('o/r', target.env)).toBe(there);
   expect(registeredCheckout('o/r', local.env)).toBe(here);
+  const oldSpace = JSON.stringify({ checkout: there, id: 'space-a' });
+  expect(spaceForCheckout(oldSpace, registeredCheckout('o/r', target.env))).toBe('space-a');
+  const replacement = make(target, 'replacement');
+  expect(registeredCheckout('o/r', target.env)).toBe(replacement);
+  expect(spaceForCheckout(oldSpace, registeredCheckout('o/r', target.env))).toBeNull();
+  expect(spaceForCheckout(JSON.stringify({ checkout: replacement, id: 'space-b' }), replacement)).toBe('space-b');
+  writeRegistry(target, [there]);
   // Explicit registration on the target is the authorization. The asking
   // machine's registration is never substituted for a missing remote one.
   writeRegistry(target, []);

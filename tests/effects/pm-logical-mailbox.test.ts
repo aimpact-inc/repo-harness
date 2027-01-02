@@ -1,3 +1,4 @@
+import { startMailboxWakeDispatcher } from '../../src/effects/board/mailbox-wake-dispatcher';
 import { workerNoticeMessageId } from '../../src/core/board/pm-worker-notice';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -128,6 +129,70 @@ test('peer coordination uses current Worker assignment, stable source and immuta
     expect(()=>sendMessage(store,binding,{...request,message_id:'stale'})).toThrow('mail_caller_unbound');
     expect(store.findPmMessage('peer-1')).toBeNull();
   } finally { store.close(); }
+});
+
+test('historic native role cannot create mail; exact old receipt survives and current logical reports work', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    const legacy = assignment(store, 'orchestrator', 'orchestrator');
+    const worker = assignment(store, 'worker');
+    const reviewer = assignment(store, 'gatekeeper', 'pr:4');
+    const old = store.insertMessage({ message_id: 'history', sender_assignment_id: worker.assignment_id,
+      sender_session_id: worker.session_id, recipient: legacy, purpose: 'report', body: 'existing report', created_at: at });
+    for (const [seat, recipient, purpose] of [
+      [worker, legacy, 'report'], [reviewer, legacy, 'review_result'], [legacy, worker, 'coordinate'],
+    ] as const) {
+      expect(() => sendMessage(store, { kind:'seat', seat }, { message_id:'retired', recipient,
+        purpose, body:'never admit' })).toThrow(seat.role==='orchestrator'?'mail_caller_unbound':'mail_scope_denied');
+    }
+    expect(store.findMessage('retired')).toBeNull();
+    expect(store.findMessage('history')).toEqual(old);
+    expect(store.listQueuedSeats()).toEqual([]);
+    expect(store.readBbsCounts(scope.repository_id)).toEqual({ unread:0, active_assignments:2, held_slots:0 });
+    expect(store.activatePmInbox(scope)).toBe(true);
+    const report = sendPmMessage(store, {kind:'seat',seat:worker}, {message_id:'report',repository_id:scope.repository_id,purpose:'report',body:'current report'});
+    const review = sendPmMessage(store, {kind:'seat',seat:reviewer}, {message_id:'review',repository_id:scope.repository_id,purpose:'review_result',body:'current review'});
+    expect(report.recipient).toEqual({kind:'pm_inbox',repository_id:scope.repository_id});
+    expect(review.recipient).toEqual(report.recipient);
+    expect(store.findMessage('history')).toEqual(old);
+  } finally { store.close(); }
+});
+
+test('retired queued mail starts no wake and unknown existing lease stays intact', async () => {
+  const store = new MailboxStore(':memory:');
+  let dispatcher: ReturnType<typeof startMailboxWakeDispatcher> | null = null;
+  try {
+    const entries = ['unsent', 'unknown', 'no-wake'].map((name, index) => {
+      const repo = String(301 + index);
+      const registered = store.registerAssignment({repository_id:repo,thread_id:'orchestrator',role:'orchestrator',
+        assignment_id:randomUUID(),session_id:'historic-'+name,host:'pi',native_session_id:'native-'+name,hc_address:null,created_at:at},randomUUID());
+      const old={...registered,session_id:registered.session_id!};
+      const worker = assignment(store, 'worker', 'issue:1', repo);
+      const report = store.insertMessage({ message_id:name, sender_assignment_id:worker.assignment_id,
+        sender_session_id:worker.session_id, recipient:old, purpose:'report', body:'preserved '+name, created_at:at });
+      if (name !== 'no-wake') {
+        const wake_id = 'wake-' + name;
+        store.insertWake({ wake_id, message_id:name, seq:report.seq, seat:old, state:'pending', mode:'native',
+          reason:null, submission:name==='unknown'?'unknown':'not_attempted', attempts:name==='unknown'?1:0,
+          retry_at:null, turn_base:null, created_at:at });
+        store.writeSlot({ ...old, wake_id });
+      }
+      return {name,old,report};
+    });
+    expect(store.listQueuedSeats()).toEqual([]);
+    let checked = false;
+    dispatcher = startMailboxWakeDispatcher(store,{observeDelivery(){checked=true;}});
+    const deadline=Date.now()+2000;
+    while(!checked&&Date.now()<deadline) await Bun.sleep(10);
+    expect(checked).toBe(true);
+    expect(store.listWakes().map(wake=>[wake.wake_id,wake.state,wake.submission]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))).toEqual([
+      ['wake-unknown','pending','unknown'], ['wake-unsent','closed','not_attempted'],
+    ]);
+    expect(store.findSlotByWake('wake-unsent')).toBeNull();
+    expect(store.findSlotByWake('wake-unknown')?.assignment_id).toBe(entries[1]!.old.assignment_id);
+    expect(store.readBbsCounts(entries[1]!.old.repository_id)).toEqual({ unread:0,active_assignments:1,held_slots:1 });
+    for(const entry of entries) expect(store.findMessage(entry.name)).toEqual(entry.report);
+  } finally { dispatcher?.close(); store.close(); }
 });
 
 test('logical inbox survives PM replacement and worker redispatch; exact completion processes only linked message', () => {
@@ -347,7 +412,6 @@ test('actual ask command and logical service recover exact lost receipt without 
         } catch { return {status:'unknown'}; }
       },
       voidRequest(){ throw new Error('logical mail must not be voided'); },
-      acknowledgeRequest(){ throw new Error('logical mail must not be acknowledged'); },
     };
     let stdout='', stderr='';
     const ask=async(text:string,boundary='ordinary')=>{
@@ -415,7 +479,7 @@ test('one exact PM answer and separate restricted owner decision survive worker 
       callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
       send({question,message_id,body}) {const msg=sendPmMessage(store,{kind:'seat',seat:worker},
         {repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:msg.state};},
-      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');}
     };
     const ask=(question_id:string,boundary:'ordinary'|'release')=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',
       repository_id:'101',question:'Choose?',boundary,choices:[{id:'yes',label:'Yes'},{id:'no',label:'No'}]});
@@ -550,7 +614,7 @@ test('only canonical running ask admission sets immutable question identity; ord
         expect(()=>send({...fields,body:'different'})).toThrow('mail_pm_question_unverified');
         const result=send(fields);expect(result.question_id).toBe(question.question_id);return {status:'ok',message_state:result.state};
       },
-      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');}
     };
     const ask=(question_id:string)=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',repository_id:'101',question:'Choose?',boundary:'release',choices:[{id:'yes',label:'Yes'}]});
     const question=ask('actual'), exact=saved!;

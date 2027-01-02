@@ -115,12 +115,6 @@ export interface InsertPmMessageInput {
   readonly created_at: string;
 }
 
-export interface MailboxWorkerReport {
-  readonly message_id: string;
-  readonly thread_id: string;
-  readonly created_at: string;
-}
-
 export interface MailboxInboxPage {
   readonly messages: readonly MailboxInboxMessageRecord[];
   readonly cursor: number;
@@ -1408,8 +1402,8 @@ export class MailboxStore {
   /** Count every outstanding lease, including those of replaced assignments. */
   readBbsCounts(repositoryId: string): BbsCountsV1 | null {
     return this.db.query<BbsCountsV1, [string]>(
-      `SELECT (SELECT COUNT(*) FROM messages WHERE recipient_repository_id = ?1 AND state = 'queued') AS unread,
-              (SELECT COUNT(*) FROM assignments WHERE repository_id = ?1 AND status = 'active') AS active_assignments,
+      `SELECT (SELECT COUNT(*) FROM messages WHERE recipient_repository_id = ?1 AND state = 'queued' AND (recipient_kind='pm_inbox' OR recipient_role IN ('worker','gatekeeper'))) AS unread,
+              (SELECT COUNT(*) FROM assignments WHERE repository_id = ?1 AND status = 'active' AND role IN ('worker','gatekeeper')) AS active_assignments,
               (SELECT COUNT(*) FROM execution_slots WHERE repository_id = ?1) AS held_slots`,
     ).get(repositoryId);
   }
@@ -1632,7 +1626,7 @@ export class MailboxStore {
               MAX(m.seq) AS max_seq
        FROM messages m
        JOIN assignments a ON a.assignment_id = m.recipient_assignment_id AND a.status = 'active'
-       WHERE m.recipient_kind='seat' AND m.state = 'queued'
+       WHERE m.recipient_kind='seat' AND m.state = 'queued' AND a.role IN ('worker','gatekeeper')
        GROUP BY a.assignment_id, a.repository_id, a.thread_id, a.role, a.session_id, a.status,
                 a.host, a.native_session_id, a.hc_address
        ORDER BY MIN(m.seq) ASC`,
@@ -1772,20 +1766,6 @@ export class MailboxStore {
       cursor: last === undefined ? cursor : last.seq,
       has_more: hasMore,
     };
-  }
-
-  /**
-   * The newest reports of workers to this session. Mail that came before the first bind of the assignment names its
-   * launch placeholder. Supervisor notices have the same purpose, but no sender assignment. A superseded report is void.
-   */
-  listWorkerReports(recipient: MailboxSeatBinding, limit: number): readonly MailboxWorkerReport[] {
-    return this.db.query<MailboxWorkerReport, [string, string, number]>(
-      `SELECT m.message_id, s.thread_id, m.created_at
-       FROM messages m JOIN assignments s ON s.assignment_id = m.sender_assignment_id
-       WHERE m.recipient_kind='seat' AND m.recipient_assignment_id = ? AND (m.recipient_session_id = ? OR m.recipient_session_id LIKE 'launch:%')
-         AND m.purpose = 'report' AND s.role = 'worker' AND m.state != 'superseded'
-       ORDER BY m.seq DESC LIMIT ?`,
-    ).all(recipient.assignment_id, recipient.session_id, limit);
   }
 
   insertWake(wake: MailboxWakeRecord): MailboxWakeRecord {

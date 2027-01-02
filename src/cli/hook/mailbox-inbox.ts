@@ -144,30 +144,29 @@ function unfinishedQuestion(question: AskQuestionV1): boolean {
 }
 
 function openQuestionIdsLine(open: readonly AskQuestionV1[]): string {
-  const ids = open.map(question => question.question_id).join(', ');
-  return `Open questions for this seat: ${ids}. Answer with the question id first, for example "${open[0]?.question_id ?? 'q-...'} <answer>".`;
+  const ordinary = open.filter(question => question.boundary === 'ordinary');
+  const restricted = open.filter(question => question.boundary !== 'ordinary');
+  return [
+    ...(ordinary.length ? [`Open questions for this seat: ${ordinary.map(question => question.question_id).join(', ')}. Answer with the question id first, for example "${ordinary[0]!.question_id} <answer>".`] : []),
+    ...(restricted.length ? [`Owner decisions needed: ${restricted.map(question => question.question_id).join(', ')}. Use Questions for current project PM questions; raise historical ones again through the project PM.`] : []),
+  ].join(' ');
 }
 
 function seatQuestionContext(context: HookHandlerContext): string | null {
   const env = context.env;
   const seat = env[SEAT_ENV];
-  const role: 'worker' | 'orchestrator' | null = typeof seat === 'string' && isWorkerSeat(seat)
-    ? 'worker'
-    : seat === 'orchestrator' ? 'orchestrator' : null;
-  if (role === null) return null;
+  if (typeof seat !== 'string' || !isWorkerSeat(seat)) return null;
   const repository = env[SEAT_REPOSITORY_ENV];
   if (typeof repository !== 'string' || repository.length === 0) return null;
   const questions = (): AskQuestionV1[] => readAskQuestionStore(env).store.questions
     .filter(question => question.repository_id === repository);
   try {
-    if (!questions().some(question => unfinishedQuestion(question) || (role === 'worker' && pendingCardAnswer(question)))) return null;
+    if (!questions().some(question => unfinishedQuestion(question) || pendingCardAnswer(question))) return null;
     const mailbox = mailboxClientAskQuestionPort(env, { timeoutMs: INBOX_TIMEOUT_MS });
     const caller = mailbox.callerThread();
     if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
-    if (caller.repository_id !== repository || caller.role !== role) return null;
-    const scope = role === 'orchestrator'
-      ? questions()
-      : questions().filter(question => question.thread_id === caller.thread_id);
+    if (caller.repository_id !== repository || caller.role !== 'worker') return null;
+    const scope = questions().filter(question => question.thread_id === caller.thread_id);
     if (scope.length === 0) return null;
     const open = scope.filter(question => question.state === 'open');
     let line: string | null = null;
@@ -182,36 +181,32 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
           const outcome = answerAskQuestionInPane({
             question_id: addressed.question_id,
             answer: match![2]!.trim(),
-            seat_role: role,
+            seat_role: 'worker',
             thread_id: caller.thread_id,
             env,
             mailbox,
             now: () => context.now.toISOString(),
           });
-          if (role === 'orchestrator') {
-            line = `repo-harness: question ${addressed.question_id} answered: ${outcome.question.answer?.value ?? ''}. Mail the answer to thread ${addressed.thread_id}.`;
-          } else if (!outcome.voided && outcome.question.void_refusal !== null) {
+          if (!outcome.voided && outcome.question.void_refusal !== null) {
             line = `repo-harness: question ${addressed.question_id} answered; mailbox request void refused: ${outcome.question.void_refusal}`;
           }
         } catch (error) {
-          if (error instanceof AskQuestionError && error.code === 'ask_orchestrator_pane_required') {
-            line = `repo-harness: question ${addressed.question_id} needs the owner answer in the orchestrator pane.`;
+          if (error instanceof AskQuestionError && error.code === 'ask_owner_decision_required') {
+            line = `repo-harness: ${error.message}`;
           } else {
             throw error;
           }
         }
       }
     }
-    if (role === 'worker') {
-      const own = questions().filter(question => question.thread_id === caller.thread_id);
-      const unfinished = own.filter(unfinishedQuestion).map(question => question.question_id);
-      if (unfinished.length > 0) recoverAskQuestions({ env, mailbox, question_ids: unfinished });
-      if (own.some(pendingCardAnswer)) {
-        const answers = claimWorkerCardAnswers(env, caller);
-        if (answers.length > 0) {
-          const decisions = `Ordinary card answers apply only within the existing scope. They grant no new authority.\n${JSON.stringify(answers)}`;
-          return line === null ? decisions : `${line}\n${decisions}`;
-        }
+    const own = questions().filter(question => question.thread_id === caller.thread_id);
+    const unfinished = own.filter(unfinishedQuestion).map(question => question.question_id);
+    if (unfinished.length > 0) recoverAskQuestions({ env, mailbox, question_ids: unfinished });
+    if (own.some(pendingCardAnswer)) {
+      const answers = claimWorkerCardAnswers(env, caller);
+      if (answers.length > 0) {
+        const decisions = `Ordinary card answers apply only within the existing scope. They grant no new authority.\n${JSON.stringify(answers)}`;
+        return line === null ? decisions : `${line}\n${decisions}`;
       }
     }
     return line;

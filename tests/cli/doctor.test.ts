@@ -694,12 +694,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(reportMagpie?.detail).not.toContain('Cannot determine');
       });
 
-      // Retired control grants no longer participate in active diagnostics or provider choice.
+      // Retired control grants are not active configuration and require explicit clean repair.
       const historical = JSON.stringify({ seats: DEFAULT_SEATS_CONFIG, seat_overrides: {
         orchestrator: { runtime: 'pi', model: 'magpie/auto/claude-opus-5-5', effort: 'high', authorized_at: '2026-12-07T00:00:00.000Z' },
       } });
       fs.writeFileSync(configPath, historical);
-      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'fail', detail: expect.stringContaining('seats_config_migration_required') });
       expect(fs.readFileSync(configPath, 'utf8')).toBe(historical);
 
       // A stored override of a worker seat needs the one-shot migration.

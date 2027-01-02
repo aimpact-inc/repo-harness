@@ -176,7 +176,7 @@ describe('seat quota routing', () => {
     [81, 'saving', 'worker-neon-high', true],
     [98, 'saving', 'worker-neon-high', true],
   ] as const)('Claude %s%% used derives %s', (used, mode, frontend, reserved) => {
-    const seats = { ...FIXED_SEATS, orchestrator: { ...FIXED_SEATS.orchestrator, model: 'sonnet', effort: 'low' } };
+    const seats = FIXED_SEATS;
     const account = claude({ seven_day: week(used, 84) });
     const quota = seatAccountQuotas([account], seats.routing);
     // All three readings are pace-based tight or exhausted. Only the remaining threshold reserves Claude.
@@ -186,7 +186,6 @@ describe('seat quota routing', () => {
     expect(selectSeatRoute('normal', seats, quota).id).toBe(reserved ? 'worker-astra-medium' : 'worker-opus-high');
     expect(selectSeatRoute('frontend', seats, quota).id).toBe(frontend);
     expect(lines.some(line=>line.startsWith('explorer:'))).toBe(false);
-    expect(effectiveSeatConfig('orchestrator', seats, quota)).toBeNull();
     if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, configured quota saving mode)`);
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
@@ -278,7 +277,6 @@ describe('seat quota routing', () => {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
     const seats = { ...FIXED_SEATS,
-      orchestrator: { ...FIXED_SEATS.orchestrator, runtime: 'pi' as const, model: 'magpie/codex/gpt-6-astra', effort: null },
       reviewer: { ...FIXED_SEATS.reviewer, runtime: 'pi' as const, model: 'magpie/codex/gpt-6.1-sol', effort: 'medium' },
       routing: { ...FIXED_SEATS.routing, fast: routeList('worker-astra-medium') } };
     const quota = seatAccountQuotas([account], seats.routing);
@@ -293,29 +291,12 @@ describe('seat quota routing', () => {
     [50, 'hyper', 'claude mode: hyper (50% left >= 50%)'],
     [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)'],
   ] as const)('Claude %s%% left derives %s and keeps the configured seats (#2633)', (left, mode, modeLine) => {
-    const seats = { ...FIXED_SEATS, orchestrator: { ...FIXED_SEATS.orchestrator, model: 'fable' } };
+    const seats = FIXED_SEATS;
     const quota = seatAccountQuotas([claude({ seven_day: week(100 - left, 84) })], seats.routing);
     expect(quota.claude.mode).toBe(mode);
     expect(formatSeatModes(seats, quota).split('\n')[0]).toBe(modeLine);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(effectiveSeatConfig('orchestrator', seats, quota)).toBeNull();
     expect(lines.find(line => line.startsWith('route deep:'))).toStartWith('route deep: worker-opus-high (claude opus high');
-  });
-
-  test.each([10, 81])('historical native agy and google-ai-ultra Carbon orchestrators cannot select a model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
-    const orchestrator = { ...FIXED_SEATS.orchestrator, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', effort: 'medium' };
-    const seats = { ...FIXED_SEATS, orchestrator };
-    const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
-    const quota = seatAccountQuotas([gemini, claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
-    expect(effectiveSeatConfig('orchestrator', seats, quota)).toBeNull();
-    const other = { ...orchestrator, model: 'magpie/codex/gpt-6-astra' };
-    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: other }, quota)).toBeNull();
-    const nativeCarbon = { ...FIXED_SEATS.workers['worker-neon-high']!, tools: ['net', 'read', 'shell'] as const, model: 'gemini-4-carbon-high', effort: 'high' };
-    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeCarbon }, quota)).toBeNull();
-    const nativeCarbonXhigh = { ...nativeCarbon, model: 'gemini-4-carbon-xhigh', effort: 'xhigh' };
-    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeCarbonXhigh }, quota)).toBeNull();
-    const nativeOther = { ...nativeCarbon, model: 'claude-opus-5-5-high' };
-    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeOther }, quota)).toBeNull();
   });
 
   test('model-catalog maps logical lines to Native/google-ai-ultra/Magpie routes, quota accounts, and permitted planes', () => {
@@ -1090,7 +1071,7 @@ process.exit(1);
       expect.objectContaining({ model: 'google-ai-ultra/gemini-helium', status: 'signed_out' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
-    expect(pool.seats.some(row => row.seat === 'orchestrator')).toBe(false);
+    expect(pool.seats.map(row => String(row.seat)).includes('orchestrator')).toBe(false);
     expect(pool.workers.find(row => row.seat === 'worker-pi-neon-xhigh')?.configured).toMatchObject({
       in_pool: false, reason: 'signed_out',
     });
@@ -1327,13 +1308,13 @@ process.exit(1);
     expect(calls).toEqual(['app-server --help', '--version', 'login status']);
   });
 
-  test.skipIf(process.platform === 'win32')('retired Orchestrator cannot launch even when the historical quota route selects a model', () => {
+  test.skipIf(process.platform === 'win32')('retired Orchestrator cannot launch from historical settings', () => {
     const f = poolFixture('claude');
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' } };
+    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.reviewer, model: 'fable' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const catalog = f.run();
-    expect(catalog.status, catalog.stderr).toBe(0);
-    expect(decodeSeatPool(JSON.parse(catalog.stdout)).seats.some(row => row.seat === 'orchestrator')).toBe(false);
+    expect(catalog.status).not.toBe(0);
+    expect(catalog.stderr).toContain('seats_config_migration_required');
     // Claude quota changes cannot restore a retired control route.
     const now = Date.now();
     writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date(now).toISOString(), rate_limits: {

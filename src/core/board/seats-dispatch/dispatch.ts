@@ -1,4 +1,4 @@
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, isBusySeat, parentWorkerCounts, type SeatBusyInput } from './desk';
+import { isBusySeat, parentWorkerCounts, type SeatBusyInput } from './desk';
 import { readParkedItem } from '../merge-hold';
 import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PLAN_COMMENT_HEADER, PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, planOrderUnits, type PlanBlockV3 } from '../plan-block';
 import { activeCloudIssueClaim } from '../protocol-comments';
@@ -78,8 +78,12 @@ export interface DispatchInputV1 {
   readonly readIssueThread?: (repository: string, number: number) => BoardCommentPageV1;
 }
 
+/** A generated dispatch order has no owner-set worker limit. Actual protocol-3 plan blocks remain unchanged. */
+export type DispatchPlanShape = Omit<PlanBlockV3, 'seat_limits'> & {
+  readonly seat_limits: PlanBlockV3['seat_limits'] | null;
+};
 export interface DispatchPlanV1 {
-  readonly plan: PlanBlockV3;
+  readonly plan: DispatchPlanShape;
   readonly plan_comment_url?: string | null;
   /** The `--issues` set of the input. Its decisions follow the order of its plan unit. */
   readonly bundle: readonly number[] | null;
@@ -94,7 +98,7 @@ export function dispatchPlanComment(parent: BoardParentReadV1): BoardCommentV1 |
   return newestProtocolComment(parent.parent.comments, PLAN_COMMENT_HEADER);
 }
 
-function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardCommentV1 | null; readonly plan: PlanBlockV3 } {
+function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardCommentV1 | null; readonly plan: DispatchPlanShape } {
   const comment = dispatchPlanComment(parent);
   if (comment === null) {
     if (parent.parent.comments.truncated) {
@@ -108,7 +112,7 @@ function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardComm
         kind: PLAN_BLOCK_KIND,
         merge_order: mergeOrder,
         holds: Object.freeze([]),
-        seat_limits: Object.freeze({ worker: ISSUE_FLOW_WORKER_LIMIT }),
+        seat_limits: null,
       }),
     };
   }
@@ -279,7 +283,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     selected = [match];
   }
   let busy = counts.busy;
-  let live = counts.live;
+  const workerLimit = plan.seat_limits?.worker;
   const runningWorkers = runningWorkersByAccount(input.terminals, [], seats, quota);
   const decisions: DispatchDecisionV1[] = [];
   const ready: (readonly number[])[] = [];
@@ -352,19 +356,14 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       skipAll({ reason: 'no_route', detail: block === null ? route.line : `${choice!.seat} cannot start: ${block}` });
       continue;
     }
-    if (busy >= plan.seat_limits.worker) {
+    if (workerLimit !== undefined && busy >= workerLimit) {
       skipAll({
         reason: 'over_limit',
-        detail: `${busy} of ${plan.seat_limits.worker} busy worker seats run (${planComment === null ? 'default limit' : 'plan limit'})`,
+        detail: `${busy} of ${workerLimit} busy worker seats run (plan limit)`,
       });
       continue;
     }
-    if (live >= ISSUE_FLOW_LIVE_WORKER_LIMIT) {
-      skipAll({ reason: 'over_limit', detail: `${live} of ${ISSUE_FLOW_LIVE_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_LIVE_WORKER_LIMIT)` });
-      continue;
-    }
     busy += 1;
-    live += 1;
     const selectedAccount = seatAccount(effectiveSeatConfig(seat, seats, quota)!);
     if (selectedAccount !== null) runningWorkers[selectedAccount] = (runningWorkers[selectedAccount] ?? 0) + 1;
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;

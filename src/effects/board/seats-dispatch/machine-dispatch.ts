@@ -116,7 +116,7 @@ function refusalText(run: HcMachineRun): string {
 /** An exact remote command result. The selected machine and registered repository are echoed by
  * the receiver, rather than inferred from arbitrary login-shell text. */
 function decodeResult(run: HcMachineRun, repository: string, machine: string): {
-  readonly text: string; readonly started: readonly MachineStartedV1[]; readonly ready: readonly number[]; readonly checkout: string | null;
+  readonly text: string; readonly started: readonly MachineStartedV1[]; readonly ready: readonly number[]; readonly checkout: string | null; readonly space: string | null;
 } | null {
   const result = run.code === 0 ? lastObject(run.stdout) : null;
   if (result?.kind !== 'repo-harness.dispatch-result' || result.repository !== repository || result.machine !== machine
@@ -130,7 +130,17 @@ function decodeResult(run: HcMachineRun, repository: string, machine: string): {
   return started.length === result.started.length && new Set(started.map(row => row.issue)).size === started.length
     && new Set(started.map(row => row.claim_url)).size === started.length && new Set(started.map(row => row.seat)).size <= 1
     && ready.length === result.ready.length && new Set(ready).size === ready.length
-    ? { text: result.text, started, ready, checkout: typeof result.checkout === 'string' && result.checkout.trim() !== '' ? result.checkout : null } : null;
+    ? { text: result.text, started, ready, checkout: typeof result.checkout === 'string' && result.checkout.trim() !== '' ? result.checkout : null, space: typeof result.space === 'string' && result.space.trim() !== '' ? result.space : null } : null;
+}
+
+/** A space is only a presentation hint for the checkout observed during the dry run.
+ * A newly registered checkout still starts, but never inherits another folder's space. */
+export function spaceForCheckout(hint: string | undefined, checkout: string): string | null {
+  if (hint === undefined) return null;
+  try {
+    const value: unknown = JSON.parse(hint);
+    return isRecord(value) && value.checkout === checkout && typeof value.id === 'string' && value.id.trim() !== '' ? value.id : null;
+  } catch { return null; }
 }
 
 function sameUnit(actual: readonly number[], requested: readonly number[]): boolean {
@@ -202,7 +212,7 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
     `launch_unknown on ${name}: ${detail}. The seat may run there: read the claims on ${input.issues.map(issue => `#${issue}`).join(', ')} and hc ls before a retry`);
   let run: HcMachineRun;
   try {
-    run = await ports.exec(name, argv(name, ...(space === null ? [] : ['--space', space])), HC_MACHINE_EXEC_MAX_S);
+    run = await ports.exec(name, argv(name, ...(space === null ? [] : ['--space', JSON.stringify({ checkout, id: space })])), HC_MACHINE_EXEC_MAX_S);
   } catch (error) {
     if (error instanceof HerdrCoreError) throw unknown(error.reason === 'timeout' ? 'no answer in time' : error.message);
     throw unknown('transport returned no complete result');
@@ -220,6 +230,6 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
   if (!sameUnit(result.started.map(row => row.issue), input.issues) || !sameUnit(result.ready, input.issues)) {
     throw unknown('no complete receipt for the requested unit');
   }
-  const hidden = space === null ? `\nHerdr.app here has no space for the project on ${name}, so it does not show the seat; hc ls lists it.` : '';
+  const hidden = space === null || result.space !== space ? `\nHerdr.app here has no matching space for the current project checkout on ${name}, so it does not show the seat; hc ls lists it.` : '';
   return { machine: name, text: result.text.trim() + hidden, started: result.started };
 }

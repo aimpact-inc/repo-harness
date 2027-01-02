@@ -68,7 +68,7 @@ the contract of the plugin that owns it.
   plugin on a mismatch.
 
 The Event contract (`repo-harness.bot-event/v1`,
-`assets/herdr/github-events/bot-event.mjs`) is the sibling contract. An
+`assets/herdr/bot-event.mjs`) is the sibling contract. An
 event is a pushed notice that the reader checks again at the source. A
 projection is pulled state. Each uses a versioned envelope and one decoder
 that refuses the first invalid field. Core owns the projection decoders. The

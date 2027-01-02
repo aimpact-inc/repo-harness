@@ -128,7 +128,6 @@ export function buildProgram(): Command {
   const { recordedPlugins } = require('./installer/architecture-selection') as typeof import('./installer/architecture-selection');
   const { assertCommandRunsInEnvironment, declareCommandEnvironment } = require('./installer/command-environment') as typeof import('./installer/command-environment');
   const { buildHerdrCommand } = require('./commands/herdr') as typeof import('./commands/herdr');
-  const { buildEventsCommand } = require('./commands/events') as typeof import('./commands/events');
   const { buildDocsCommand } = require('./commands/docs') as typeof import('./commands/docs');
   const { buildConfigCommand } = require('./commands/config') as typeof import('./commands/config');
   const { buildMailCommand } = require('./commands/board/mail') as typeof import('./commands/board/mail');
@@ -551,7 +550,6 @@ export function buildProgram(): Command {
     });
 
   program.addCommand(pluginCommand(buildHerdrCommand(), 'peer-runtime'));
-  program.addCommand(pluginCommand(buildEventsCommand(), 'peer-runtime'));
   program.addCommand(buildDocsCommand());
   program.addCommand(buildConfigCommand());
   const mail = buildMailCommand();

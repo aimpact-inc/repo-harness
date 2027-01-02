@@ -8,7 +8,7 @@ import { readRepositoryId } from '../../../effects/board/github-reads';
 import { isWorkerSeat } from '../../../core/board/seats-settings';
 import { DispatchError, SeatTiersMissingError, type DispatchSeatChoiceV1, type DispatchSkipReason } from '../../../core/board/seats-dispatch/dispatch';
 import { runDispatch, type DispatchResultV1 } from '../../../effects/board/seats-dispatch/dispatch';
-import { dispatchOnMachine, registeredCheckout } from '../../../effects/board/seats-dispatch/machine-dispatch';
+import { dispatchOnMachine, registeredCheckout, spaceForCheckout } from '../../../effects/board/seats-dispatch/machine-dispatch';
 import { HerdrCoreError } from '../../../effects/terminal/herdr-core';
 import { HC_MACHINE_NAME } from '../../../core/terminal/herdr-machine-state';
 import { seatLaunch, SeatProviderUnavailableError } from '../seats';
@@ -67,7 +67,7 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
     .option('--machine <name|auto>', 'Start the unit on this Herdr machine (hc machine ls), or let rh choose: this machine keeps the unit while it can take it, else the one with the most free memory gets it, a busy CPU last; less than 10% free memory or 10 GiB free disk is out (needs --issues). rh, the project and the logins of that machine do the work')
     .option('--as-machine <name>', 'Set by --machine on the other machine: start the seat here without Herdr.app, and let it report on its issue')
     .option('--repository <owner/name>', 'Use the registered checkout of this project in place of the current directory (needs --as-machine)')
-    .option('--space <id>', 'The Herdr.app space of the other machine that shows the seat (needs --as-machine)')
+    .option('--space <json>', 'Optional space and observed checkout of the asking machine (needs --as-machine)')
     .action(async (options: { dryRun?: boolean; issues?: string; seat?: string; reason?: string; earlyStart?: boolean; machine?: string; asMachine?: string; repository?: string; space?: string }, command: Command) => {
       if (options.earlyStart && options.issues === undefined) command.error('--early-start requires --issues');
       if (options.seat !== undefined && (options.issues === undefined || options.reason === undefined) || options.reason !== undefined && options.seat === undefined) command.error('--seat requires --issues and --reason');
@@ -85,8 +85,9 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
         if (options.asMachine !== undefined && process.platform === 'win32') throw new DispatchError('rh starts no seat on Windows for another machine yet');
         if (options.repository !== undefined) repoRoot = registeredCheckout(options.repository, env);
         const bundle = options.issues === undefined ? null : bundleIssues(options.issues);
+        const space = spaceForCheckout(options.space, repoRoot);
         const dispatch = (dry_run: boolean) => runDispatch({
-          repo_root: repoRoot, parent, host, dry_run, bundle, env, machine: options.asMachine === undefined ? null : { name: options.asMachine, space: options.space ?? null, repository: options.repository!.toLowerCase() },
+          repo_root: repoRoot, parent, host, dry_run, bundle, env, machine: options.asMachine === undefined ? null : { name: options.asMachine, space, repository: options.repository!.toLowerCase() },
           ...(options.asMachine===undefined?{}:{
             authorizeRemoteWrite:()=>{if(registeredCheckout(options.repository!, env)!==repoRoot)throw new DispatchError('The registered remote checkout changed; nothing was started.');},
             onExecute:()=>{remoteExecutionEntered=true;},
@@ -123,7 +124,7 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
             // The asking machine finds the Herdr.app space of this folder before it starts the seat.
             ...(options.asMachine !== undefined ? { machine: options.asMachine, repository: options.repository!.toLowerCase(),
               ready: result.plan.decisions.filter(decision => decision.action === 'dispatch').map(decision => decision.issue),
-              ...(options.dryRun === true ? { checkout: repoRoot } : {}) } : {}) }) + '\n');
+              ...(options.dryRun === true ? { checkout: repoRoot } : { space }) } : {}) }) + '\n');
         } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot, env }), dispatchEvents(result), env);
       } catch (error) {

@@ -19,7 +19,6 @@ import type { SeatLaunchV1 } from '../../../core/board/seats-dispatch/seat-launc
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { disabledAgySeat, effectiveSeatConfig, isSeatProviderUnavailable, seatAccountQuotas, selectSeatRoute, shownModel, type SeatAccountQuotas, type WorkerRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
-import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
 import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
@@ -502,7 +501,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     machine,
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
-    comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
+    comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], body)),
     readIssueDocument: input.ports?.readIssueDocument ?? defaultReadIssueDocument,
     ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
     ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),

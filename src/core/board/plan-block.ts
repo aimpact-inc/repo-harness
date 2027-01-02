@@ -121,7 +121,7 @@ export function boardPlanBlock(block: PlanBlockV3, parentRepository: string, boa
 }
 
 /** The units of the merge order: a single issue is a unit of one. */
-export function planOrderUnits(block: PlanBlockV3): readonly (readonly number[])[] {
+export function planOrderUnits(block: Pick<PlanBlockV3, 'merge_order'>): readonly (readonly number[])[] {
   return block.merge_order.map(entry => (typeof entry === 'number' ? [entry] : entry));
 }
 

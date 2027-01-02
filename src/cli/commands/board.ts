@@ -143,7 +143,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1,
     .action(async (_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
       assertSupervisorLauncher(process.env);
       const initial = options.parent === undefined ? undefined : {
-        parent: parentNumber(options), repo_root: process.cwd(), deliver: false, review: false,
+        parent: parentNumber(options), repo_root: process.cwd(),
       };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');

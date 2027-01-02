@@ -5,13 +5,13 @@ import { mailboxThreadRef } from '../../core/board/mailbox';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { repository } from '../../core/board/bbs/contract';
-import { ORCHESTRATOR_THREAD_ID, sameMailboxSeatBinding } from '../../core/board/mailbox';
+import { sameMailboxSeatBinding } from '../../core/board/mailbox';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  buildOperatorConversation, CONVERSATION_MAX_SHELLS, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
-  conversationShell, conversationThreadBytes, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
+  buildOperatorConversation, CONVERSATION_MAX_SHELLS, CONVERSATION_MAX_WORKERS, conversationBinding, conversationSeatRef,
+  conversationShell, conversationThreadBytes, projectConversationMessages, type ConversationThreadV1,
   type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
@@ -106,23 +106,10 @@ interface ShellObservation { readonly address: string; readonly finished: boolea
 
 type Target = MailboxAssignmentTarget & {
   readonly host: NonNullable<MailboxAssignmentTarget['host']>;
-  readonly seat: { readonly role: 'orchestrator' | 'worker' };
+  readonly seat: { readonly role: 'worker' };
 };
 
 const mailboxThread = (value: unknown) => d.match(value, /^[A-Za-z0-9._:-]{1,128}$/u, 'thread');
-
-/** The public form of the worker reports of one repository. */
-function decodeReports(value: unknown, operatorRepositoryId: string): ConversationReportRecord[] {
-  const { reports } = d.obj(value, ['reports'], 'reports');
-  return d.array(reports, 'reports').map(raw => {
-    const row = d.obj(raw, ['message_id', 'thread_id', 'created_at'], 'report');
-    return conversationReport(operatorRepositoryId, {
-      message_id: d.match(row.message_id, /^\S+$/u, 'message'),
-      thread_id: mailboxThread(row.thread_id),
-      at: Date.parse(d.match(row.created_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u, 'created at')),
-    });
-  });
-}
 
 function decodeRoster(value: unknown, repositoryId: string): Target[] {
   const { targets } = d.obj(value, ['targets'], 'roster');
@@ -130,12 +117,12 @@ function decodeRoster(value: unknown, repositoryId: string): Target[] {
   const assignments = new Set<string>();
   const terminals = new Set<string>();
   const rows = d.array(targets, 'targets');
-  if (rows.length > CONVERSATION_MAX_WORKERS + 1) throw unavailable();
+  if (rows.length > CONVERSATION_MAX_WORKERS) throw unavailable();
   return rows.map<Target>(raw => {
     const row = d.obj(raw, ['seat', 'host', 'native_session_id', 'hc_address'], 'target');
     const seat = d.obj(row.seat, ['repository_id', 'thread_id', 'role', 'assignment_id', 'session_id'], 'seat');
     const role = seat.role;
-    if (role !== 'orchestrator' && role !== 'worker') throw noAccess();
+    if (role !== 'worker') throw noAccess();
     const thread_id = mailboxThread(seat.thread_id);
     const assignment_id = d.match(seat.assignment_id, /^\S+$/u, 'assignment');
     const session_id = d.match(seat.session_id, /^\S+$/u, 'session');
@@ -144,7 +131,7 @@ function decodeRoster(value: unknown, repositoryId: string): Target[] {
       terminals.add(address);
       return address;
     });
-    if (seat.repository_id !== repositoryId || (role === 'orchestrator') !== (thread_id === ORCHESTRATOR_THREAD_ID)
+    if (seat.repository_id !== repositoryId || !/^(?:issue:[1-9]\d*(?::[a-z][a-z0-9]*)?|pr:[1-9]\d*)$/u.test(thread_id)
       || threads.has(thread_id) || assignments.has(assignment_id)) throw noAccess();
     threads.add(thread_id);
     assignments.add(assignment_id);
@@ -305,7 +292,7 @@ export function createOperatorConversation(options: {
   async function roster(view: View, grant: Grant): Promise<Target[]> {
     const fresh = await fetchRoster(view, grant);
     // A view that opened on an empty roster pins the first non-empty one. Workers that leave the live list are
-    // removed from the pinned list; a new, changed or returning target or a missing pinned orchestrator ends the view.
+    // removed from the pinned list; a new, changed or returning target ends the view.
     const pinned = view.targets;
     if (pinned === undefined) {
       if (fresh.length > 0) {
@@ -315,20 +302,9 @@ export function createOperatorConversation(options: {
       return fresh;
     }
     const allPinned = fresh.every(t => pinned.some(p => sameTarget(t, p)));
-    const onlyWorkersMissing = pinned.every(p => p.seat.role === 'worker' || fresh.some(t => sameTarget(t, p)));
-    if (!allPinned || !onlyWorkersMissing) throw noAccess();
+    if (!allPinned) throw noAccess();
     view.targets = fresh;
     return fresh;
-  }
-
-  /** The worker threads that reported to this orchestrator session. The service refuses a session that is not current. */
-  async function workerReports(view: View, grant: Grant, { seat }: Target): Promise<ConversationReportRecord[]> {
-    const response = await ports.request(env, grant.key, {
-      op: 'conversation_reports', expected_assignment_id: seat.assignment_id, expected_session_id: seat.session_id,
-    });
-    check(view);
-    if (!response.ok) throw response.error === 'mailbox_daemon_unavailable' ? unavailable() : noAccess();
-    return decodeReports(response.result, view.id);
   }
 
   const shellRegistration = (view: View) => canonicalize([view.registration.generation, view.nonce]);
@@ -363,9 +339,6 @@ export function createOperatorConversation(options: {
   async function project(view: View, signal: AbortSignal): Promise<OperatorConversationV1> {
     const grant = view.grant ?? await acquire(view);
     const targets = await roster(view, grant);
-    const index = targets.findIndex(target => target.seat.role === 'orchestrator');
-    const workers = targets.length - (index < 0 ? 0 : 1);
-    if (workers > CONVERSATION_MAX_WORKERS) throw unavailable();
     const verify = async () => {
       try {
         await roster(view, grant);
@@ -402,30 +375,25 @@ export function createOperatorConversation(options: {
       check(view);
       signal.throwIfAborted();
       if (session.source === 'log' && session.log.host !== identity.host) throw noAccess();
-      const reports = seat.role === 'orchestrator' && session.source === 'log' ? await workerReports(view, grant, target) : [];
       return { ...identity, availability: { state: 'available', source: session.source },
-        ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers), reports) };
+        ...projectConversationMessages(session, privateValues, conversationThreadBytes(targets.length)) };
     };
     const batch = Math.min(options.max_concurrency, CONVERSATION_SESSION_READS);
     for (let i = 0; i < targets.length; i += batch) {
       threads.push(...await readConversationBatch(targets.slice(i, i + batch), signal, verify, readTarget));
     }
-    const recipient = targets[index];
-    const proven = recipient !== undefined && bound(recipient) && await provenTerminal(view, recipient);
     const live = view.targets ?? [];
     const isLive = (entry: Target) => live.some(currentTarget => sameTarget(currentTarget, entry));
     const liveWorkers = targets
       .map((entry, i) => ({ entry, thread: threads[i]! }))
-      .filter(({ entry }, i) => i !== index && isLive(entry));
+      .filter(({ entry }) => isLive(entry));
     const shells = await readShells(view);
     const result = buildOperatorConversation({
       repository_id: view.id,
       shells: [...shells.values()].map(shell => ({ ...conversationShell(view.id, shellRegistration(view), shell.address), ...(shell.finished ? { finished: true as const } : {}) })),
-      orchestrator: proven && recipient !== undefined && isLive(recipient) ? threads[index]! : null,
       workers: liveWorkers.map(({ thread }) => thread),
     });
     const displayed = new Map<string, Target>();
-    if (result.orchestrator && recipient) displayed.set(result.orchestrator.binding, recipient);
     for (const { entry, thread } of liveWorkers) displayed.set(thread.binding, entry);
     check(view);
     view.displayed = displayed;
@@ -490,7 +458,7 @@ export function createOperatorConversation(options: {
       throw workerPaneUnavailable();
     }
     const response = await ports.request(env, grant.key, {
-      op: 'conversation_observe', address: target.hc_address, pid: terminal.foreground.pid, role: target.seat.role,
+      op: 'conversation_observe', address: target.hc_address, pid: terminal.foreground.pid,
     });
     check(view);
     const shown = view.displayed?.get(binding);
@@ -606,8 +574,7 @@ export function createOperatorConversation(options: {
 
   async function act(view: View, grant: Grant, displayed: DisplayedTarget): Promise<void> {
     const { target, binding } = displayed;
-    const worker = target.seat.role === 'worker';
-    const targetGone = () => (worker ? workerPaneUnavailable() : noAccess());
+    const targetGone = workerPaneUnavailable;
     const address = target.hc_address;
     const isDisplayed = () => {
       const shown = view.displayed?.get(binding);
@@ -628,7 +595,7 @@ export function createOperatorConversation(options: {
       await verify();
       check(view);
     } catch (error) {
-      if (worker && error instanceof OperatorWriteRefusal && error.status === 409) throw error;
+      if (error instanceof OperatorWriteRefusal && error.status === 409) throw error;
       void retire(view);
       throw noAccess();
     }

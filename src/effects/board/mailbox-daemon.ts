@@ -8,7 +8,7 @@ import {
   createBoardSupervisor, type SupervisorParentObservation, type SupervisorWatch, type SupervisorWindow,
 } from './supervisor';
 import { assertSupervisorLauncher } from './supervisor-start';
-import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
+import { selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
 type WakeDelay = 'mailDebounceMs' | 'heldBackupMs' | 'submittedBackupMs' | 'streamReconnectBaseMs' | 'streamReconnectCapMs';
 const WAKE_DELAYS: ReadonlySet<string> = new Set<WakeDelay>([
@@ -90,13 +90,6 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     reconcileDelivery: (delivery, supersede) => {
       void refresh();
       observeMailboxQuestions(env, delivery, supersede);
-    },
-    watchAttention: board === undefined ? undefined : async (request, client, slots) => {
-      const signal = AbortSignal.any([shutdown.signal, client]);
-      const scope = await admitAttentionWatch(request, local, signal);
-      await ready;
-      if (!scheduler) throw new Error('supervisor_unavailable');
-      await scheduler.watch(scope, signal, slots);
     },
   });
   async function initialize() {

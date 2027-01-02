@@ -160,13 +160,6 @@ function serviceErrorCode(error: unknown): MailboxServiceErrorCode {
   return 'mail_service_error';
 }
 
-export type BoardNoticeResult = { readonly status: 'sent' } | { readonly status: 'failed'; readonly reason: string; readonly detail: string };
-
-export interface BoardNoticeIntent {
-  readonly role: 'worker' | 'orchestrator';
-  readonly thread_id?: string;
-}
-
 export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
@@ -200,11 +193,6 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly readMachineReport?: MachineObservations['report'];
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
-  /**
-   * Queue a Board program notice for the one current orchestrator or worker assignment at this pane address.
-   * `sent` proves the stored message, not its receipt; the dispatcher owns the wake and the receiver owns the ACK.
-   */
-  sendBoardNotice(repositoryId: string, terminal: string, text: string, intent: BoardNoticeIntent): BoardNoticeResult;
   /** Keep every worker at a pane so Board can reject ambiguity before it plans a route. */
   readWorkerThreads(repositoryId: string):
     | { readonly status: 'observed'; readonly threads: readonly MailboxWorkerThread[] }
@@ -220,7 +208,6 @@ const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 const INBOX_DEFAULT_LIMIT = 50;
 const INBOX_MAX_LIMIT = 200;
 /** The page of a conversation shows no more entries than this. */
-const CONVERSATION_REPORTS_LIMIT = 200;
 const WAKE_STATES: readonly (MailboxWakeState | 'closed')[] = ['pending', 'sent', 'held', 'unavailable', 'closed'];
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 const HOSTS: readonly MailboxHost[] = ['claude', 'codex', 'pi', 'antigravity'];
@@ -456,7 +443,7 @@ async function bindSession(
       catch { /* Binding remains authoritative; unavailable telemetry is not a start. */ }
     }
   }
-  if (current.role !== 'gatekeeper') access.revokeConversations(current.repository_id);
+  if (current.role === 'worker') access.revokeConversations(current.repository_id);
   return { assignment };
 }
 
@@ -647,50 +634,6 @@ export function sendPmMessage(store:MailboxStore,binding:MailboxCallerBinding,re
   return message;
 }
 
-function refusedNotice(reason: string, detail: string): BoardNoticeResult {
-  return { status: 'failed', reason, detail };
-}
-
-function queueBoardNotice(
-  store: MailboxStore, repositoryId: string, terminal: string, text: string, intent: BoardNoticeIntent,
-): BoardNoticeResult {
-  if (repositoryId.length === 0 || terminal.length === 0 || text.length === 0) {
-    return refusedNotice('mail_request_invalid', 'a notice needs a repository, a terminal and a text');
-  }
-  if (intent?.role !== 'worker' && intent?.role !== 'orchestrator') {
-    return refusedNotice('mail_request_invalid', 'a notice needs a worker or orchestrator target');
-  }
-  const threadId = intent.role === 'orchestrator' && intent.thread_id === undefined ? ORCHESTRATOR_THREAD_ID : intent.thread_id;
-  if (!threadId) return refusedNotice('mail_request_invalid', 'a worker notice needs its assigned thread');
-  assertRoleThread(threadId, intent.role);
-  // A pane can survive a change of repository or seat. Reject an ambiguous pane before matching the intended address.
-  const assignments = store.listActiveTargetsAtAddress(terminal);
-  if (assignments.length > 1) {
-    return refusedNotice('mail_recipient_ambiguous', `terminal ${terminal} has multiple current mailbox assignments`);
-  }
-  const recipient = assignments[0]?.seat;
-  if (recipient === undefined || recipient.repository_id !== repositoryId) {
-    return refusedNotice('mail_recipient_unbound', `terminal ${terminal} has no current mailbox assignment in repository ${repositoryId}`);
-  }
-  authorize(store, { kind: 'supervisor' }, {
-    kind: 'send_notice', repository_id: repositoryId,
-    recipient: { repository_id: repositoryId, role: intent.role, thread_id: threadId, assignment_id: recipient.assignment_id },
-  }, recipient);
-  // The same text that still waits for its first wake is one delivery. After a submitted wake, a repeat is a new reminder.
-  const waiting = store.listMessages(recipient.assignment_id, store.lastSubmittedWakeSeq(recipient.assignment_id) ?? 0, 'queued');
-  if (waiting.some(message => message.sender_assignment_id === MAILBOX_SUPERVISOR_SENDER && message.body === text)) return { status: 'sent' };
-  admitMessage(store, {
-    message_id: `notice:${randomUUID()}`,
-    sender_assignment_id: MAILBOX_SUPERVISOR_SENDER,
-    sender_session_id: MAILBOX_SUPERVISOR_SENDER,
-    recipient,
-    purpose: 'report',
-    body: text,
-    created_at: new Date().toISOString(),
-  });
-  return { status: 'sent' };
-}
-
 function readMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxReadMessageRecord {
   const messageId = stringField(request, 'message_id');
   const message = store.findRecipientMessage(messageId);
@@ -799,20 +742,10 @@ function completeMessage(store: MailboxStore, message: MailboxMessageRecord): Ma
 }
 
 function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  if (binding.kind === 'seat') return processOwnMessage(store, binding, request);
   authorize(store, binding, { kind: 'manage_delivery' });
   const message = store.findMessage(stringField(request, 'message_id'));
   if (message === null) throw new MailboxServiceError('mail_message_not_found');
   return completeMessage(store, message);
-}
-
-function processOwnMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  assertExactFields(request, 'message_id');
-  const message = store.findMessage(messageIdField(request));
-  authorize(store, binding, { kind: 'process_own_message', recipient: message?.recipient ?? null });
-  if (message === null) throw new MailboxServiceError('mail_scope_denied');
-  const { message_id, state } = completeMessage(store, message);
-  return { message_id, state };
 }
 
 function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxWakeRecord {
@@ -1031,14 +964,14 @@ function readDelivery(store: MailboxStore, binding: MailboxCallerBinding): Mailb
 function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
-  if (current === null) throw new MailboxServiceError(UNBOUND_CODE);
+  if (current === null || current.role === 'orchestrator') throw new MailboxServiceError(UNBOUND_CODE);
   return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
 }
 
 type SocketBinding =
   | { readonly kind: 'supervisor' }
   | { readonly kind: 'desktop'; readonly digest: string }
-  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding; readonly target: MailboxAssignmentTarget | null };
+  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding };
 
 async function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
@@ -1101,43 +1034,21 @@ export async function readClaimedPmBbs(
   } catch { return null; }
 }
 
-/** The orchestrator session that the user saw. */
-function expectedOrchestrator(request: Record<string, unknown>, repository_id: string): MailboxSeatBinding {
-  return {
-    repository_id, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
-    assignment_id: stringField(request, 'expected_assignment_id'),
-    session_id: stringField(request, 'expected_session_id'),
-  };
-}
-
-async function conversationReports(
-  store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>, signal: AbortSignal,
-) {
-  assertExactFields(request, 'expected_assignment_id', 'expected_session_id');
-  const recipient = expectedOrchestrator(request, repository_id);
-  if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
-  authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_reports', recipient },
-    store.findActiveAssignment(repository_id, recipient.thread_id, recipient.role));
-  return { reports: store.listWorkerReports(recipient, CONVERSATION_REPORTS_LIMIT) };
-}
-
 async function conversationRequest(
   store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>,
   signal: AbortSignal, readTargets: ConversationReader,
 ) {
   const { op } = request;
   if (op === 'conversation_observe') {
-    assertExactFields(request, 'address', 'pid', 'role');
-    const role = enumField(request, 'role', ['worker', 'orchestrator'] as const);
+    assertExactFields(request, 'address', 'pid');
     const { address, pid } = request;
     if (typeof address !== 'string' || !isHcAddress(address) || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
       throw new MailboxServiceError('mail_request_invalid');
     }
     if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
     authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_roster', repository_id });
-    return { targets: readTargets.terminal(repository_id, address, pid, role) };
+    return { targets: readTargets.terminal(repository_id, address, pid) };
   }
-  if (op === 'conversation_reports') return conversationReports(store, access, digest, repository_id, request, signal);
   if (op !== 'conversation_roster' && op !== 'revoke_conversation') throw new MailboxServiceError('mail_scope_denied');
   assertExactFields(request);
   if (op === 'revoke_conversation') {
@@ -1413,7 +1324,6 @@ function executeRequest(
     case 'revoke_bbs_home':
     case 'conversation_observe':
     case 'conversation_roster':
-    case 'conversation_reports':
     case 'revoke_conversation':
       throw new MailboxServiceError('mail_scope_denied');
     case 'bbs_context':
@@ -1481,10 +1391,8 @@ function authenticate(
   if (digest === supervisorDigest) return { kind: 'supervisor' };
   if (access.grant(digest)) return { kind: 'desktop', digest };
   const seat = store.findActiveSeatByBindingDigest(digest);
-  if (seat === null) return null;
-  // bind_session can update a target without changing the assignment or the session on an open socket.
-  const target = seat.role === 'orchestrator' ? store.findActiveTarget(seat.assignment_id, seat.session_id) : null;
-  return { kind: 'seat', seat, target };
+  if (seat === null || seat.role === 'orchestrator') return null;
+  return { kind: 'seat', seat };
 }
 
 function attachConnection(
@@ -1494,7 +1402,6 @@ function attachConnection(
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string, result: unknown) => void,
-  { watchAttention }: Pick<MailboxServiceOptions, 'watchAttention'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
@@ -1508,7 +1415,6 @@ function attachConnection(
   socket.on('error', () => {});
   const disconnected = new AbortController();
   const signal = AbortSignal.any([disconnected.signal, serviceClosing]);
-  let watching = false;
   socket.on('close', () => {
     sockets.delete(socket);
     disconnected.abort();
@@ -1519,15 +1425,6 @@ function attachConnection(
 
   const write = (value: unknown) => {
     if (!socket.destroyed) socket.write(`${JSON.stringify(value)}\n`);
-  };
-  const startWatch = (binding: SocketBinding, request: Readonly<Record<string, unknown>>) => {
-    if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
-    if (watchAttention === undefined || watching) throw new MailboxServiceError('mail_request_invalid');
-    watching = true;
-    void (async () => watchAttention(request, signal, readExecutionSlots))().then(
-      () => write({ id: request.id, ok: true, result: null }),
-      (error: unknown) => write({ id: request.id, ok: false, error: serviceErrorCode(error) }),
-    );
   };
   const rejectUnbound = () => {
     write({ ok: false, error: UNBOUND_CODE });
@@ -1574,10 +1471,6 @@ function attachConnection(
       }
       const id = Number.isSafeInteger(parsed.id) ? parsed.id : undefined;
       try {
-        if (parsed.op === 'watch_attention') {
-          startWatch(session, parsed);
-          continue;
-        }
         const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, env, approvals,readPmDisplayScope,machines);
         if (result instanceof Promise) {
           void result.then(
@@ -1621,15 +1514,7 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
   /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
   readonly reconcileDelivery?: (delivery: MailboxDeliveryReader, supersede: SupersedeMailboxMessage) => void;
-  /**
-   * Runs one attention watch for a Supervisor connection until it settles. `signal` aborts when that connection closes
-   * and at the start of the service close, which does not wait for the callback. The callback validates the request fields.
-   */
-  readonly watchAttention?: (
-    request: Readonly<Record<string, unknown>>,
-    signal: AbortSignal,
-    readExecutionSlots: ExecutionSlotReader,
-  ) => Promise<void>;
+
 }
 
 /** Board wake hints are observations only. The canonical source cycle separately
@@ -1759,7 +1644,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_unknown_dispose') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
-      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope, machines);
+      }, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope, machines);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
@@ -1920,17 +1805,6 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         return openStore.readBbsCounts(repositoryId);
       } catch {
         return null;
-      }
-    },
-    sendBoardNotice(repositoryId, terminal, text, intent) {
-      if (closed) return refusedNotice('mail_service_closed', 'the mailbox service is closed');
-      try {
-        if (intent.role === 'orchestrator' && openStore.pmInbox(repositoryId) !== null) return refusedNotice('mail_pm_route_conflict', 'the project uses the logical PM inbox');
-        const result = queueBoardNotice(openStore, repositoryId, terminal, text, intent);
-        if (result.status === 'sent') dispatcher?.notify();
-        return result;
-      } catch (error) {
-        return refusedNotice(serviceErrorCode(error), `the mailbox did not store the notice for terminal ${terminal}`);
       }
     },
     readWorkerThreads(repositoryId) {

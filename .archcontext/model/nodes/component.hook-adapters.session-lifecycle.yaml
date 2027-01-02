@@ -9,8 +9,7 @@ summary: "Typed handlers for session context, the architecture notice point, Sto
 responsibilities:
   - Provide the task worktree convention for SessionStart.
   - Report WorkerMeter advisories from observed worker transcript and elapsed time at Stop. Compare _ops and _ref manifests only on request.
-  - Inject the new mailbox message delta with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat's unfinished questions, and keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
-  - For an exactly bound historical Orchestrator pane, retain the newest owner-submission sequence without its text for explicit PM cutover. Do not generate a restart request or prompt.
+  - Inject the new mailbox message delta with a cursor. Settle id-addressed ordinary answers in verified Worker threads, recover unfinished questions and deliver ordinary card answers within existing authority. Current project PM owner decisions use Questions; old native owner-answer routes are retired. Keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
   - Record native subagent starts and stamp the return-channel contract and standing orders onto subagent prompts.
   - "Collect the architecture notice through the notice port at SessionStart, Claude Stop and Codex or Pi UserPromptSubmit."
 source:

@@ -13,8 +13,6 @@ export interface SupervisorWatch {
   readonly registrationId?: string;
   readonly repoRoot: string;
   readonly parent: number;
-  readonly deliver: boolean;
-  readonly review: boolean;
 }
 
 export type SupervisorWindow = Omit<SupervisorWindowInput,

@@ -58,7 +58,7 @@ export function registerBoardContext(board: Command): void {
     fields: ['repository_id', 'freshness', 'cursor', 'more', 'records'],
     max_text_lines: MAX_RECORDS + 1, items: { field: 'records', max_count: MAX_RECORDS },
   }, 'Usage: rh board context [--since <opaque-cursor>] [--json]')
-    .description('Read the current orchestrator’s repository snapshot or next page of changes (takes --json)')
+    .description('Read the current bound seat’s registered repository snapshot or next page of changes (takes --json)')
     .option('--since <opaque-cursor>', `Resume from the cursor returned with the previous page (at most ${MAX_CURSOR_LENGTH} characters)`, (value: string, previous?: string) => {
       if (!value || value.length > MAX_CURSOR_LENGTH || previous !== undefined) throw new InvalidArgumentError('provide one cursor');
       return value;
@@ -84,7 +84,7 @@ export function registerMailMatch(mail: Command): void {
     max_text_lines: MAX_SUGGESTIONS + 1,
     items: { field: 'suggestions', max_count: MAX_SUGGESTIONS, fields: ['parent', 'issue', 'matches'] },
   }, `mail_request_invalid\nUsage: rh mail match --tag <slug> [--tag <slug> ...] [--json]\n${tagHelp}`)
-    .description('Suggest issues in the current orchestrator’s repository from explicit tags. Sends no mail.')
+    .description('Suggest issues in the current bound seat’s registered repository from explicit tags. Sends no mail.')
     .requiredOption('--tag <slug>', tagHelp,
       (value: string, previous: string[] = []) => {
         if (previous.length >= MAX_TAGS || !isMatchTag(value)) {

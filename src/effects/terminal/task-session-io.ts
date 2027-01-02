@@ -32,12 +32,6 @@ export function readSessionProcessIdentity(pid: number, ports: SessionProcessPor
   return identity || null;
 }
 
-export function parseWindowsFiletime(identity: string | null): bigint | null {
-  if (identity === null) return null;
-  const match = /^win32:(\d+)$/u.exec(identity);
-  return match === null ? null : BigInt(match[1]!);
-}
-
 export function processIdentity(pid: number, ports: SessionProcessPorts = {}): string {
   const identity = readSessionProcessIdentity(pid, ports);
   if (identity === null) throw new Error('task_agent_process_identity_lost');

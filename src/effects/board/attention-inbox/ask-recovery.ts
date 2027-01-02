@@ -102,5 +102,5 @@ export function observeMailboxQuestions(
       messages.set(message_id, closed);
       return observed(closed);
     },
-  }, { inspect, recheck: inspect });
+  }, { inspect });
 }

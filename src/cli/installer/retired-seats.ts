@@ -8,7 +8,7 @@ import type { RuntimeTransactionContext } from '../../effects/locking/runtime-tr
 import { syncDirectoryDurably } from '../../effects/atomic-append';
 import { writeAllSync } from '../../effects/write-all-sync';
 
-/** A valid ignored historical key must not trigger a repair banner. Only offer a clean
+/** A current valid section must not trigger a repair banner. Only offer a clean
  * reset when the actual runtime refuses recognized obsolete settings and the complete
  * proposed reset passes the same runtime resolver. */
 function retiredConfiguration(config: Record<string, unknown>): Record<string, unknown> | null {

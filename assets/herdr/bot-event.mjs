@@ -1,5 +1,5 @@
-// The one bot event envelope. The notify relay and the GitHub event Worker both send it, so it
-// stays plain ESM with no dependency and no Node-only API.
+// The versioned bot event envelope used by the native Herdr notify relay.
+// Keep the published v1 wire vocabulary unchanged.
 export const BOT_EVENT_PROTOCOL = 'repo-harness.bot-event/v1';
 export const NAME_PATTERN = /^[\w.-]{1,128}$/;
 

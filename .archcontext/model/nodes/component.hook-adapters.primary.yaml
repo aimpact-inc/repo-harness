@@ -11,7 +11,7 @@ responsibilities:
   - Check the opt-in marker, parse the host payload and resolve the hook identity once.
   - Render typed handler results for Claude, Codex and Pi through one host table, including the SessionStart context budget.
   - Append one loop-engine-hook-event/v2 record per handled event and rotate the bounded log archive.
-  - Match the Codex SessionStart event to the bound orchestrator before showing the card or passing session evidence to Board. Leave model verification to the native turn reader.
+  - Bind SessionStart to the mailbox and record Antigravity review-session evidence for observed review launches. Leave native model verification to the native turn reader.
 source:
   include:
     - src/cli/hook/runtime.ts

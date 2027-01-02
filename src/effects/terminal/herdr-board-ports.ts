@@ -1,22 +1,16 @@
-import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
-import { dlopen, ptr } from 'bun:ffi';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
-import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {
   HERDR_APP_LABEL,
   RH_LABEL,
 } from './herdr-labels';
 import {
-  HERDR_CORE_MAX_OUTPUT_BYTES,
   HerdrCoreError,
   hcGet,
   hcKill,
   hcList,
   hcListTerminals,
-  hcRead,
   hcReadLiveChildParents,
   hcRm,
-  hcTimeoutMs,
   hcVersion,
   type HcTerminal,
   type HerdrCoreOptions,
@@ -49,7 +43,6 @@ export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly 
     status_kind: terminal.status?.kind ?? null, status_msg: terminal.status?.msg ?? null, status_ms: terminal.status_ms ?? null,
     turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, foreground_is_shell: isShellAtPrompt(terminal),
     where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
-    agent_pid: terminal.foreground?.pid ?? terminal.pid,
     labels: { seat: terminal.labels[RH_LABEL.seat], issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
   }));
 }
@@ -73,104 +66,8 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
   }
 }
 
-interface ProcessParent { readonly pid: number; readonly ppid: number }
-type WindowsProcessKernel32 = {
-  readonly symbols: {
-    CreateToolhelp32Snapshot(flags: number, pid: number): bigint;
-    Process32FirstW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
-    Process32NextW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
-    CloseHandle(handle: bigint): number;
-  };
-  close(): void;
-};
-interface BoardProcessPorts {
-  readonly platform?: NodeJS.Platform;
-  readonly windowsProcessParents?: () => readonly ProcessParent[] | null;
-  readonly windowsStartTime?: (pid: number) => string | null;
-  readonly openWindowsKernel32?: () => WindowsProcessKernel32;
-  readonly spawnProcess?: (file: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
-}
-
-function openWindowsProcessKernel32(): WindowsProcessKernel32 {
-  return dlopen('kernel32.dll', {
-    CreateToolhelp32Snapshot: { args: ['u32', 'u32'], returns: 'u64' },
-    Process32FirstW: { args: ['u64', 'ptr'], returns: 'i32' },
-    Process32NextW: { args: ['u64', 'ptr'], returns: 'i32' },
-    CloseHandle: { args: ['u64'], returns: 'i32' },
-  }) as unknown as WindowsProcessKernel32;
-}
-
-function windowsProcessParents(openKernel32: () => WindowsProcessKernel32 = openWindowsProcessKernel32): ProcessParent[] | null {
-  let kernel32: WindowsProcessKernel32;
-  try { kernel32 = openKernel32(); } catch { return null; }
-  const api = kernel32.symbols;
-  try {
-    const snapshot = api.CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
-    if (snapshot === 0xffffffffffffffffn) return null; // INVALID_HANDLE_VALUE
-    try {
-      // 64-bit PROCESSENTRY32W: dwSize at byte 0, process ID at 8, parent ID at 32.
-      const entry = new Uint32Array(568 / 4);
-      entry[0] = entry.byteLength;
-      const address = ptr(entry);
-      if (api.Process32FirstW(snapshot, address) === 0) return null;
-      const rows: ProcessParent[] = [];
-      do {
-        const pid = entry[2]!;
-        if (pid !== 0) rows.push({ pid, ppid: entry[8]! });
-      } while (api.Process32NextW(snapshot, address) !== 0);
-      return rows;
-    } finally { api.CloseHandle(snapshot); }
-  } finally { kernel32.close(); }
-}
-
-/**
- * Windows never clears th32ParentProcessID when a parent exits. Keep an edge
- * only when the parent is live in the snapshot and started no later than the child.
- */
-function filterLiveWindowsParents(
-  rows: readonly ProcessParent[],
-  windowsStartTime?: (pid: number) => string | null,
-): ProcessParent[] {
-  const livePids = new Set(rows.map(row => row.pid));
-  const startTimes = new Map<number, bigint | null | 'unreadable'>();
-  const readStartTime = (pid: number): bigint | null | 'unreadable' => {
-    const cached = startTimes.get(pid);
-    if (cached !== undefined) return cached;
-    let result: bigint | null | 'unreadable';
-    try {
-      const identity = readSessionProcessIdentity(pid, { platform: 'win32', windowsStartTime });
-      result = identity === null ? null : (parseWindowsFiletime(identity) ?? 'unreadable');
-    } catch {
-      result = 'unreadable';
-    }
-    startTimes.set(pid, result);
-    return result;
-  };
-  const filtered: ProcessParent[] = [];
-  for (const row of rows) {
-    if (row.ppid < 1 || row.ppid === row.pid || !livePids.has(row.ppid)) continue;
-    const parentStart = readStartTime(row.ppid);
-    if (typeof parentStart !== 'bigint') continue;
-    const childStart = readStartTime(row.pid);
-    if (typeof childStart !== 'bigint' || childStart < parentStart) continue;
-    filtered.push(row);
-  }
-  return filtered;
-}
-
-function posixProcessParents(options: HerdrCoreOptions, spawnProcess: NonNullable<BoardProcessPorts['spawnProcess']>): ProcessParent[] | null {
-  const ps = spawnProcess('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', env: { ...(options.env ?? process.env), LC_ALL: 'C' }, timeout: hcTimeoutMs(options), maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES });
-  if (ps.error !== undefined || ps.status !== 0) return null;
-  const rows: ProcessParent[] = [];
-  for (const line of ps.stdout.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line);
-    if (match !== null) rows.push({ pid: Number(match[1]), ppid: Number(match[2]) });
-  }
-  return rows;
-}
-
-/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, the live-child check (#3738), and the seat screen read. */
-export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardProcessPorts = {}): BoardReapHostPortsV1 {
+/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, and the live-child check (#3738). */
+export function boardHostPorts(options: HerdrCoreOptions = {}): BoardReapHostPortsV1 {
   const unavailable = (error: unknown) => {
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` } as const;
     throw error;
@@ -186,30 +83,6 @@ export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardP
       } catch (error) {
         return unavailable(error);
       }
-    },
-    seatRead: (address, lines) => {
-      try {
-        return { status: 'observed', ...hcRead(address, lines, options) };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-    childProcessCounts: () => {
-      const windows = (processes.platform ?? process.platform) === 'win32';
-      const rows = windows
-        ? (processes.windowsProcessParents ?? (() => windowsProcessParents(processes.openWindowsKernel32)))()
-        : posixProcessParents(options, processes.spawnProcess ?? spawnSync);
-      if (rows === null) return { status: 'unavailable', reason: windows ? 'windows_process_table_unavailable' : 'ps_unavailable' };
-      const active = windows ? filterLiveWindowsParents(rows, processes.windowsStartTime) : rows;
-      const counts = new Map<number, number>();
-      const childPids = new Map<number, number[]>();
-      for (const { pid, ppid } of active) {
-        counts.set(ppid, (counts.get(ppid) ?? 0) + 1);
-        const list = childPids.get(ppid);
-        if (list === undefined) childPids.set(ppid, [pid]);
-        else list.push(pid);
-      }
-      return { status: 'observed', counts, child_pids: childPids };
     },
     closeTerminal: (address) => {
       try {
