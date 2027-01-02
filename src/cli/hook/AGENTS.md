@@ -13,7 +13,6 @@ Keep this file focused on the local contract for this primary functional block.
 - Domain: `runtime-harness`
 - Name: `hook-adapters`
 - Primary prefix: `src/cli/commands/install.ts`
-- Architecture module: `docs/architecture/modules/runtime-harness/hook-adapters.md`
 
 ## Positioning
 
@@ -22,7 +21,6 @@ Installs and runs typed Claude, Codex and Pi host hook routes.
 ## Source Map
 
 - Primary prefix: `src/cli/commands/install.ts` (entrypoint)
-- Architecture module: `docs/architecture/modules/runtime-harness/hook-adapters.md` (design-source)
 
 ## Refresh Hints
 
