@@ -6,14 +6,19 @@ when_to_use: "repo-harness-feature-tree"
 
 # repo-harness-feature-tree
 
-Worker entrypoint. The feature tree says what to build and where a feature
-ends. The architecture map says where the code goes. `rh docs show feature-tree`
-owns the format, the states and the writer. This skill gives only the steps.
+One shared feature tree, two ways to use it. The feature tree describes user
+outcomes and their acceptance boundaries; the architecture model describes
+implementation. `rh docs show feature-tree` owns the format, states and writer.
+
+- **PM:** read `references/pm-authoring.md` when creating, reorganizing, revising
+  or retiring the tree. Read only the relevant branch, evidence and journeys.
+- **Worker:** follow the read and verification steps below. Propose changes
+  to the PM; do not edit the tree independently.
 
 If `docs/feature-tree.yaml` does not exist, the project has no feature tree.
 Continue with the issue. Do not create the file unless the owner or the PM asks.
 
-## Read before you start
+## Worker: read before you start
 
 1. Read the goal on the whiteboard and the user needs of the tree. Then open
    only the branch of your feature. Do not load the other branches.
@@ -33,9 +38,10 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
 | Architecture model | The agent that changes a boundary | `repo-harness-architecture` |
 
 You are not the PM: propose the change and send the PM the link, as
-`rh docs show whiteboard` says under Propose. You are the PM: change the file,
-run `bun scripts/check-feature-tree.ts --base origin/main` if the repository
-has it, and cite the decision in the pull request.
+`rh docs show whiteboard` says under Propose. You are the PM: use the authoring reference and the
+project's actual authorized Git proposal path. Cite the decision and source in
+the pull request; a PM session without repository write access proposes rather
+than reporting a write that did not happen.
 
 ## Finish
 
@@ -53,27 +59,3 @@ change a scenario to make work pass.
 ## Run a user journey
 
 Read `references/journey.md` before a run on paper or in the application.
-
-
-## PM authoring
-
-Load only the relevant branch and its owner-approved goal. Use the existing
-reference for the one canonical v2 tree. Rename or rearrange without changing
-IDs, effective release package, active journeys or acceptance semantics.
-Material behavior changes need the owner's decision, and a new distinct outcome
-gets a new ID. Retire an entire branch when direction changes, preserving the
-actual reason and source; only record removal after it happened. Explicit prune
-and historical replacement references point to the exact old tree commit.
-Do not keep a compatibility alias or repeat Git history in another file.
-
-Delivery state is not acceptance. Verify the actual recorded run against the
-scenario and behavior revision and tested implementation before claiming
-acceptance. An unresolved reference remains unverified; paper evidence can
-inform a proposal but cannot establish real application success.
-
-Author a proposal on the observed exact tree source using existing scoped Git
-change and owner acceptance, not a new automatic merge mechanism. Use the optional
-transition check in the existing reference to validate the proposal against its
-exact local base without granting authority. The future
-logical PM writer must use its exact project authority and proposal transition
-validator; this skill itself grants neither write access nor publication.
