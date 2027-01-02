@@ -7,7 +7,8 @@ import { noteFacts, type NoteFact } from '../../core/operator/whiteboard-note';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { repoHarnessHome } from '../repo-harness-home';
 import { verifiedPmInputScope, type VerifiedPmInputScope } from '../board/pm-input-scope';
-import { GH_TIMEOUT_MS, ghChildEnv, readDirectionBoard } from './direction-collector';
+import { GH_TIMEOUT_MS, ghChildEnv } from './direction-collector';
+import { createWhiteboardStore } from './whiteboard-store';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { replaceObservation, startObservationLoop } from '../observation-loop';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
@@ -26,7 +27,9 @@ const sourceEnv = (env: NodeJS.ProcessEnv) => {
 
 async function board(project: VerifiedPmInputScope, env: NodeJS.ProcessEnv, run: DevActivityProcessRunner, signal: AbortSignal) {
   if (project.kind !== 'github') return null;
-  const read = await readDirectionBoard({ id: project.registration_id, github: project.github, env: sourceEnv(env), run, signal, now: new Date() });
+  const { github } = project;
+  // The same board that the page shows, and only when GitHub answered now.
+  const read = await createWhiteboardStore({ env: sourceEnv(env), run_process: run, read_github: id => (id === project.registration_id ? github : null) }).confirmed(project.registration_id, signal);
   if (read.state !== 'ready') return null;
   try { return { issue: read.snapshot.issue.number, notes: readBoardText(read.snapshot.issue.body).notes }; }
   catch { return null; }

@@ -6,21 +6,22 @@
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import {
-  decodeDirectionSnapshot,
+  decodeDirectionIssue,
   DIRECTION_BOARD_LABEL,
-  OPERATOR_DIRECTION_KIND,
+  type DirectionIssue,
   type DirectionSnapshotV1,
   type DirectionUnavailableReason,
 } from '../../core/operator/direction';
 import { boundedMap, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { keepObservation, readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
-import { repoHarnessHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
+import { readConditional } from './github-conditional';
 
 /** One GitHub request for each repository in each cycle. */
 export const DIRECTION_COLLECT_INTERVAL_MS = 2 * 60_000;
 export const DIRECTION_LEASE_MS = 10 * 60_000;
-const DIRECTION_PENDING_RETRY_MS = 5_000;
+/** The first read waits only for the name, which a short read of its own gives. */
+const DIRECTION_PENDING_RETRY_MS = 1_000;
 export const GH_TIMEOUT_MS = 30_000;
 
 export type RepositoryCache<S, R extends string> =
@@ -40,6 +41,8 @@ export interface DirectionCollectorOptions {
   readonly first_cycle_after?: Promise<void>;
   /** Collect only repositories leased by `read()`, and evict expired repositories from memory. */
   readonly on_demand?: boolean;
+  /** A repository with something that still has to go to GitHub is read without a lease. */
+  readonly waits?: (repositoryId: string) => boolean;
   readonly lease_ms?: number;
 }
 
@@ -66,29 +69,26 @@ export interface RepositoryReadInput {
 export const ghChildEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   ({ ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' });
 
-/** The one read of a repository's board. */
-export async function readDirectionBoard({ id, github, env, run, signal, now }: RepositoryReadInput): Promise<DirectionRepositoryCache> {
-  const unavailable = (reason: DirectionUnavailableReason): DirectionRepositoryCache => ({ state: 'unavailable', reason });
+export type BoardRead =
+  | { readonly state: 'board'; readonly issue: DirectionIssue; readonly etag: string | null }
+  | { readonly state: 'same' }
+  | { readonly state: 'unavailable'; readonly reason: DirectionUnavailableReason };
+
+/** The one read of a repository's board. With the tag of the last read, GitHub can answer that it is the same. */
+export async function readBoardIssue({ github, env, run, signal }: Omit<RepositoryReadInput, 'id' | 'now'>, etag: string | null = null): Promise<BoardRead> {
+  const unavailable = (reason: DirectionUnavailableReason): BoardRead => ({ state: 'unavailable', reason });
   if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
   // GitHub lists a pull request as an issue; a pull request is never the board.
   const fields = '[.[] | select(.pull_request == null) | {number, title, url: .html_url, updated_at, body: (.body // "")}]';
-  // gh runs in the repo-harness home, never in the user's repository.
-  const result = await run('gh', ['api', `repos/${github}/issues?state=open&labels=${DIRECTION_BOARD_LABEL}&per_page=100`, '--jq', fields],
-    { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
-  // A failed read replaces the older board: the view must not show an old direction as the current one.
-  if (!result.ok) return unavailable('github_unavailable');
-  let issues: unknown;
-  try { issues = JSON.parse(result.stdout); } catch { return unavailable('github_unavailable'); }
-  if (!Array.isArray(issues)) return unavailable('github_unavailable');
-  if (issues.length === 0) return unavailable('board_missing');
-  if (issues.length > 1) return unavailable('board_ambiguous');
+  const read = await readConditional({ path: `repos/${github}/issues?state=open&labels=${DIRECTION_BOARD_LABEL}&per_page=100`, jq: fields, etag, env, run, signal, timeout_ms: GH_TIMEOUT_MS });
+  if (read.state === 'same') return read;
+  if (read.state === 'failed' || !Array.isArray(read.value)) return unavailable('github_unavailable');
+  if (read.value.length === 0) return unavailable('board_missing');
+  if (read.value.length > 1) return unavailable('board_ambiguous');
   try {
-    const snapshot = decodeDirectionSnapshot({
-      protocol: 1, kind: OPERATOR_DIRECTION_KIND, repository_id: id, collected_at: now.toISOString(), issue: issues[0],
-    });
+    const issue = decodeDirectionIssue(read.value[0]);
     // The answer must be an issue of the repository that the query named.
-    if (snapshot.issue.url !== `https://github.com/${github}/issues/${snapshot.issue.number}`) return unavailable('direction_invalid');
-    return { state: 'ready', snapshot };
+    return issue.url === `https://github.com/${github}/issues/${issue.number}` ? { state: 'board', issue, etag: read.etag } : unavailable('direction_invalid');
   } catch {
     return unavailable('direction_invalid');
   }
@@ -107,16 +107,17 @@ export function startRepositoryCollector<S, R extends string>(
   const leaseMs = options.lease_ms ?? DIRECTION_LEASE_MS;
   const leases = new Map<string, number>();
   let knownRegisteredIds: ReadonlySet<string> | null = null;
-  let demandResolved = !onDemand;
+  // What waits from an earlier run goes to GitHub without a reader.
+  let demandResolved = !onDemand || options.waits !== undefined;
   let releaseDemand: (() => void) | null = null;
-  const demandReady = onDemand ? new Promise<void>((resolve) => { releaseDemand = resolve; }) : undefined;
+  const demandReady = demandResolved ? undefined : new Promise<void>((resolve) => { releaseDemand = resolve; });
   const ensureDemanded = () => {
     if (demandResolved) return;
     demandResolved = true;
     releaseDemand?.();
     releaseDemand = null;
   };
-  const firstCycleAfter = onDemand
+  const firstCycleAfter = demandReady !== undefined
     ? (options.first_cycle_after ? Promise.all([options.first_cycle_after, demandReady]).then(() => {}) : demandReady)
     : options.first_cycle_after;
   // The last answer of each repository, with the GitHub name that it belongs to. `fresh` is one since the last full
@@ -134,7 +135,7 @@ export function startRepositoryCollector<S, R extends string>(
       if (onDemand) {
         for (const [id, until] of leases) if (until <= nowMs) leases.delete(id);
       }
-      const targetIds = onDemand ? ids.filter(id => leases.has(id)) : ids;
+      const targetIds = onDemand ? ids.filter(id => leases.has(id) || options.waits?.(id) === true) : ids;
       const names = new Map(targetIds.map(id => [id, options.read_github(id)]));
       const again = namePending;
       namePending = [...names.values()].includes(undefined);
@@ -184,4 +185,5 @@ export function startRepositoryCollector<S, R extends string>(
   });
 }
 
-export const startDirectionCollector = (options: DirectionCollectorOptions): DirectionCollectorHandle => startRepositoryCollector(options, readDirectionBoard);
+export const startDirectionCollector = (options: DirectionCollectorOptions, collect: (input: RepositoryReadInput) => Promise<DirectionRepositoryCache>): DirectionCollectorHandle =>
+  startRepositoryCollector(options, collect);

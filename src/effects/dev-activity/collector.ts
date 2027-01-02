@@ -105,7 +105,8 @@ export function devActivityGhPrDayArgvs(github: string, category: 'merged' | 'cl
 }
 
 export type DevActivityProcessFailure = 'timeout' | 'not_found' | 'failed' | 'aborted';
-export type DevActivityProcessResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly code: DevActivityProcessFailure };
+/** `stdout` of a failure is what a command printed before it ended with an error, such as the headers of an answer of GitHub. */
+export type DevActivityProcessResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly code: DevActivityProcessFailure; readonly stdout?: string };
 export type DevActivityProcessRunner = (
   command: 'git' | 'gh',
   argv: readonly string[],
@@ -167,7 +168,8 @@ const spawnDevActivityProcess: DevActivityProcessRunner = (command, argv, option
   child.once('error', (error: NodeJS.ErrnoException) => finish(failure ?? { ok: false, code: error.code === 'ENOENT' ? 'not_found' : 'failed' }));
   child.once('close', (code) => {
     if (failure !== null) return;
-    finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') } : { ok: false, code: 'failed' });
+    const stdout = Buffer.concat(chunks).toString('utf8');
+    finish(code === 0 ? { ok: true, stdout } : { ok: false, code: 'failed', stdout });
   });
 });
 

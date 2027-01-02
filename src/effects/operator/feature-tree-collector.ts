@@ -5,6 +5,7 @@
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { FEATURE_TREE_PATH, parseFeatureTree, type FeatureTree } from '../../core/ci/feature-tree';
 import {
+  decodeFeatureTree,
   FEATURE_LABEL_PREFIX,
   FEATURE_TREE_KIND,
   withStates,
@@ -15,7 +16,8 @@ import {
   type ReleaseFacts,
 } from '../../core/operator/feature-tree-view';
 import { repoHarnessHome } from '../repo-harness-home';
-import { GH_TIMEOUT_MS, startRepositoryCollector, type DirectionCollectorOptions, type RepositoryCache, type RepositoryReadInput } from './direction-collector';
+import { GH_TIMEOUT_MS, startRepositoryCollector, type DirectionCollectorOptions, type RepositoryCache, type RepositoryCollectorHandle, type RepositoryReadInput } from './direction-collector';
+import { createSavedSnapshots } from './saved-snapshots';
 
 export type FeatureTreeCache = RepositoryCache<FeatureTreeV1, FeatureTreeUnavailableReason>;
 
@@ -291,5 +293,22 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
   }
 }
 
-export const startFeatureTreeCollector = (options: DirectionCollectorOptions) =>
-  startRepositoryCollector(options.interval_ms === undefined ? { ...options, interval_ms: FEATURE_TREE_INTERVAL_MS } : options, readFeatureTree);
+/** Also shows the tree of the last answer, with its time, until GitHub gives a new one. */
+export function startFeatureTreeCollector(options: DirectionCollectorOptions): RepositoryCollectorHandle<FeatureTreeCache> {
+  const saved = createSavedSnapshots(options.env ?? process.env, 'feature-tree', decodeFeatureTree);
+  const collector = startRepositoryCollector(options.interval_ms === undefined ? { ...options, interval_ms: FEATURE_TREE_INTERVAL_MS } : options, async (input) => {
+    const answer = await readFeatureTree(input);
+    if (answer.state === 'ready') saved.write(input.github!, answer.snapshot);
+    return answer;
+  });
+  return Object.freeze({
+    ...collector,
+    read: (id: string): FeatureTreeCache => {
+      const answer = collector.read(id);
+      if (answer.state === 'ready' || (answer.reason !== 'direction_pending' && answer.reason !== 'github_unavailable')) return answer;
+      const github = options.read_github(id);
+      const last = typeof github === 'string' ? saved.read(github) : null;
+      return last === null ? answer : { state: 'ready', snapshot: { ...last, repository_id: id } };
+    },
+  });
+}
