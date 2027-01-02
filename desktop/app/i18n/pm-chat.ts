@@ -68,7 +68,9 @@ export const en = {
   'pm.refused.pm_unknown_disposition_refused': "The exact parked input changed. Read a fresh preview.",
   'pm.result.pull': 'Pull request',
   'pm.result.issue': 'Issue',
-  'pm.result.question': 'A question for you',
+  'pm.result.question': 'Question receipt',
+  'pm.result.references': '{count} evidence references',
+  'pm.result.source': 'Issue or PR',
   'pm.result.merged': 'merged',
   'pm.thread.brainFallback': 'Preferred Brain {from} unavailable; used {to}.',
 
@@ -235,7 +237,9 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.refused.pm_unknown_disposition_refused': "原暂停请求已变化，请重新核对。",
   'pm.result.pull': 'PR',
   'pm.result.issue': 'Issue',
-  'pm.result.question': '有件事要你决定',
+  'pm.result.question': '问题记录',
+  'pm.result.references': '{count} 条证据',
+  'pm.result.source': 'Issue 或 PR',
   'pm.result.merged': '已合并',
   'pm.thread.brainFallback': '首选大脑 {from} 不可用，本轮使用 {to}。',
 

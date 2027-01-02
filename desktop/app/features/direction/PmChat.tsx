@@ -55,35 +55,53 @@ function failureText(failure: OperatorWriteFailure): string {
 const RESULT_ICON = { pull: "git-pull-request", issue: "circle-dot", question: "hand", text: "file-text" } as const;
 
 const openLink = (url: string) => {
-  if (url.startsWith("https://")) void openUrl(url).catch(() => {});
+  if (/^https:\/\//iu.test(url)) void openUrl(url).catch(() => {});
 };
 
 /** An issue or a pull request under its number and title. A press opens it in the browser. */
 function ResultItem(props: { readonly result: PmResult; readonly facts: WorkFacts }) {
-  const fact = () => (props.result.number === null ? null : props.facts(props.result.number));
+  const fact = () => (props.result.number === null ? null : props.facts(props.result));
   const icon = () => fact()?.board ? "workflow" : fact()?.merged ? "circle-check" : RESULT_ICON[props.result.kind];
   const number = () => `#${props.result.number}`;
+  const expanded = signal(false);
   const name = () => {
-    const { kind, key } = props.result;
-    if (kind === "question") return t("pm.result.question");
+    const { kind, key, repository } = props.result;
+    if (kind === "question") return `${t("pm.result.question")} · ${key.slice("question:".length)}`;
     if (kind === "text") return key;
-    return fact()?.title ?? t(`pm.result.${kind}`);
+    return fact()?.title ?? `${repository} · ${t(`pm.result.${kind}`)}`;
   };
+  const id = () => props.result.number ?? props.result.kind;
   return (
-    <Item
-      testID={`pm-result-${props.result.number ?? props.result.kind}`}
-      variant="outline"
-      size="sm"
-      accessibilityLabel={[props.result.number === null ? null : number(), name(), fact()?.merged ? t("pm.result.merged") : null].filter(Boolean).join(" ")}
-      onPress={props.result.href === null ? undefined : () => openLink(props.result.href!)}
-      class="min-h-8 gap-2 self-start bg-card px-2.5 py-1"
-    >
-      <Icon name={icon()} class={`size-4 shrink-0 ${fact()?.merged ? "text-success-text" : "text-muted-foreground"}`} />
-      <Text class="min-w-0 shrink text-sm text-foreground line-clamp-1">{name()}</Text>
-      <If when={props.result.number !== null && !fact()?.board}>
-        <Text class="shrink-0 text-xs text-muted-foreground">{number()}</Text>
+    <View class="items-start gap-1">
+      <Item
+        testID={`pm-result-${id()}`}
+        variant="outline"
+        size="sm"
+        accessibilityLabel={[props.result.number === null ? null : number(), name(), fact()?.merged ? t("pm.result.merged") : null].filter(Boolean).join(" ")}
+        onPress={props.result.href === null ? undefined : () => openLink(props.result.href!)}
+        class="min-h-8 gap-2 self-start bg-card px-2.5 py-1"
+      >
+        <Icon name={icon()} class={`size-4 shrink-0 ${fact()?.merged ? "text-success-text" : "text-muted-foreground"}`} />
+        <Text class="min-w-0 shrink text-sm text-foreground line-clamp-1">{name()}</Text>
+        <If when={props.result.number !== null && !fact()?.board}>
+          <Text class="shrink-0 text-xs text-muted-foreground">{number()}</Text>
+        </If>
+      </Item>
+      <If when={props.result.references.length > 1}>
+        <Button testID={`pm-result-references-${id()}`} size="sm" variant="ghost" expanded={expanded()} onPress={() => expanded.set(!expanded())}>
+          <Icon name={expanded() ? "chevron-down" : "chevron-right"} />
+          {t("pm.result.references", { count: props.result.references.length })}
+        </Button>
+        <If when={expanded()}>
+          <Each of={props.result.references} key={reference => reference}>
+            {(reference, index) => <Button testID={`pm-result-reference-${id()}-${index()}`} size="sm" variant="link"
+              accessibilityLabel={reference()} onPress={() => openLink(reference())}>
+              {reference().includes("#") ? reference().slice(reference().indexOf("#")) : t("pm.result.source")}
+            </Button>}
+          </Each>
+        </If>
       </If>
-    </Item>
+    </View>
   );
 }
 

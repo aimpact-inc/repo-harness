@@ -89,7 +89,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
             effects:{kind:"none"},distillation:{kind:"verified",references:[REPORT]}}};
         rows=rows.map(each=>each.receipt.seq===row.receipt.seq?{...each,prompt:null,receipt}:each);
       } else if (row?.receipt.state === "running" && row.prompt === "dispatch") {
-        finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"],{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"});
+        finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/issues/7#issuecomment-1", "https://github.com/owner/repo/issues/7#issuecomment-2", "https://github.com/owner/repo/pull/12", "https://github.com/another/project/issues/41", "question:q1"],{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"});
       } else if (row?.receipt.state === "running" && row.prompt === "effect unknown") {
         update(row,{state:"unknown",blocked_reason:"outcome_unknown",settled_at:TIME,
           settlement:{state:"unknown",reason:"project_effect_unknown",cleanup:"confirmed"}});
