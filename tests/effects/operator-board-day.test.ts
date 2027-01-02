@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
-import { projectBoardDay, type BoardDayV1, type DayPullRequestV1, type DayEventV1 } from '../../src/core/board/day';
+import { projectBoardDay, type BoardDayEventV1, type BoardDayV1, type DayPullRequestV1, type DayEventV1 } from '../../src/core/board/day';
 import { dayLine, eventsUntil, lineMoves } from '../../src/core/board/day-line';
 import { decodeBoardDay, decodeBoardDayView } from '../../src/core/operator/board-day';
 import { BOARD_DAY_REREAD_MS, createBoardDayCache } from '../../src/effects/operator/board-day-cache';
@@ -38,7 +38,7 @@ describe('the Line of one day', () => {
         { id: '1', name: 'Required / CI', started_at: at(10), completed_at: at(11), result: 'failed' },
       ] }] })],
     });
-    expect(line(value, at(13))).toMatchObject([{ stage: 'review', blocked: 'check_failed', checks: 'Required / CI', agent: 'claude' }]);
+    expect(line(value, at(13))).toMatchObject([{ stage: 'review', blocked: 'check_failed', checks: 'Required / CI', agent: 'claude', role: null, model: null }]);
   });
 
   test('a late failure of a replaced commit does not change the reason on the card', () => {
@@ -52,8 +52,8 @@ describe('the Line of one day', () => {
 
   test('reviewer is only the latest accepted current-head evidence, including unknown', () => {
     const B = 'b'.repeat(40);
-    const event = (id: string, hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null): DayEventV1 => ({
-      id, at: at(hour), kind, pull_request: 1, source_ref: id, head_sha, commit_time: null, detail,
+    const event = (id: string, hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null): BoardDayEventV1 => ({
+      id, at: at(hour), kind, pull_request: 1, source_ref: id, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const events = [
       event('a', 8, 'commit_observed', A, null),
@@ -71,8 +71,8 @@ describe('the Line of one day', () => {
 
   test('late events of a replaced head cannot end or restart current activity or replace its maker', () => {
     const B = 'b'.repeat(40);
-    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null = null): DayEventV1 => ({
-      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail,
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null = null): BoardDayEventV1 => ({
+      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const value = { ...day([pull(1)]), events: [
       event(6, 'commit_observed', A), event(7, 'work_started', A, 'codex'),
@@ -90,8 +90,8 @@ describe('the Line of one day', () => {
   });
 
   test('the worker stays with the card, and an activity ends with the next record of its kind', () => {
-    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): DayEventV1 => ({
-      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail,
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): BoardDayEventV1 => ({
+      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const B = 'b'.repeat(40);
     const value = { ...day([pull(1)]), events: [
@@ -115,9 +115,21 @@ describe('the Line of one day', () => {
   });
 
   test('the served document decodes to itself, and another shape is refused', () => {
-    const value = day([pull(1, { merged_at: at(12), closed_at: at(12) })]);
+    const value = projectBoardDay({
+      repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls_truncated: false, merged: null, day_finished: false,
+      launches: [
+        { kind: 'worker', receipt: 'w1', runtime: 'codex', at: at(9, 30), seat: 'worker-1', model: 'gpt-5', pull_request: 1, issues: [] },
+        { kind: 'review', receipt: 'r1', runtime: 'claude', at: at(11), seat: 'gatekeeper', model: 'opus', pull_request: 1, issues: [] },
+      ],
+      pulls: [pull(1, { merged_at: at(12), closed_at: at(12) })],
+    });
     expect(decodeBoardDay(JSON.parse(JSON.stringify(value)))).toEqual(value);
+    expect(line(value, at(11, 30))).toMatchObject([{
+      stage: 'review', role: 'gatekeeper', agent: 'claude', model: 'opus',
+      maker: 'codex', maker_role: 'worker', maker_model: 'gpt-5',
+    }]);
     expect(() => decodeBoardDay({ ...value, events: [{ at: 'now' }] })).toThrow('board day invalid');
+    expect(() => decodeBoardDay({ ...value, events: [{ ...value.events[0]!, role: 'orchestrator' }] })).toThrow('board day invalid: role');
   });
 });
 

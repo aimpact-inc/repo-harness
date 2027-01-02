@@ -463,6 +463,61 @@ describe("recorded replay from Home", () => {
     expect(app.texts("id:line-card-5").join(" ")).toContain(translate("en", "line.agent.unknown"));
   });
 
+  test("replay shows the recorded brain role on cards, logs, and share summaries without inventing missing roles", async () => {
+    const snapshot = day(at(12), [
+      pull(1),
+      pull(2),
+      pull(3, {
+        comments: {
+          truncated: false,
+          comments: [{
+            url: "https://github.com/o/r/pull/3#issuecomment-2",
+            created_at: at(10),
+            author_association: "MEMBER",
+            body: `repo-harness acceptance record\nSeat: reviewer\n\n| Round | Role | Subject | Verdict |\n| --- | --- | --- | --- |\n| 1 | codex (gpt), read-only | ${HEAD} | FAIL |`,
+          }],
+        },
+      }),
+      pull(4),
+      pull(5),
+    ], [
+      { kind: "worker", receipt: "w1", at: at(9), issues: [], runtime: "codex", seat: "worker-astra-xhigh", model: null, pull_request: 1 },
+      { kind: "review", receipt: "r2", at: at(9, 30), issues: [], runtime: "claude", seat: "gatekeeper", model: "opus", pull_request: 2 },
+      { kind: "review", receipt: "r5", at: at(9, 45), issues: [], runtime: null, seat: "gatekeeper-fallback", model: "gpt-5.4", pull_request: 5 },
+    ]);
+    const summary = recordedActivitySummary(snapshot, false, "Project");
+    expect(summary).toContain("Worker · Codex");
+    expect(summary).toContain("Gatekeeper · Claude (opus)");
+    expect(summary).toContain("Second reviewer · Codex (gpt)");
+    expect(summary).toContain("Backup gatekeeper · gpt-5.4");
+    const { app } = await openLine(() => ok(snapshot), { height: 2400 });
+    await replay(app);
+    await app.waitFor("id:line-card-1");
+    expect(app.texts("id:line-role-1")).toEqual(["Worker"]);
+    expect(app.texts("id:line-actor-1")).toEqual(["Codex"]);
+    expect(app.texts("id:line-role-2")).toEqual(["Gatekeeper"]);
+    expect(app.texts("id:line-actor-2")).toEqual(["Claude (opus)"]);
+    expect(app.texts("id:line-role-3")).toEqual(["Second reviewer"]);
+    expect(app.texts("id:line-actor-3")).toEqual(["Codex (gpt)"]);
+    expect(app.shows("id:line-role-4")).toBe(false);
+    expect(app.texts("id:line-actor-4")).toEqual([translate("en", "line.agent.unknown")]);
+    expect(app.texts("id:line-role-5")).toEqual(["Backup gatekeeper"]);
+    expect(app.texts("id:line-actor-5")).toEqual(["gpt-5.4"]);
+    const log = app.texts("id:line-log").join("\n");
+    expect(log).toContain("Worker · Codex");
+    expect(log).toContain("Gatekeeper · Claude (opus)");
+    expect(log).toContain("Second reviewer · Codex (gpt)");
+    await app.press("id:zh");
+    expect(app.texts("id:line-role-2")).toEqual(["守门人"]);
+    expect(app.texts("id:line-role-3")).toEqual(["评审席"]);
+    expect(app.texts("id:line-actor-4")).toEqual([translate("zh", "line.agent.unknown")]);
+    const zhLog = app.texts("id:line-log").join("\n");
+    expect(zhLog).toContain("守门人 · Claude (opus)");
+    expect(zhLog).toContain("评审席 · Codex (gpt)");
+    const said = app.texts().join("\n");
+    for (const word of ["开工", "执行位", "assignment", "session", "lease"]) expect(said).not.toContain(word);
+  });
+
   test("a new read moves the latest time forward and leaves a chosen time alone", async () => {
     let now = at(12);
     const { app } = await openLine(() => ok(day(now)));

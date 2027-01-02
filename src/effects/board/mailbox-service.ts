@@ -2,6 +2,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import { verifyPmAttachments, reclaimPmAttachments } from './pm-attachment-files';
 import { HC_MACHINE_NAME } from '../../core/terminal/herdr-machine-state';
 import { projectFactoryHome, readFactoryPmCheckouts, readFactoryTerminals } from './factory-live';
+import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
@@ -33,7 +34,7 @@ import { recordVerifiedWorkerPrLink } from './board-snapshot/lifecycle-index';
 import type { BoardV1 } from '../../core/board/board-contract';
 import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
-import { decodeBbsContext, type BbsContextV1, type BbsCountsV1, type BbsError } from '../../core/board/bbs';
+import { bbsHome, decodeBbsContext, type BbsContextV1, type BbsCountsV1, type BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
 import {
@@ -1070,28 +1071,51 @@ async function desktopRequest(
   const grant = access.grant(digest);
   if (!grant) throw new MailboxServiceError(UNBOUND_CODE);
   if (grant.kind === 'conversation') return conversationRequest(store, access, digest, grant.repository_id, request, signal, readTargets);
-  if (request.op !== 'bbs_home' && request.op !== 'factory_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
+  if (grant.kind === 'factory') {
+    if (request.op !== 'factory_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
+    assertExactFields(request);
+    if (request.op === 'revoke_bbs_home') {
+      access.revoke(digest);
+      return null;
+    }
+    const readRevision = (): number => readRepoHarnessRegistryStrictSnapshot({ env }).authorizationRevision;
+    try {
+      const repository_ids = access.factoryGrantScope(digest, readRevision());
+      if (repository_ids === null) throw new MailboxServiceError(UNBOUND_CODE);
+      for (const repository_id of repository_ids) {
+        authorize(store, { kind: 'desktop', repository_ids }, { kind: 'read_projection', repository_id });
+      }
+      const initialHome = repository_ids.length > 0 ? access.port.home(repository_ids) : bbsHome([]);
+      const [source, checkouts] = await Promise.all([
+        readFactoryTerminals(env, signal),
+        readFactoryPmCheckouts(initialHome, env, signal),
+      ]);
+      signal.throwIfAborted();
+      const finalIds = await access.verifiedFactoryGrantScope(digest, readRevision(), signal);
+      if (finalIds === null) throw new MailboxServiceError(UNBOUND_CODE);
+      const home = finalIds.length > 0 ? access.port.home(finalIds) : bbsHome([]);
+      const reply = { ...home, factory: projectFactoryHome(store, home, source, env, checkouts) };
+      if (access.factoryGrantScope(digest, readRevision()) === null) throw new MailboxServiceError(UNBOUND_CODE);
+      return reply;
+    } catch (error) {
+      if (!(error instanceof MailboxServiceError && error.code === UNBOUND_CODE)) access.revoke(digest);
+      throw error;
+    }
+  }
+  if (request.op !== 'bbs_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
   assertExactFields(request);
   if (request.op === 'revoke_bbs_home') {
     access.revoke(digest);
     return null;
   }
-  const repository_ids = request.op === 'factory_home' ? access.grantScope(digest) : await access.verifiedGrantScope(digest, signal);
+  const repository_ids = await access.verifiedGrantScope(digest, signal);
   if (!repository_ids) throw new MailboxServiceError(UNBOUND_CODE);
   for (const repository_id of repository_ids) {
     authorize(store, { kind: 'desktop', repository_ids }, { kind: 'read_projection', repository_id });
   }
-  const source = request.op === 'factory_home' ? await readFactoryTerminals(env, signal) : null;
-  signal.throwIfAborted();
-  // Read only local Git coordinates first; a PM document is read only after the
-  // same mandatory fresh BBS verification (including effective remotes).
-  const checkouts = request.op === 'factory_home'
-    ? await readFactoryPmCheckouts(access.port.home(repository_ids), env, signal) : null;
-  if (checkouts !== null && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
   const home = access.port.home(repository_ids);
-  const reply = checkouts !== null ? { ...home, factory: projectFactoryHome(store, home, source, env, checkouts) } : home;
   if (!access.grantScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
-  return reply;
+  return home;
 }
 
 function executeRequest(
@@ -1302,6 +1326,7 @@ function executeRequest(
       })();
     }
     case 'grant_bbs_home':
+    case 'grant_factory_home':
     case 'grant_conversation': {
       authorize(store, binding, { kind: op });
       const { key, digest } = createBindingKey();
@@ -1310,6 +1335,10 @@ function executeRequest(
         assertExactFields(request, 'operator_repository_id');
         try { issue = access.issueConversation(digest, operatorId(request.operator_repository_id), signal); }
         catch { throw new MailboxServiceError('mail_request_invalid'); }
+      } else if (op === 'grant_factory_home') {
+        assertExactFields(request);
+        const authorizationRevision = readRepoHarnessRegistryStrictSnapshot({ env }).authorizationRevision;
+        issue = access.issueFactory(digest, authorizationRevision, signal);
       } else {
         assertExactFields(request);
         issue = access.issueHome(digest, signal);

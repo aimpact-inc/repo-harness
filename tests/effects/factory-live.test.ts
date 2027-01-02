@@ -166,3 +166,109 @@ test.skipIf(process.platform === 'win32')('Factory checkout probes yield the Sup
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test.skipIf(process.platform === 'win32')('Factory projects all registered GitHub, local-only, and unconfigured projects without BBS cards', async () => {
+  const { mkdirSync, realpathSync, statSync } = await import('node:fs');
+  const { bbsHome } = await import('../../src/core/board/bbs');
+  const { localProjectPmId, projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
+  const { canonicalize } = await import('../../src/core/evidence/canonical-json');
+  const { sha256Hex } = await import('../../src/core/evidence/sha256');
+  const { gitExecFileSync } = await import('../../src/effects/git/runner');
+  const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
+  const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
+  const { readRepoHarnessRegistryStrictSnapshot, registerRepoHarnessRepo, repoHarnessRepoIdFor } = await import('../../src/effects/repo-registry');
+  const { repoHarnessHome } = await import('../../src/effects/repo-harness-home');
+  const { projectFactoryHome, readFactoryPmCheckouts } = await import('../../src/effects/board/factory-live');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-nobbs-')));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), REPO_HARNESS_GH_BIN: join(home, 'no-gh') };
+  const store = new MailboxStore(':memory:');
+  try {
+    const initRepo = (name: string, origin?: string) => {
+      const dir = join(home, name);
+      mkdirSync(dir);
+      gitExecFileSync(['init', '-q', dir], { env });
+      if (origin) gitExecFileSync(['-C', dir, 'remote', 'add', 'origin', origin], { env });
+      expect(registerRepoHarnessRepo(dir, 'manual', { env, requireAdopted: false }).registered).toBe(true);
+      const id = repoHarnessRepoIdFor(dir);
+      const common = resolveGitCommonDirectory(dir, undefined, undefined, env);
+      const repo_key = hostConfigRepositoryKey(common);
+      return { dir, id, common, repo_key };
+    };
+    const gh = initRepo('gh-repo', 'https://github.com/example/gh-repo.git');
+    const repointed = initRepo('repointed', 'https://github.com/example/other.git');
+    const local = initRepo('local-only');
+    const plain = initRepo('unconfigured', 'https://github.com/example/plain.git');
+    const writeConfig = (repo_key: string, pm: unknown) => {
+      const dir = join(repoHarnessHome(env), 'repos', repo_key);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm }));
+    };
+    const ghPm = { repository_database_id: 501, repository: 'example/gh-repo', pm_id: 'pm-501', bot_id: null,
+      brains: [{ harness: 'codex' as const, model: 'gpt-5' }] };
+    writeConfig(gh.repo_key, ghPm);
+    writeConfig(repointed.repo_key, { repository_database_id: 502, repository: 'example/expected', pm_id: 'pm-502', bot_id: null,
+      brains: [{ harness: 'codex' as const, model: 'gpt-5' }] });
+    const regLocal = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(entry => entry.id === local.id)!;
+    const localStat = statSync(local.common, { bigint: true });
+    const localRepoId = `local-${sha256Hex(canonicalize([regLocal.id, regLocal.registeredAt, local.repo_key, String(localStat.ino), String(localStat.birthtimeNs)]))}`;
+    const localPm = { kind: 'local' as const, repository_database_id: null, repository: null, local_repository_id: localRepoId,
+      pm_id: localProjectPmId(localRepoId), bot_id: null, brains: [{ harness: 'pi' as const, model: 'example/model' }] };
+    writeConfig(local.repo_key, localPm);
+
+    store.acceptPmInput({ repository_id: '501', pm_id: ghPm.pm_id, repo_key: gh.repo_key, config_revision: projectPmConfigRevision(ghPm) }, 'req-gh', '{}', at);
+    const localScope = { repository_id: localRepoId, pm_id: localPm.pm_id, repo_key: local.repo_key, config_revision: projectPmConfigRevision(localPm) };
+    store.acceptPmInput(localScope, 'req-local', '{}', at);
+    expect(store.claimPmInput(localScope, randomUUID(), at)).not.toBeNull();
+    store.registerAssignment({
+      repository_id: '501', thread_id: 'issue:12', role: 'worker', assignment_id: 'w-501',
+      session_id: 'session-501', host: 'codex', native_session_id: null, hc_address: 't-501', created_at: at,
+    }, randomUUID());
+
+    const emptyBbs = bbsHome([]);
+    const proof = await readFactoryPmCheckouts(emptyBbs, env, new AbortController().signal);
+    const source = { observed_at: at, terminals: [terminal('t-501', 12, '501')] };
+    const projected = projectFactoryHome(store, emptyBbs, source, env, proof, at);
+    expect(decodeFactoryLive(projected)).toEqual(projected);
+    const byOp = new Map(projected.repositories.map(row => [row.operator_repository_id, row]));
+    expect(byOp.get(gh.id)).toMatchObject({
+      repository_id: '501', pm: { state: 'queued', observed_at: at }, workers_observed_at: at,
+      workers: [{ id: 'w-501', state: 'observed', issue: 12 }],
+    });
+    expect(byOp.get(repointed.id)).toEqual({
+      repository_id: null, operator_repository_id: repointed.id, pm: { state: 'unobserved', observed_at: null },
+      workers: [], workers_observed_at: null,
+    });
+    expect(byOp.get(local.id)).toEqual({
+      repository_id: localRepoId, operator_repository_id: local.id, pm: { state: 'running', observed_at: at },
+      workers: [], workers_observed_at: at,
+    });
+    expect(byOp.get(plain.id)).toEqual({
+      repository_id: null, operator_repository_id: plain.id, pm: { state: 'unobserved', observed_at: null },
+      workers: [], workers_observed_at: null,
+    });
+    expect(() => decodeFactoryLive({
+      observed_at: at,
+      repositories: [{ repository_id: null, operator_repository_id: plain.id, pm: { state: 'idle', observed_at: at }, workers: [], workers_observed_at: null }],
+    })).toThrow('bbs_invalid');
+    // Modifying .git/config after checkout proof invalidates PM observation.
+    const beforeConfigEdit = await readFactoryPmCheckouts(emptyBbs, env, new AbortController().signal);
+    gitExecFileSync(['-C', gh.dir, 'remote', 'set-url', 'origin', 'https://github.com/example/hijacked.git'], { env });
+    const afterConfigEdit = projectFactoryHome(store, emptyBbs, source, env, beforeConfigEdit, at);
+    expect(afterConfigEdit.repositories.find(row => row.operator_repository_id === gh.id)).toEqual({
+      repository_id: null, operator_repository_id: gh.id, pm: { state: 'unobserved', observed_at: null },
+      workers: [], workers_observed_at: null,
+    });
+    gitExecFileSync(['-C', gh.dir, 'remote', 'set-url', 'origin', 'https://github.com/example/gh-repo.git'], { env });
+    // Duplicate registered clones claiming the same GitHub repository without a BBS owner both fail closed.
+    const clone = initRepo('gh-repo-clone', 'https://github.com/example/gh-repo.git');
+    writeConfig(clone.repo_key, ghPm);
+    const collidingProof = await readFactoryPmCheckouts(emptyBbs, env, new AbortController().signal);
+    const colliding = projectFactoryHome(store, emptyBbs, source, env, collidingProof, at);
+    for (const id of [gh.id, clone.id]) {
+      expect(colliding.repositories.find(row => row.operator_repository_id === id)).toEqual({
+        repository_id: null, operator_repository_id: id, pm: { state: 'unobserved', observed_at: null },
+        workers: [], workers_observed_at: null,
+      });
+    }
+  } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});

@@ -2873,6 +2873,46 @@ describe('mailbox BBS access', () => {
     });
   });
 
+  test('grant_factory_home serves factory_home without BBS watches, never widens, revokes on revision change, and stays isolated from bbs_home', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    const original = fixture.scope;
+    fixture.scope = { ...original, observed: [] };
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      const seat = await register(socketPath, supervisor, bbsWorker);
+      expect(await rpc(socketPath, supervisor, grant)).toMatchObject(denied);
+      expect(await rpc(socketPath, seat.key, { op: 'grant_factory_home' })).toMatchObject(denied);
+      const factoryGrant = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_factory_home' });
+      expect(await rpc(socketPath, factoryGrant.key, home)).toMatchObject(denied);
+      expect(await rpc(socketPath, factoryGrant.key, { op: 'grant_factory_home' })).toMatchObject(denied);
+      const reply = await rpcOk<{ repositories: unknown[]; factory: { repositories: unknown[] } }>(socketPath, factoryGrant.key, { op: 'factory_home' });
+      expect(reply.repositories).toEqual([]);
+      expect(reply.factory.repositories).toEqual([]);
+      // Later BBS observations do not widen an already-issued factory grant, and home grants cannot call factory_home.
+      fixture.scope = original;
+      const homeGrant = await rpcOk<Grant>(socketPath, supervisor, grant);
+      expect(await rpc(socketPath, homeGrant.key, { op: 'factory_home' })).toMatchObject(denied);
+      const stillNarrow = await rpcOk<{ repositories: unknown[] }>(socketPath, factoryGrant.key, { op: 'factory_home' });
+      expect(stillNarrow.repositories).toEqual([]);
+      expect(fixture.reads).toEqual([]);
+      // A BBS-scoped factory grant is revoked when the authorization revision changes.
+      const scopedFactory = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_factory_home' });
+      await rpcOk(socketPath, scopedFactory.key, { op: 'factory_home' });
+      fixture.scope = { ...original, authorizationRevision: 2 };
+      expect(await rpc(socketPath, scopedFactory.key, { op: 'factory_home' })).toMatchObject(unbound);
+      // Registry revision change revokes a zero-BBS factory grant too.
+      const regPath = join(dirname(daemon.paths.directory), 'registered-repos.json');
+      writeFileSync(regPath, JSON.stringify({ version: 1, authorizationRevision: 5, repos: [] }));
+      expect(await rpc(socketPath, factoryGrant.key, { op: 'factory_home' })).toMatchObject(unbound);
+      // Explicit revoke works cleanly.
+      const fresh = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_factory_home' });
+      expect(await rpcOk(socketPath, fresh.key, revoke)).toBeNull();
+      expect(await rpc(socketPath, fresh.key, { op: 'factory_home' })).toMatchObject(unbound);
+    });
+  });
+
   test('expiry applies to existing sockets and a service restart forgets every grant', async () => {
     const daemon = makeDaemon();
     const { socketPath } = daemon.paths;

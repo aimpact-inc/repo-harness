@@ -29,7 +29,7 @@ const KEEP_DAYS = 8;
 const DAY_MS = 86_400_000;
 /** GitHub is asked about a quiet project once an hour. An answer that is clearly older means that GitHub could not be read. */
 const ANSWER_AGE_MS = GITHUB_GAP_MS.quiet * 1.5;
-const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-light', 'reviewer']);
+const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer']);
 
 export const factoryRecordPath = (env: NodeJS.ProcessEnv): string => join(operatorStateDir(env), 'factory-record.json');
 

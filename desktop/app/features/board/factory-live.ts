@@ -8,6 +8,6 @@ export type FactoryLiveRow = {readonly repo:BoardRepositoryOption;readonly obser
  * terminal count or a PR stage. Missing/failed reads never become idle. */
 export function factoryLiveRows(repositories: readonly BoardRepositoryOption[], home: HomeView | undefined): FactoryLiveRow[] {
   const observed = new Map(home?.gap === null ? home.repositories.map(row => [row.id, row]) : []);
-  const factory = new Map(home?.gap === null ? (home.factory?.repositories ?? []).map(row => [row.operator_repository_id, row]) : []);
+  const factory = new Map((home?.factory?.repositories ?? []).map(row => [row.operator_repository_id, row]));
   return repositories.map(repo => ({ repo, observation: observed.get(repo.id) ?? null, facts: factory.get(repo.id) ?? null }));
 }

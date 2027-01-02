@@ -139,7 +139,11 @@ export function decodeBbsHome(value: unknown): BbsHomeV1 {
   if (v.status !== result.status || v.next_check_at !== result.next_check_at) invalid();
   if (!Object.hasOwn(v, 'factory')) return result;
   const factory = decodeFactoryLive(v.factory);
-  const scope = new Map(cards.map(card => [card.repository_id, card.operator_repository_id]));
-  if (factory.repositories.some(row => scope.get(row.repository_id) !== row.operator_repository_id)) invalid();
+  const byRepo = new Map(cards.map(card => [card.repository_id, card.operator_repository_id]));
+  const byOperator = new Map(cards.map(card => [card.operator_repository_id, card.repository_id]));
+  if (factory.repositories.some(row =>
+    (row.repository_id !== null && byRepo.has(row.repository_id) && byRepo.get(row.repository_id) !== row.operator_repository_id)
+    || (byOperator.has(row.operator_repository_id) && byOperator.get(row.operator_repository_id) !== row.repository_id),
+  )) invalid();
   return { ...result, factory };
 }

@@ -1,4 +1,4 @@
-import { BOARD_DAY_KIND, DAY_EVENT_KINDS, type BoardDayV1 } from '../board/day';
+import { BOARD_DAY_KIND, DAY_EVENT_KINDS, DAY_ROLES, type BoardDayV1 } from '../board/day';
 import { decodeReaders } from '../evidence/decode-readers';
 
 /** Every refusal code of `GET /api/v1/repositories/<id>/board/day?date=<day>`. */
@@ -43,10 +43,12 @@ export function decodeBoardDay(value: unknown): BoardDayV1 {
       return { number: d.count(pr.number, 'number'), title: text(pr.title), issues: d.array(pr.issues, 'issues').map(issue => d.count(issue, 'issue')) };
     }),
     events: d.array(v.events, 'events').map((entry) => {
-      const event = d.obj(entry, ['id', 'at', 'kind', 'pull_request', 'source_ref', 'head_sha', 'commit_time', 'detail'], 'event');
+      const event = d.obj(entry, ['id', 'at', 'kind', 'pull_request', 'source_ref', 'head_sha', 'commit_time', 'detail', 'role', 'model'], 'event');
       return {
         id: text(event.id), at: instant(event.at), kind: d.oneOf(event.kind, DAY_EVENT_KINDS, 'event kind'), pull_request: d.count(event.pull_request, 'number'),
         source_ref: text(event.source_ref), head_sha: d.nullable(event.head_sha, text), commit_time: d.nullable(event.commit_time, instant), detail: d.nullable(event.detail, text),
+        role: d.nullable(event.role, x => d.oneOf(x, DAY_ROLES, 'role')),
+        model: d.nullable(event.model, text),
       };
     }),
     cards: d.array(v.cards, 'cards').map((entry) => {

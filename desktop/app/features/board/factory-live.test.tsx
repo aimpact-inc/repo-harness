@@ -26,4 +26,19 @@ describe("Factory live projection", () => {
     expect(factoryLiveRows(projects, failed).every(row => row.observation === null)).toBe(true);
     expect(factoryLiveRows(projects, undefined).every(row => row.observation === null)).toBe(true);
   });
+  test("preserves observed local Factory facts even when BBS reports are empty or have a gap", () => {
+    const at = "2027-01-01T12:00:00.000Z";
+    const fact = {
+      repository_id: "501", operator_repository_id: projects[0]!.id,
+      pm: { state: "running" as const, observed_at: at }, workers: [], workers_observed_at: at,
+    };
+    const withFactory: HomeView = {
+      ...home, repositories: [], gap: { kind: "problem", title: "0/25 reported", body: "No BBS watch", command: null },
+      factory: { observed_at: at, repositories: [fact] },
+    };
+    const rows = factoryLiveRows(projects, withFactory);
+    expect(rows[0]!.observation).toBe(null);
+    expect(rows[0]!.facts).toEqual(fact);
+    expect(rows[1]!.facts).toBe(null);
+  });
 });

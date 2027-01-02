@@ -184,7 +184,7 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
     writersUnavailable = true;
   }
   for (const event of events) {
-    if (event.kind === 'seat.lifecycle' && event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
+    if (event.kind === 'seat.lifecycle' && event.phase === 'launch' && event.pr !== null && ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'].includes(event.seat)) {
       launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
     }
   }

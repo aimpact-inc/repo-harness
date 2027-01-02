@@ -13,7 +13,10 @@ import {
   START_LOCATION,
   PM_LOCATION,
   boardRepository,
+  boardRepositoryLocation,
   parseWorkspaceLocation,
+  replayLocation,
+  replayPlace,
   type WorkspaceLocation,
 } from "./location";
 import { createLastRepository, type LastRepositoryStorage } from "./last-repository";
@@ -264,6 +267,13 @@ export function createOperatorStore(storage: LastRepositoryStorage = Storage): O
     batch(() => {
       code.set(null);
       selectedRepoId.set(repoId);
+      const cur = location();
+      if (cur.workspace === "board" && cur.item !== null) {
+        const boardRepo = boardRepository(cur.item);
+        const replay = replayPlace(cur.item);
+        if (boardRepo !== null && boardRepo !== repoId) location.set(boardRepositoryLocation(repoId));
+        else if (replay !== null && replay.repository_id !== repoId) location.set(replayLocation({ repository_id: repoId, at: replay.at }));
+      }
     });
   };
 
@@ -271,7 +281,7 @@ export function createOperatorStore(storage: LastRepositoryStorage = Storage): O
     batch(() => {
       applyNavigation(next);
       // Home/Progress links are also explicit selections, not just the switcher.
-      const id = next.workspace === "board" ? boardRepository(next.item) : null;
+      const id = next.workspace === "board" ? (boardRepository(next.item) ?? replayPlace(next.item)?.repository_id ?? null) : null;
       if (id !== null) selectRepo(id);
     });
   };

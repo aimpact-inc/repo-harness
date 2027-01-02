@@ -2006,4 +2006,32 @@ describe('home board route', () => {
       expect(readdirSync(paths.directory)).toEqual(options.key === false ? [] : ['supervisor.key']);
     }
   });
+
+  test('factory reads use a dedicated grant_factory_home lease even when grant_bbs_home is denied, and revoke on close', async () => {
+    const { calls, service, server, post } = await fixture();
+    const factoryHome = {
+      status: '0 repositories, 0 owner waits', repositories: [], owner_waits: [], recent_merges: [], next_check_at: null,
+      factory: { observed_at: '2027-01-01T00:00:00.000Z', repositories: [{
+        repository_id: '501', operator_repository_id: 'repo_0123456789abcdef',
+        pm: { state: 'idle', observed_at: '2027-01-01T00:00:00.000Z' }, workers: [], workers_observed_at: null,
+      }] },
+    };
+    const factoryGrant = 'f'.repeat(43);
+    service.reply = async ({ op }) => {
+      if (op === 'grant_bbs_home') return { ok: false, error: 'mail_scope_denied' };
+      if (op === 'grant_factory_home') return { ok: true, result: { key: factoryGrant, expires_at: Date.now() + 300_000 } };
+      if (op === 'factory_home') return { ok: true, result: factoryHome };
+      return { ok: true, result: null };
+    };
+    expect(await post()).toMatchObject({ status: 403, code: 'home_access_denied' });
+    const live = await post({ body: '{"factory":true}' });
+    expect([live.status, JSON.parse(live.text)]).toEqual([200, factoryHome]);
+    expect(calls).toEqual([
+      { key: SUPERVISOR_KEY, op: 'grant_bbs_home' },
+      { key: SUPERVISOR_KEY, op: 'grant_factory_home' },
+      { key: factoryGrant, op: 'factory_home' },
+    ]);
+    await server.close();
+    expect(calls.slice(3)).toEqual([{ key: factoryGrant, op: 'revoke_bbs_home' }]);
+  });
 });

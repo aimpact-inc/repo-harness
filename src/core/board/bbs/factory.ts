@@ -1,5 +1,5 @@
 // A local observation, not another persisted work queue.
-import { d, invalid, list, MAX_REPOSITORIES, operatorId, positive, repository, timestamp } from './contract';
+import { d, invalid, list, MAX_REPOSITORIES, operatorId, positive, timestamp } from './contract';
 
 export interface FactoryPmV1 {
   /** The first unresolved admitted input, or no unresolved input for the configured PM. This is not process uptime. */
@@ -17,7 +17,7 @@ export interface FactoryWorkerV1 {
   readonly observed_at: string | null;
 }
 export interface FactoryRepositoryV1 {
-  readonly repository_id: string;
+  readonly repository_id: string | null;
   readonly operator_repository_id: string;
   readonly pm: FactoryPmV1;
   readonly workers: readonly FactoryWorkerV1[];
@@ -28,6 +28,7 @@ export interface FactoryLiveV1 {
   readonly observed_at: string;
   readonly repositories: readonly FactoryRepositoryV1[];
 }
+const factoryRepositoryId = (value: unknown) => d.match(value, /^(?:[1-9][0-9]{0,19}|local-[0-9a-f]{64})$/u, 'factory repository');
 const identifier = (value: unknown) => d.match(value, /^[a-zA-Z0-9_.:-]{1,128}$/u, 'factory id');
 const label = (value: unknown) => d.match(value, /^[a-zA-Z0-9_.:-]{1,128}$/u, 'factory label');
 const time = (value: unknown) => timestamp(value) ?? invalid();
@@ -35,11 +36,14 @@ const time = (value: unknown) => timestamp(value) ?? invalid();
 export function decodeFactoryLive(value: unknown): FactoryLiveV1 {
   const root = d.obj(value, ['observed_at', 'repositories'], 'factory');
   const ids = new Set<string>();
+  const operators = new Set<string>();
   const repositories = list(root.repositories, MAX_REPOSITORIES).map(raw => {
     const row = d.obj(raw, ['repository_id', 'operator_repository_id', 'pm', 'workers', 'workers_observed_at'], 'factory repository');
-    const repo = repository(row.repository_id);
-    if (ids.has(repo)) invalid();
-    ids.add(repo);
+    const repo = d.nullable(row.repository_id, factoryRepositoryId);
+    const operator_repository_id = operatorId(row.operator_repository_id);
+    if (operators.has(operator_repository_id) || (repo !== null && ids.has(repo))) invalid();
+    operators.add(operator_repository_id);
+    if (repo !== null) ids.add(repo);
     const pmValue = d.obj(row.pm, ['state', 'observed_at'], 'factory pm');
     const pm = { state: d.oneOf(pmValue.state, ['idle','queued','running','unknown','deferred','unobserved'] as const, 'pm state'),
       observed_at: timestamp(pmValue.observed_at) };
@@ -59,7 +63,8 @@ export function decodeFactoryLive(value: unknown): FactoryLiveV1 {
     });
     const workers_observed_at = timestamp(row.workers_observed_at);
     if (workers.some(worker => worker.observed_at !== null && worker.observed_at !== workers_observed_at)) invalid();
-    return { repository_id: repo, operator_repository_id: operatorId(row.operator_repository_id), pm, workers, workers_observed_at };
+    if (repo === null && (pm.state !== 'unobserved' || workers.length > 0 || workers_observed_at !== null)) invalid();
+    return { repository_id: repo, operator_repository_id, pm, workers, workers_observed_at };
   });
   return { observed_at: time(root.observed_at), repositories };
 }

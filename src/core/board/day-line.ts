@@ -1,4 +1,4 @@
-import { dayCardsWithAgent, type BoardDayV1, type DayCardV1 } from './day';
+import { dayCardsWithAgent, type BoardDayV1, type DayCardV1, type DayEventV1, type DayRole } from './day';
 
 export const LINE_STAGES = ['build', 'test', 'review', 'merged'] as const;
 export type LineStage = (typeof LINE_STAGES)[number];
@@ -18,13 +18,21 @@ export interface LineCard extends DayCardV1 {
   readonly checks: string | null;
   /** The runtime or model that a record of this stage names; null when no record names one. */
   readonly agent: string | null;
+  /** The responsible brain role that a record of this stage names; null when no record names one. */
+  readonly role: DayRole | null;
+  /** The model that a record of this stage names; null when no record names one. */
+  readonly model: string | null;
   /** The runtime or model of the last recorded start of work on this pull request. It stays with the card from station to station. */
   readonly maker: string | null;
+  /** The responsible brain role of the last recorded start of work on this pull request. */
+  readonly maker_role: DayRole | null;
+  /** The model of the last recorded start of work on this pull request. */
+  readonly maker_model: string | null;
   readonly activity: { readonly name: LineActivity; readonly since: string } | null;
 }
 
 /** How many events happened at `at`. The cards change only when this number changes. */
-export function eventsUntil(day: Pick<BoardDayV1, 'events'>, at: number): number {
+export function eventsUntil(day: { readonly events: readonly DayEventV1[] }, at: number): number {
   let low = 0, high = day.events.length;
   while (low < high) {
     const middle = (low + high) >> 1;
@@ -34,7 +42,7 @@ export function eventsUntil(day: Pick<BoardDayV1, 'events'>, at: number): number
 }
 
 /** The cards of the Line after the first `count` events: blocked cards first, then the newest change. A pull request that merged before the day or closed without a merge has no card. */
-export function dayLine(day: Pick<BoardDayV1, 'events' | 'pull_requests'>, count: number): readonly LineCard[] {
+export function dayLine(day: { readonly events: readonly DayEventV1[]; readonly pull_requests: BoardDayV1['pull_requests'] }, count: number): readonly LineCard[] {
   const events = day.events.slice(0, count);
   const last = events.at(-1);
   if (last === undefined) return [];
@@ -48,7 +56,11 @@ export function dayLine(day: Pick<BoardDayV1, 'events' | 'pull_requests'>, count
       ...card, stage: card.stage, title: pr.title, issues: pr.issues,
       checks: card.blocked === 'check_failed' ? own.find(event => event.id === card.blocked_by)?.detail ?? null : null,
       agent: agentEvent?.detail ?? null,
+      role: agentEvent?.role ?? null,
+      model: agentEvent?.model ?? null,
       maker: makerEvent?.detail ?? null,
+      maker_role: makerEvent?.role ?? null,
+      maker_model: makerEvent?.model ?? null,
       activity: rule !== null && activityEvent !== null ? { name: rule, since: activityEvent.at } : null,
     }];
   }).sort((a, b) => Number(b.blocked !== null) - Number(a.blocked !== null) || Date.parse(b.since) - Date.parse(a.since) || b.pull_request - a.pull_request);
