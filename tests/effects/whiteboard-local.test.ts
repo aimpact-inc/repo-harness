@@ -400,50 +400,100 @@ test('a later undo on GitHub stands', async () => {
   expect(shown(store).local).toBeUndefined();
 });
 
-test('an older write that arrives long after takes no change away in silence', async () => {
-  const a = machine();
-  const b = machine(a.shared, a.clock);
-  const [one, two] = [a.start(), b.start()];
-  await one.read('a', signal());
-  await two.read('a', signal());
-  await setGoal(one, 'From one.');
-  // The report is there, and the edit of the issue goes out without an answer.
-  a.world.hold = async (method) => { if (method === 'PATCH') a.world.late = []; };
+test('an unanswered PATCH is never replayed after restart, changed shared text or keeper expiry', async () => {
+  const a = machine(), b = machine(a.shared, a.clock);
+  const one = a.start(), two = b.start();
+  await one.read('a', signal()); await two.read('a', signal());
+  const change = await setGoal(one, 'From one.');
+  if (!change.ok) throw new Error('fixture change refused');
+  a.world.hold = async method => { if (method === 'PATCH') a.world.late = []; };
   await one.read('a', signal());
   const [arrive] = a.world.late!;
-  a.world.hold = null;
-  a.world.late = null;
-  await one.read('a', signal());
-  await two.read('a', signal());
-  await edit(two, 'queues notices', 'holds notices');
-  await two.read('a', signal());
-  for (let round = 0; round < 3; round += 1) {
-    a.clock.now += 120_000;
-    await one.read('a', signal());
-    await two.read('a', signal());
-  }
-  a.world.board('owner/a').at += 600;
-  arrive!();
-  expect(a.world.board('owner/a').body).not.toContain('holds notices');
-  await two.read('a', signal());
-  const { choices } = shown(two).local!;
-  expect(choices.map(({ kind, unit, mine }) => [kind, unit, mine?.text.includes('holds notices')])).toEqual([['both_changed', 'item', true]]);
-  await two.choose('a', { choice: choices[0]!.id, keep: 'mine' });
-  await two.read('a', signal());
+  a.world.hold = null; a.world.late = null;
+  expect(one.outcome('a', change.id).state).toBe('unknown');
+  const restart = a.start();
+  await restart.read('a', signal());
+  expect(a.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(1);
+  await edit(two, 'queues notices', 'holds notices'); await two.read('a', signal());
   expect(a.world.board('owner/a').body).toContain('holds notices');
+  a.clock.now += 25 * 60 * 60_000;
+  await restart.read('a', signal()); await two.read('a', signal());
+  // B's independent write is the only other submission. A still has its exact unacknowledged record.
+  expect(a.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(2);
+  expect(a.world.board('owner/a').body).toContain('holds notices');
+  expect(restart.outcome('a', change.id).state).toBe('unknown');
+  expect(shown(restart).local).toMatchObject({ waiting: 1, choices: [{ kind: 'body_not_answered', unit: 'goal' }] });
+  expect(await restart.choose('a', { choice: change.id, keep: 'mine' })).toBe(false);
+  const confirmed = await restart.confirmed('a', signal());
+  expect(confirmed.state === 'ready' && confirmed.snapshot.issue.body).toContain('holds notices');
+  expect(confirmed.state === 'ready' && confirmed.snapshot.local).toBeUndefined();
+  // The single original may still arrive: GitHub has no CAS. Exact readback settles A, never creates a second stale PATCH.
+  a.world.board('owner/a').at += 25 * 60 * 60;
+  arrive!(); await restart.read('a', signal());
+  expect(restart.outcome('a', change.id).state).toBe('sent');
   expect(onGithub(a.world).goal.sentence).toBe('From one.');
+  expect(a.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(2);
+});
+
+test('a pre-marker queued change with no accepted report completes after posting or recovering it', async () => {
+  for (const recover of [false, true]) {
+    const m = machine(); const store = m.start();
+    await store.read('a', signal());
+    const change = await setGoal(store, 'Earlier unsent draft.');
+    if (!change.ok) throw new Error('fixture change refused');
+    if (recover) {
+      m.world.lose = 'POST';
+      await store.read('a', signal());
+      m.world.lose = null;
+      expect(m.world.board('owner/a').comments).toHaveLength(1);
+    }
+    const path = join(m.home, 'operator', 'whiteboard-boards', 'owner__a.json');
+    const before = JSON.parse(readFileSync(path, 'utf8'));
+    expect(before.pending[0].report).toBeNull();
+    delete before.pending[0].patch; // The actual pre-marker disk shape, either queued or report response lost.
+    writeFileSync(path, JSON.stringify(before));
+    const restarted = m.start();
+    await restarted.read('a', signal());
+    expect(restarted.outcome('a', change.id).state).toBe('sent');
+    expect(onGithub(m.world).goal.sentence).toBe('Earlier unsent draft.');
+    expect(m.world.board('owner/a').comments).toHaveLength(1);
+    expect(m.world.calls.filter(call => call.startsWith('POST'))).toHaveLength(1);
+    expect(m.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(1);
+    expect(shown(restarted).local).toBeUndefined();
+  }
+});
+
+test('a pre-fix pending report does not prove its body was never submitted, and stays readable', async () => {
+  const m = machine(); const store = m.start();
+  await store.read('a', signal());
+  const change = await setGoal(store, 'Earlier pending.');
+  if (!change.ok) throw new Error('fixture change refused');
+  m.world.hold = async method => { if (method === 'PATCH') m.world.late = []; };
+  await store.read('a', signal()); m.world.hold = null; m.world.late = null;
+  const path = join(m.home, 'operator', 'whiteboard-boards', 'owner__a.json');
+  const before = JSON.parse(readFileSync(path, 'utf8'));
+  delete before.pending[0].patch; // This is the exact shape the just-merged version persisted.
+  writeFileSync(path, JSON.stringify(before));
+  const restarted = m.start();
+  expect(goalOf(restarted)).toBe('Earlier pending.');
+  m.world.edit('owner/a', 'queues notices', 'holds notices');
+  await restarted.read('a', signal());
+  expect(restarted.outcome('a', change.id).state).toBe('unknown');
+  expect(m.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(1);
+  expect(shown(restarted).local).toMatchObject({ waiting: 1, choices: [{ kind: 'body_not_answered' }] });
 });
 
 test('a change whose report is out is checked again before each write', async () => {
   const m = machine();
-  const store = m.start();
+  let refuse = true;
+  const run: DevActivityProcessRunner = async (command, argv, options) => argv[2] === 'PATCH' && refuse
+    ? { ok: false, code: 'failed', stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{}' } : m.shared.run(command, argv, options);
+  const store = m.start({ run_process: run });
   await store.read('a', signal());
   await setGoal(store, 'Goal to send.');
-  // The edit of the issue never arrives.
-  m.world.hold = async (method) => { if (method === 'PATCH') m.world.late = []; };
+  // Explicit refusal proves the first body write did not take effect, so a retry is safe.
   await store.read('a', signal());
-  m.world.hold = null;
-  m.world.late = null;
+  refuse = false;
   const folder = join(m.home, 'operator', 'whiteboard-boards');
   const path = join(folder, readdirSync(folder)[0]!);
   writeFileSync(path, readFileSync(path, 'utf8').replaceAll('Goal to send.', 'Mail someone@example.com.'));
