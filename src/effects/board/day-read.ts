@@ -1,6 +1,6 @@
 import { projectBoardDay, type BoardDayV1, type DayCheckV1, type DayLaunchV1, type DayPullRequestV1 } from '../../core/board/day';
 import { decodeReaders } from '../../core/evidence/decode-readers';
-import { readLifecycleIndex, type IndexedEvent } from './board-snapshot/lifecycle-index';
+import { readLifecycleIndex, type IndexedEvent, type SeatLifecycleEvent } from './board-snapshot/lifecycle-index';
 import { BoardCollectError, readGhJsonAsync, runGhAsync, type GhAsyncInput } from './collect-gh';
 import { withGhSlot } from '../process-budget';
 import { runGraphql } from './collect-graphql';
@@ -155,6 +155,7 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
     writersUnavailable = true;
   }
   const receipts = new Map<string,DayLaunchV1 | null>();
+  const links = new Map<string,(IndexedEvent & SeatLifecycleEvent) | null>();
   for (const event of events) {
     if (event.kind !== 'seat.lifecycle') continue;
     if (event.phase === 'started' && event.start_receipt) {
@@ -164,11 +165,24 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
         const prior = receipts.get(receipt);
         if (prior === null || JSON.stringify(prior) !== JSON.stringify(fact)) receipts.set(receipt,null);
       } else receipts.set(receipt,fact);
+    } else if (event.phase === 'linked' && event.start_receipt) {
+      const receipt=event.start_receipt.id;
+      const prior=links.get(receipt);
+      if (!links.has(receipt)) links.set(receipt,event);
+      else if (prior===null || JSON.stringify(prior)!==JSON.stringify(event)) links.set(receipt,null);
     } else if (event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
       launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
     }
   }
-  for (const fact of receipts.values()) if (fact !== null) launches.push(fact);
+  for (const [receipt,fact] of receipts) {
+    if (fact===null) continue;
+    if (fact.pull_request!==null) { launches.push(fact); continue; }
+    const link=links.get(receipt);
+    if (link && link.seat===fact.seat && link.start_receipt?.runtime===fact.runtime
+      && link.issues[0]===fact.issues[0] && Date.parse(link.at)>=Date.parse(fact.at)) {
+      launches.push({...fact,pull_request:link.pr,linked_at:link.at});
+    }
+  }
   const pulls = new Map<number, DayPullRequestV1>();
   const readSearch = async (query: string): Promise<boolean> => {
     let after: string | null = null;

@@ -52,7 +52,6 @@ usage() {
 Usage:
   rh worktrees start --issue <number> [--type <branch-type>] [--path <worktree-path>] [--branch <branch-name>] [--fresh] [--json] [--herdr-endpoint <json-file>]
   rh worktrees cleanup --slug <slug> [--target <branch>] [--dry-run]
-  rh worktrees notify-merged --worktree <path> --branch <branch> --owner <hc terminal t<n>> --pr <number> --merge <sha>
   rh worktrees sweep
   rh worktrees status
 
@@ -642,9 +641,6 @@ case "$command_name" in
     ;;
   cleanup)
     cleanup_worktree "$@"
-    ;;
-  notify-merged)
-    run_contract_runtime notify-merged --repo "$REPO_ROOT" "$@"
     ;;
   sweep)
     [[ $# -eq 0 ]] || { echo "contract-worktree: sweep takes no arguments" >&2; usage; exit 2; }

@@ -710,21 +710,8 @@ function detectArchctx(managed) {
   if (managed.status !== "present") {
     warnings.push(`Managed archctx is not usable: ${managed.reason}. Run rh update.`);
   }
-  let fixCommand = null;
-  let fixNote = null;
   if (unrelated) {
-    const modules = packageRoot && path.dirname(packageRoot);
-    const parent = modules && path.dirname(modules);
-    const prefix = modules && path.basename(modules) === 'node_modules'
-      ? (process.platform === 'win32' ? parent : path.basename(parent) === 'lib' ? path.dirname(parent) : null) : null;
-    const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-    const node = prefix && path.join(prefix, 'bin', 'node');
-    const npm = prefix && path.join(prefix, process.platform === 'win32' ? 'npm.cmd' : 'bin/npm');
-    fixCommand = npm && fs.existsSync(npm) && (process.platform === 'win32' || fs.existsSync(node))
-      ? process.platform === 'win32' ? `"${npm}" --prefix "${prefix}" -g uninstall archctx` : `${quote(node)} ${quote(npm)} --prefix ${quote(prefix)} -g uninstall archctx`
-      : null;
-    fixNote = fixCommand ? null : `Remove ${realBin} with the package manager that owns it.`;
-    warnings.push(`PATH archctx ${pathVersion ?? "(unknown version)"} at ${pathBin} is unrelated to the managed archctx ${managed.version ?? "(missing)"}. ${fixCommand ?? fixNote}`);
+    warnings.push(`PATH archctx ${pathVersion ?? "(unknown version)"} at ${pathBin} is unrelated to the managed archctx ${managed.version ?? "(missing)"}. RH uses the pinned package-local CLI via rh arch; the independent PATH copy is left unchanged.`);
   }
   const contractsPackageVersion = archctxContractsVersion();
   const capabilitySource = archctxCapabilitySource();
@@ -749,7 +736,7 @@ function detectArchctx(managed) {
     contracts_scope: "release-gated-packed-schema-authority",
     install_mode: "release-gated-runtime-dependency-when-projection-enabled",
     managed,
-    path_copy: pathBin ? { bin_path: pathBin, real_path: realBin, version: pathVersion, relation: unrelated ? "unrelated" : "managed", fix_command: fixCommand, fix_note: fixNote } : null,
+    path_copy: pathBin ? { bin_path: pathBin, real_path: realBin, version: pathVersion, relation: unrelated ? "unrelated" : "managed" } : null,
     contracts_package_version: contractsPackageVersion,
     capability_source: capabilitySource,
     capability_source_key: ARCHCTX_CAPABILITY_SOURCE_KEY,
@@ -757,7 +744,7 @@ function detectArchctx(managed) {
     nodes_dir: path.join(REPO_ROOT, ARCHCTX_NODES_DIR),
     nodes_dir_present: nodesDirPresent,
     node_count: nodeCount,
-    readiness: unrelated ? "blocked" : "advisory",
+    readiness: managed.status === "present" ? "advisory" : "blocked",
     hook_policy: "do-not-block-hooks",
     vendoring_policy: "do-not-vendor",
     impact: {

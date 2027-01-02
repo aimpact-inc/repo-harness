@@ -64,6 +64,8 @@ export interface DayLaunchV1 {
   readonly at: string;
   readonly issues: readonly number[];
   readonly pull_request: number | null;
+  /** Observation linking a prior issue start to an exact later PR. */
+  readonly linked_at?: string;
   readonly seat: string;
   readonly model: string | null;
 }
@@ -124,7 +126,7 @@ function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly Day
       && (launch.kind === 'review' || launch.issues.length === 0 || pr.issues.some(issue => launch.issues.includes(issue))));
     const pr = matches.length === 1 ? matches[0]! : null;
     const end = pr?.merged_at ?? pr?.closed_at ?? null;
-    if (pr === null || (end !== null && time(launch.at) > time(end))) return [];
+    if (pr === null || (end !== null && (time(launch.at) > time(end) || (launch.linked_at !== undefined && time(launch.linked_at) > time(end))))) return [];
     return [makeEvent(pr.number, launch.kind === 'worker' ? 'work_started' : 'review_started', launch.at, launch.receipt, { detail: launch.model ?? launch.runtime })];
   });
 }
@@ -202,7 +204,7 @@ export type DayCoverageV1 =
   | {
     readonly status: 'measured';
     readonly merged: number;
-    /** An observed commit and a check result. */
+    /** An observed commit and a completed check result no later than the merge. */
     readonly github_facts: number;
     /** A recorded start of a worker. A commit is not a start. */
     readonly work_start: number | null;
@@ -246,7 +248,15 @@ export function projectBoardDay(input: {
     if (!input.day_finished) return { status: 'unmeasurable', reason: 'day_not_finished' };
     if (input.merged === null) return { status: 'unmeasurable', reason: 'truncated' };
     if (input.merged.length === 0) return { status: 'unmeasurable', reason: 'no_merges' };
-    const facts = (pr: number): boolean => has(pr, 'commit_observed') && has(pr, 'check_failed', 'check_passed') && has(pr, 'merged');
+    const facts = (pr: number): boolean => {
+      const merge = events.find(event => event.pull_request === pr && event.kind === 'merged');
+      if (!merge) return false;
+      // Post-merge facts remain on the historical timeline, but cannot prove
+      // the manufacturing/testing that preceded that merge.
+      const before = (kind: DayEventKind): boolean => events.some(event =>
+        event.pull_request === pr && event.kind === kind && time(event.at) <= time(merge.at));
+      return before('commit_observed') && (before('check_failed') || before('check_passed'));
+    };
     // A missing fact of a cut source can exist on GitHub, so its absence proves nothing.
     const cut = new Set(pulls.filter(pr => pr.truncated.length > 0).map(pr => pr.number));
     if (input.merged.some(pr => !facts(pr) && (input.pulls_truncated || cut.has(pr)))) return { status: 'unmeasurable', reason: 'truncated' };
