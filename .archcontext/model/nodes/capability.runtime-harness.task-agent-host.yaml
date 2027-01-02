@@ -1,23 +1,18 @@
 schemaVersion: "archcontext.node/v2"
 id: "capability.runtime-harness.task-agent-host"
 kind: "capability"
-name: "Herdr Notify Relay and Events"
+name: "Herdr Notify Relay"
 status: "active"
 layer: "effects"
-summary: "Installs and runs the notify relay in hc terminals and owns the peer-runtime guarded herdr and events command bodies and assets/herdr event bridge."
+summary: "Installs and runs the native notify relay in Herdr Core terminals and owns its guarded herdr command body."
 responsibilities:
   - "Install, start, relay and uninstall the notify relay in an hc terminal with that terminal's labels."
-  - "Deliver terminal completion events to the configured channels and publish the GitHub events deployment."
+  - "Deliver blocked and done Core terminal events to the configured channels using the shared bot event envelope."
 source:
   include:
-    - "assets/herdr/**"
     - "src/effects/terminal/herdr-notify-install.ts"
     - "src/effects/terminal/notify-relay.ts"
     - "src/cli/commands/herdr-actions.ts"
-    - "src/cli/commands/events-actions.ts"
-  exclude:
-    - "assets/herdr/github-events/bot-event.mjs"
-    - "assets/herdr/github-events/bot-event.d.mts"
   entrypoints:
     - id: "entrypoint.task-agent-host.notify-install"
       path: "src/cli/commands/herdr-actions.ts"
