@@ -228,14 +228,14 @@ describe("rh command allowlist draft (#3978)", () => {
   const doc = readFileSync(ALLOWLIST_DOC, "utf-8");
   const diffs = [...doc.matchAll(/```diff\n([\s\S]*?)\n```/g)].map((match) => match[1]!);
 
-  test("both proposed diffs parse cleanly and allow the same 21 registered rule-2 rh subcommands", () => {
+  test("both proposed diffs parse cleanly and allow the same 20 registered rule-2 rh subcommands", () => {
     expect(diffs.length).toBe(2);
     const claudeDiff = applyUnifiedDiff(diffs[0]!);
     expect(() => JSON.parse(claudeDiff.before)).not.toThrow();
     const claudeSettings = JSON.parse(claudeDiff.after) as { permissions: { allow: string[]; deny: string[] } };
     const bashAllows = claudeSettings.permissions.allow.filter((entry) => entry.startsWith("Bash("));
-    expect(bashAllows.length).toBe(21);
-    expect(new Set(bashAllows).size).toBe(21);
+    expect(bashAllows.length).toBe(20);
+    expect(new Set(bashAllows).size).toBe(20);
 
     const root = buildProgram();
     const codexRules = parseCodexPrefixRules(applyUnifiedDiff(diffs[1]!).after);
@@ -251,15 +251,23 @@ describe("rh command allowlist draft (#3978)", () => {
     }
   });
 
-  test("negative checks: excludes direct publication merge, admit/revoke, and ship, and denies gh api writes to pending_deployments and environments/*", () => {
+  test("negative checks: excludes direct publication merge, admit/revoke, ship, and the retired notification, and denies gh api writes to pending_deployments and environments/*", () => {
     const claudeSettings = JSON.parse(applyUnifiedDiff(diffs[0]!).after) as { permissions: { allow: string[]; deny: string[] } };
     const codexRules = parseCodexPrefixRules(applyUnifiedDiff(diffs[1]!).after);
+
+    const retiredNotification = "rh worktrees notify-merged";
+    // A retired command must neither remain registered nor inherit a broader host grant.
+    expect(checkSpan(buildProgram(), retiredNotification)).toEqual([
+      'unknown command "rh worktrees notify-merged"',
+    ]);
 
     const excludedRh = [
       "rh publication merge --repository aimpact-inc/repo-harness --repository-id 1 --pr 3978 --head aaaa --base bbbb --json",
       "rh review admit --request /tmp/admit.json",
       "rh review revoke --request /tmp/revoke.json",
       "rh worktrees ship --ready",
+      retiredNotification,
+      `${retiredNotification} --worktree /tmp/repo-wt-x --branch feat/x --owner t1 --pr 3978 --merge deadbeef`,
     ];
     for (const cmd of excludedRh) {
       expect(claudeSettings.permissions.allow.some((rule) => matchesClaudeBashRule(rule, cmd)), cmd).toBe(false);
