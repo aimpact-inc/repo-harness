@@ -393,7 +393,8 @@ describe("New project dialog", () => {
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
     expect(initProjectCommand("Bad Name", "C")).toBeNull();
     expect(initProjectCommand("my-app", "L")).toBe("rh run init-project my-app L");
-    expect(initProjectCommand("my-app", "M")).toBeNull();
+    expect(initProjectCommand("my-app", "M")).toBe("rh run init-project my-app M");
+    expect(initProjectCommand("my-app", "N")).toBeNull();
     for (const plan of STACK_PLANS) {
       expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
     }
@@ -417,6 +418,10 @@ describe("New project dialog", () => {
     await app.press("id:new-project-plan-L");
     expect(app.shows("id:new-project-structure-only")).toBe(false);
     expect(app.texts()).toContain("rh run init-project my-app L");
+
+    await app.press("id:new-project-plan-M");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app M");
 
     await app.type("id:new-project-name", "Bad Name");
     expect(app.texts()).toContain(translate("en", "newProject.nameInvalid"));
