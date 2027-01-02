@@ -360,6 +360,22 @@ describe("the day of the factory on Home", () => {
     await sees(app, "Today: nothing seen yet. Nothing waits for you.");
   });
 
+  test("revalidates the previous day while Home stays mounted and includes a late observed merge", async () => {
+    let reads = 0;
+    const complete = sampleDay("usual", YESTERDAY, localInstant(YESTERDAY, 23, 59), null, PROJECTS);
+    const incomplete = { ...complete, repositories: complete.repositories.map(repo => ({
+      ...repo, merges_complete: false, events: repo.events.filter(event => event.kind !== "merged" || event.pull_request !== 105),
+    })) };
+    const app = await openDay("quiet", YESTERDAY, { clock: {}, network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: { body: sampleDay("quiet", TODAY, localInstant(TODAY, 18), YESTERDAY, PROJECTS) },
+      [`${ORIGIN}/api/v1/factory/day?date=${YESTERDAY}`]: () => ({ body: reads++ === 0 ? incomplete : complete }),
+    } });
+    await sees(app, "Yesterday: at least 2 of yours merged.");
+    await app.clock!.runFor(31_000);
+    await sees(app, "Yesterday: 3 of yours merged.");
+    expect(reads).toBe(2);
+  });
+
   test("a project that could not be read makes the count a lower bound", async () => {
     const app = await openDay("partial", null);
     await sees(app, "Today: at least 3 of yours merged.");

@@ -85,15 +85,18 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
     const timed = false;
     const at = observed;
     const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
+    const reopened = before?.state === 'closed';
+    // The new state proves reopening, but does not establish its exact time.
+    if (reopened) events.push(event('opened', observed, false, `reopened:${observed}`));
     const moved = before !== undefined && pr.head_sha !== null && before.head !== pr.head_sha;
     if (moved) events.push(event('commit_observed', at, timed, ref));
     const check = pr.ci === null ? null : CHECK_KIND[pr.ci];
-    if (check !== null && (moved || before?.ci !== pr.ci)) events.push(event(check, at, timed, ref));
+    if (check !== null && (reopened || moved || before?.ci !== pr.ci)) events.push(event(check, at, timed, ref));
     const review = REVIEW_KIND[pr.review];
-    if (review !== null && before?.review !== pr.review) events.push(event(review, at, timed, ref));
+    if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, at, timed, ref));
   } else if (before?.state !== pr.state) {
     const end = pr.state === 'merged' ? pr.merged_at : pr.closed_at;
-    if (end !== null) events.push(event(pr.state, end, true, 'pull_request'));
+    if (end !== null) events.push(event(pr.state, end, true, pr.state === 'closed' ? `pull_request:${end}` : 'pull_request'));
   }
   return events;
 }
@@ -126,6 +129,23 @@ export function recordFactoryObservation(record: FactoryRecord, activity: DevAct
       .filter(event => time(event.at) >= time(keepFrom) || pulls[event.pull_request]?.state === 'open').sort(order);
     const used = new Set(events.map(event => String(event.pull_request)));
     repositories[id] = { pulls: Object.fromEntries(Object.entries(pulls).filter(([number, pull]) => pull.state === 'open' || used.has(number))), events };
+  }
+  return { repositories };
+}
+
+/** Union independently retained observations without losing either operator's
+ * events. The latest observed pull state wins; event IDs are immutable facts. */
+export function mergeFactoryRecords(saved: FactoryRecord, memory: FactoryRecord): FactoryRecord {
+  const repositories = { ...saved.repositories };
+  for (const [id, own] of Object.entries(memory.repositories)) {
+    const other = repositories[id];
+    if (other === undefined) { repositories[id] = own; continue; }
+    const pulls = { ...other.pulls };
+    for (const [number, pull] of Object.entries(own.pulls)) {
+      if (pulls[number] === undefined || time(pull.at) > time(pulls[number]!.at)) pulls[number] = pull;
+    }
+    const events = [...new Map([...other.events, ...own.events].map(event => [event.id, event] as const)).values()].sort(order);
+    repositories[id] = { pulls, events };
   }
   return { repositories };
 }
@@ -163,10 +183,18 @@ export function projectFactoryDay(input: {
       // A link that came after the merge, or to an unknown pull request, proves the work on the issue only.
       const launches = recorded.map((launch) => {
         if (launch.linked_at === undefined) return launch;
-        const late = own.events.some(event => event.pull_request === launch.pull_request && (event.kind === 'merged' || event.kind === 'closed') && time(event.at) < time(launch.linked_at!));
+        const late = own.events.some(event => event.pull_request === launch.pull_request && (event.kind === 'merged' || event.kind === 'closed') && time(event.at) >= time(launch.at) && time(event.at) < time(launch.linked_at!));
         return late || own.pulls[launch.pull_request!] === undefined ? { ...launch, pull_request: null } : launch;
       });
-      const ended = new Set(own.events.filter(event => (event.kind === 'merged' || event.kind === 'closed') && time(event.at) < from).map(event => event.pull_request));
+      // Only a previously terminal pull with no later observed activity belongs
+      // entirely to an earlier day. A merge after a previous close is real
+      // evidence even if there was no snapshot of the reopening.
+      const ended = new Set<number>();
+      for (const event of own.events) {
+        if (time(event.at) > to) break;
+        if ((event.kind === 'merged' || event.kind === 'closed') && time(event.at) < from) ended.add(event.pull_request);
+        else ended.delete(event.pull_request);
+      }
       const starts = launches.flatMap((launch): FactoryDayEventV1[] => launch.pull_request === null || own.pulls[launch.pull_request] === undefined ? [] : [{
         id: `${launch.pull_request}:${launch.kind}:${launch.id}`, at: launch.at, kind: launch.kind, pull_request: launch.pull_request,
         source_ref: launch.id, head_sha: null, commit_time: null, detail: launch.agent, timed: true,

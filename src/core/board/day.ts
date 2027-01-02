@@ -162,7 +162,9 @@ export function dayCardsWithAgent(events: readonly DayEventV1[], at: string): Da
   for (const event of [...events].sort(byTime)) {
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
-    if (card?.stage === 'merged' || card?.stage === 'closed') continue;
+    // A merge is terminal; a closed PR may be reopened or merged later.
+    // Only that explicit GitHub evidence revives it, not an old check or commit.
+    if (card?.stage === 'merged' || (card?.stage === 'closed' && event.kind !== 'opened' && event.kind !== 'merged')) continue;
     const head = card?.head ?? null;
     const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
     const named = event.head_sha ?? head;
@@ -190,7 +192,7 @@ export function dayCardsWithAgent(events: readonly DayEventV1[], at: string): Da
     // Only a previously observed, replaced head is known to be old.
     // Results on a previously unnamed head are actual observations, not fabricated commits.
     switch (event.kind) {
-      case 'opened': if (card === undefined) put('build'); break;
+      case 'opened': if (card === undefined || card.stage === 'closed') put('build', event.head_sha ?? head, null, null); break;
       case 'work_started': if (!replaced) put('build', named, null, null); break;
       case 'commit_observed': if (!replaced && (!same || !card)) put('build', named, null, null); break;
       case 'check_started': if (!replaced) put(same && card?.stage === 'review' ? 'review' : 'test', named); break;

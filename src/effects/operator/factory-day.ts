@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DEV_ACTIVITY_SHIPPED_WINDOW_MS, type DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { sha256Hex } from '../../core/evidence/sha256';
 import {
-  decodeFactoryRecord, EMPTY_FACTORY_RECORD, projectFactoryDay, recordFactoryObservation,
+  decodeFactoryRecord, EMPTY_FACTORY_RECORD, mergeFactoryRecords, projectFactoryDay, recordFactoryObservation,
   type FactoryDayV1, type FactoryLaunch, type FactoryRecord,
 } from '../../core/dev-activity/factory-day';
 import { publishFileByRename } from '../atomic-append';
@@ -88,12 +88,13 @@ export function createFactoryDay(options: {
     const activity = options.activity();
     if (record !== null && (activity.status === 'unavailable' || activity.collected_at === null || activity.collected_at === seen)) return record;
     // Another operator of this home can have saved a newer observation.
-    const before = loadRecord(env);
+    const persisted = loadRecord(env);
+    const before = record === null ? persisted : mergeFactoryRecords(persisted, record);
     const at = now().getTime();
     const next = recordFactoryObservation(before, activity, new Date(at - KEEP_DAYS * DAY_MS).toISOString());
     record = next;
     seen = activity.collected_at;
-    if (next !== before && (content(next) !== content(before) || at - savedAt >= SAVE_MS)) {
+    if (next !== before && (content(next) !== content(persisted) || at - savedAt >= SAVE_MS)) {
       // A read-only or full disk does not stop the page: the record then lives until this process ends.
       try { saveRecord(env, next); savedAt = at; } catch { /* the next change tries again */ }
     }

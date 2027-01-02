@@ -185,7 +185,7 @@ describe("Sidebar", () => {
     await app.waitUntil(() => height() === normal);
   });
 
-  test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
+  test("lists each repository with one short state, the waiting one first, and counts the waits on Home and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
     await openSwitch(app);
@@ -193,7 +193,7 @@ describe("Sidebar", () => {
     expect(says(app, `repository-option-${SECOND}`, zh("console.repo.stale"))).toBe(true);
     expect(app.layout(`id:repository-option-${FIRST}`)!.y).toBeLessThan(app.layout(`id:repository-option-${SECOND}`)!.y);
     // The second repository did not report its count, so the two known waits are not the total.
-    expect(says(app, "nav-item-chat", "2+")).toBe(true);
+    expect(says(app, "nav-item-home", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
     expect(dock.at(-1)).toBe("2+");
     await app.keyboard.press("escape");
@@ -208,7 +208,7 @@ describe("Sidebar", () => {
     });
     await openSwitch(partial);
     await partial.waitFor(`id:repository-option-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
-    expect(says(partial, "nav-item-chat", "1+")).toBe(true);
+    expect(says(partial, "nav-item-home", "1+")).toBe(true);
   });
 
   test("a stopped service shows its repair on Home, and no repository or badge reads zero", async () => {
@@ -445,7 +445,7 @@ describe("Sidebar", () => {
     board = complete;
     await app.press("id:header-refresh");
     await app.waitUntil(() => dock.at(-1) === "4");
-    expect(says(app, "nav-item-chat", "4")).toBe(true);
+    expect(says(app, "nav-item-home", "4")).toBe(true);
     await app.press("id:nav-item-home");
     await app.waitFor(`text:${zh("home.waits.some", { count: 4 })}`);
     await app.press("id:home-waits-more");
@@ -509,9 +509,14 @@ describe("Sidebar", () => {
   test("the title bar switches the repository while the sidebar is collapsed", async () => {
     const app = await openShell(HOME_BOARD);
     await app.press("id:nav-item-architecture");
-    expect(app.shows("id:rail-chats")).toBe(false);
     await chooseRepository(app, FIRST);
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
+    // The narrow rail keeps one entry for each project, and names the one that is open.
+    expect(app.texts(`id:rail-project-${FIRST}-pm`)).toEqual(["RH"]);
+    expect(app.texts(`id:rail-project-${SECOND}-pm`)).toEqual(["RHP"]);
+    await app.press(`id:rail-project-${SECOND}-pm`);
+    await app.waitFor("id:project-pm-page");
+    expect(breadcrumb(app)).toEqual(["repo-harness-page", zh("nav.pm")]);
   });
 
   test("the Bot rail lists flat project entries and the right edge opens the selected PM directly", async () => {

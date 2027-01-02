@@ -56,8 +56,9 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
       const day = await ask(date);
       if (ended.signal.aborted) return;
       failed.set(day === null);
-      // An earlier day does not change any more.
-      if (day?.previous != null && !days().has(day.previous)) await ask(day.previous);
+      // New observations may contain late merges for an earlier day too.
+      // Revalidate it with the existing ETag without another GitHub read.
+      if (day?.previous != null) await ask(day.previous);
       if (!ended.signal.aborted) timer = setTimeout(() => void run(), POLL_MS);
     };
     void run();

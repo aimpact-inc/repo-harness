@@ -7,7 +7,7 @@ import type { DevActivityPullRequest, DevActivitySnapshotV2 } from '../../src/co
 import { dayLine, eventsUntil } from '../../src/core/board/day-line';
 import { decodeFactoryDay, decodeFactoryRecord, EMPTY_FACTORY_RECORD, projectFactoryDay, recordFactoryObservation, type FactoryLaunch, type FactoryRecord } from '../../src/core/dev-activity/factory-day';
 import { createFactoryDay, factoryLaunches, factoryRecordPath } from '../../src/effects/operator/factory-day';
-import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
+import { repoHarnessRepoIdFor, registerRepoHarnessRepo } from '../../src/effects/repo-registry';
 
 const REPO = 'repo_0123456789abcdef';
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
@@ -100,6 +100,23 @@ describe('the local record of the factory day', () => {
     expect(value.merges_complete).toBe(false);
   });
 
+  test('a previous close does not erase an observed reopening or the later merge', () => {
+    const closed = (when: string) => pull(1, { state: 'closed', closed_at: when, ci: null });
+    const prior = snapshot(at(21, 0, 1), [closed(at(20, 0, 1))]);
+    // A merge can be first observed after reopening, without a snapshot of that reopening.
+    const direct = day(observe(prior, snapshot(at(12), [merged(1, at(11))]))).repositories[0]!;
+    expect(direct.events.filter(event => event.kind === 'merged')).toMatchObject([{ pull_request: 1, at: at(11) }]);
+    expect(dayLine(direct, direct.events.length)).toMatchObject([{ stage: 'merged' }]);
+    const reopened = observe(prior, snapshot(at(9), [pull(1)]));
+    const active = day(reopened).repositories[0]!;
+    expect(active.events).toContainEqual(expect.objectContaining({ kind: 'opened', timed: false, at: at(9) }));
+    expect(dayLine(active, active.events.length)).toMatchObject([{ stage: 'test' }]);
+    const again = observe(prior, snapshot(at(9), [pull(1)]), snapshot(at(10), [closed(at(9, 30))]));
+    const final = day(again).repositories[0]!;
+    expect(final.events.filter(event => event.kind === 'closed').map(event => event.at)).toEqual([at(20, 0, 1), at(9, 30)]);
+    expect(dayLine(final, final.events.length)).toEqual([]);
+  });
+
   test('a start that names a pull request moves its card, and one that names only an issue is a worker', () => {
     const value = day(observe(snapshot(at(9, 30), [pull(1)])), [
       launch({ id: 'a', pull_request: 1 }), launch({ id: 'b' }),
@@ -189,6 +206,33 @@ describe('the operator source of the factory day', () => {
     // The latest healthy projection has dropped the prefix of the oldest permitted day.
     expect(source.read('2026-12-26').repositories[0]!.merges_complete).toBe(false);
     source.close();
+  });
+
+  test('a failed save preserves the in-memory observations and retries when disk recovers', () => {
+    const { env, repo } = setup();
+    const repository = repoHarnessRepoIdFor(repo.path);
+    let current = snapshot(at(9, 1), [pull(1)], repository);
+    let now = new Date(at(9, 1));
+    const source = createFactoryDay({ env, activity: () => current, now: () => now });
+    const path = factoryRecordPath(env);
+    try {
+      source.read('2027-01-02');
+      const old = readFileSync(path);
+      // A directory occupying the file path prevents atomic publication, even as root.
+      rmSync(path);
+      mkdirSync(path);
+      current = snapshot(at(9, 31), [pull(1, { ci: 'failure' })], repository);
+      now = new Date(at(9, 31));
+      expect(source.read('2027-01-02').repositories[0]!.events.some(e => e.kind === 'check_failed')).toBe(true);
+      rmSync(path, { recursive: true });
+      writeFileSync(path, old);
+      current = snapshot(at(10, 1), [pull(1, { ci: 'success' })], repository);
+      now = new Date(at(10, 1));
+      const events = source.read('2027-01-02').repositories[0]!.events;
+      expect(events.filter(e => e.kind === 'check_failed' || e.kind === 'check_passed').map(e => e.kind)).toEqual(['check_failed', 'check_passed']);
+      const persisted = decodeFactoryRecord(JSON.parse(readFileSync(path, 'utf8')));
+      expect(persisted.repositories[repository]!.events).toEqual(events);
+    } finally { source.close(); }
   });
 
   test('a damaged record starts again and does not stop the page', () => {

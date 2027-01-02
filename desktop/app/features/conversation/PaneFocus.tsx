@@ -8,7 +8,6 @@ export const CONVERSATION_REFUSALS: Readonly<Record<string, OperatorMessageKey>>
   conversation_access_ended: "conversation.refused.ended",
   conversation_unavailable: "conversation.refused.service",
   conversation_pane_unavailable: "conversation.refused.pane",
-  mail_recipient_relaunching: "conversation.refused.restarting",
 };
 
 export function OpenPaneButton(props: {

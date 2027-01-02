@@ -133,11 +133,10 @@ function createHostPins(env: NodeJS.ProcessEnv) {
 export function createConversationReader(store: MailboxStore, env: NodeJS.ProcessEnv) {
   const probe = createConcurrencyLimiter(4);
   const pins = createHostPins(env);
-  const read = async (repositoryId: string, feedbackOnly: boolean, signal: AbortSignal): Promise<MailboxAssignmentTarget[]> => {
+  const read = async (repositoryId: string, signal: AbortSignal): Promise<MailboxAssignmentTarget[]> => {
     // Active rows survive a pane exit. Start with the live terminals of this repository, never all historical rows.
     const terminals = await hcListAsync({
       [RH_LABEL.repository]: repositoryId,
-      ...(feedbackOnly ? { [RH_LABEL.seat]: 'orchestrator' } : {}),
     }, { env, signal });
     signal.throwIfAborted();
     const targets = await Promise.all(terminals.map(({ address, state }) => probe(async () => {
@@ -146,7 +145,7 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
       const rows = store.listActiveTargetsAtAddress(address);
       const target = rows[0];
       if (rows.length !== 1 || !target || target.seat.repository_id !== repositoryId
-        || (target.seat.role !== 'orchestrator' && (feedbackOnly || target.seat.role !== 'worker'))
+        || (target.seat.role !== 'orchestrator' && target.seat.role !== 'worker')
         || !target.host || !target.native_session_id || !SESSION_ID.test(target.native_session_id)
         || !SESSION_ID.test(target.seat.session_id)) return null;
       const terminal = await hcGetAsync(address, { env, signal });
@@ -161,8 +160,7 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
       if (rows.length !== 1 || !current || !sameMailboxSeatBinding(target.seat, current.seat)
         || target.host !== current.host || target.hc_address !== current.hc_address
         || target.native_session_id !== current.native_session_id) return [];
-      // Explicit sends check the reservation at admission, after message deduplication.
-      return feedbackOnly || !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
+      return !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
     });
   };
   /** Call after a seat binds or rebinds its session, while its host is in the foreground. */
