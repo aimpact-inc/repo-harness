@@ -157,10 +157,10 @@ export function createArchitectureSteward(props: ArchitectureStewardProps) {
   const handleAskPm = (finding: PublicArchitectureDriftFindingV1) => {
     const origin = props.origin;
     const cur = drift();
-    if (!origin || !cur || cur.repository_id !== props.repositoryId || !allFindings().some(item => item.id === finding.id)) return;
+    if (!origin || !cur || cur.measurement !== "evaluated" || cur.repository_id !== props.repositoryId || !allFindings().some(item => item.id === finding.id)) return;
     props.onAskPm?.({ origin, repositoryId: props.repositoryId, findingId: finding.id, packetDigest: cur.packet_digest });
   };
-  return { drift, driftRead, allFindings, selectedFindingId, selectFinding, handleAskPm, canAskPm: () => props.onAskPm !== undefined };
+  return { drift, driftRead, allFindings, selectedFindingId, selectFinding, handleAskPm, canAskPm: () => props.onAskPm !== undefined && drift()?.measurement === "evaluated" };
 }
 
 export function ArchitectureStewardPanel(props: { readonly steward: ArchitectureSteward; readonly worktree: ArchitectureWorktree }) {
