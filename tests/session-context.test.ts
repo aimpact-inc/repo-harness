@@ -12,7 +12,7 @@ import { historicalOrchestratorAddress } from "./helpers/mailbox-service-fixture
 import * as mailbox from "../src/effects/board/mailbox-client";
 import { MailboxStore } from "../src/effects/board/mailbox-store";
 import * as seatKey from "../src/effects/seat-mailbox-key";
-import { MailboxDaemon, seedHistoricalAssignment } from "./helpers/mailbox-service-fixture";
+import { MailboxDaemon } from "./helpers/mailbox-service-fixture";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { ROUTES, getRoute } from '../src/cli/hook/route-registry';
@@ -346,7 +346,9 @@ describe("orchestrator card", () => {
 
   /** Use a real Worker SQLite assignment and native Codex hook environment. */
   function codexHook(f: Fixture, daemon: MailboxDaemon) {
-    const { key } = seedHistoricalAssignment(daemon.paths.databasePath, { repository_id: repository, role: "worker", thread_id: "issue:45", hc_address: "t1" });
+    const registered = mailbox.mailboxClientRequest(daemon.env,daemon.supervisorKey(),{op:'register_assignment',repository_id:repository,role:'worker',thread_id:'issue:45',hc_address:'t1'});
+    expect(registered.ok).toBe(true);
+    const { key } = (registered as {ok:true,result:{key:string}}).result;
     return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(process.execPath, [
       HOOK_ENTRY, "SessionStart", "--route", "default",
     ], {

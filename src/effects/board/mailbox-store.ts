@@ -1402,8 +1402,8 @@ export class MailboxStore {
   /** Count every outstanding lease, including those of replaced assignments. */
   readBbsCounts(repositoryId: string): BbsCountsV1 | null {
     return this.db.query<BbsCountsV1, [string]>(
-      `SELECT (SELECT COUNT(*) FROM messages WHERE recipient_repository_id = ?1 AND state = 'queued') AS unread,
-              (SELECT COUNT(*) FROM assignments WHERE repository_id = ?1 AND status = 'active') AS active_assignments,
+      `SELECT (SELECT COUNT(*) FROM messages WHERE recipient_repository_id = ?1 AND state = 'queued' AND (recipient_kind='pm_inbox' OR recipient_role IN ('worker','gatekeeper'))) AS unread,
+              (SELECT COUNT(*) FROM assignments WHERE repository_id = ?1 AND status = 'active' AND role IN ('worker','gatekeeper')) AS active_assignments,
               (SELECT COUNT(*) FROM execution_slots WHERE repository_id = ?1) AS held_slots`,
     ).get(repositoryId);
   }
@@ -1626,7 +1626,7 @@ export class MailboxStore {
               MAX(m.seq) AS max_seq
        FROM messages m
        JOIN assignments a ON a.assignment_id = m.recipient_assignment_id AND a.status = 'active'
-       WHERE m.recipient_kind='seat' AND m.state = 'queued'
+       WHERE m.recipient_kind='seat' AND m.state = 'queued' AND a.role IN ('worker','gatekeeper')
        GROUP BY a.assignment_id, a.repository_id, a.thread_id, a.role, a.session_id, a.status,
                 a.host, a.native_session_id, a.hc_address
        ORDER BY MIN(m.seq) ASC`,

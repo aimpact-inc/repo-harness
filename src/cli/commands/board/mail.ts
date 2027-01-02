@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
-import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
+import { MESSAGE_STATES } from '../../../core/board/mailbox';
 import { isRecord } from '../../../core/evidence/is-record';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../effects/board/mailbox-store';
@@ -107,22 +107,18 @@ export function buildMailCommand(): Command {
     });
 
   declareCommandEnvironment(mail.command('send'), 'local')
-    .description('Send one mailbox message to a recipient seat address')
+    .description('Coordinate with another current Worker in the same project')
     .requiredOption('--repository-id <id>', 'Recipient repository ID')
-    .option('--thread-id <id>', 'Recipient thread ID; must be omitted for the orchestrator role')
-    .requiredOption('--role <role>', `Recipient role (${ROLES.join(', ')})`, parseChoice(ROLES, 'role'))
-    .requiredOption('--purpose <purpose>', `Message purpose (${PURPOSES.join(', ')})`, parseChoice(PURPOSES, 'purpose'))
+    .requiredOption('--thread-id <id>', 'Recipient Worker thread ID')
+    .requiredOption('--role <role>', 'Recipient role (worker)', parseChoice(['worker'], 'role'))
+    .requiredOption('--purpose <purpose>', 'Message purpose (coordinate)', parseChoice(['coordinate'], 'purpose'))
     .requiredOption('--body <text>', 'Message body')
     .option('--message-id <id>', 'Idempotency message ID; defaults to a fresh UUID')
     .option('--json', 'Print the service result as one JSON line')
     .action((options: {
       repositoryId: string; threadId?: string; role: string; purpose: string; body: string; messageId?: string; json?: boolean;
     }) => {
-      if (options.role === 'orchestrator' && options.threadId !== undefined) {
-        fail('mail_request_invalid');
-        return;
-      }
-      const threadId = options.role === 'orchestrator' ? ORCHESTRATOR_THREAD_ID : options.threadId;
+      const threadId = options.threadId;
       if (threadId === undefined || threadId.length === 0) {
         fail('thread_id_required');
         return;

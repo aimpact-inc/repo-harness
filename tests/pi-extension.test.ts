@@ -24,7 +24,6 @@ import { recordPluginSelection } from './helpers/install-ownership';
 import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../src/cli/hook/mailbox-format';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
-import { seedHistoricalAssignment } from './helpers/mailbox-service-fixture';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
 import type { MailboxDeliverySnapshot } from '../src/effects/board/mailbox-store';
 
@@ -1249,9 +1248,8 @@ describe('Pi mailbox wake', () => {
       return response.result as T;
     };
     const repositoryId = '1186405141';
-    const orch = seedHistoricalAssignment(service.paths.databasePath, {
-      repository_id: repositoryId, thread_id: 'orchestrator', role: 'orchestrator', host: 'claude',
-    });
+    const peer = await rpcOk<{key:string}>(supervisorKey, { op:'register_assignment',
+      repository_id:repositoryId,thread_id:'issue:99',role:'worker',host:'claude' });
     const worker = await rpcOk<{ key: string }>(supervisorKey, {
       op: 'register_assignment', repository_id: repositoryId, thread_id: 'issue:4615', role: 'worker', host: 'pi',
     });
@@ -1281,7 +1279,7 @@ describe('Pi mailbox wake', () => {
         });
       }],
     });
-    const sendToWorker = (messageId: string, body: string) => rpcOk(orch.key, {
+    const sendToWorker = (messageId: string, body: string) => rpcOk(peer.key, {
       op: 'send',
       message_id: messageId,
       recipient: { repository_id: repositoryId, thread_id: 'issue:4615', role: 'worker' },

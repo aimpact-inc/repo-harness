@@ -346,8 +346,8 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
@@ -367,27 +367,27 @@ describe('mailbox Supervisor daemon', () => {
     const sent = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-scope',
-      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report',
+      recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate',
       body: 'evidence',
     });
-    expect(sent.recipient.assignment_id).toBe(orchestrator.assignment.assignment_id);
+    expect(sent.recipient.assignment_id).toBe(peer.assignment.assignment_id);
 
     const denied = await rpc(paths.socketPath, worker.key, { op: 'read', message_id: 'message-scope' });
     expect(denied.ok).toBe(false);
     expect(denied.error).toBe('mail_scope_denied');
 
-    const read = await rpcOk<RecipientMessage>(paths.socketPath, orchestrator.key, { op: 'read', message_id: 'message-scope' });
+    const read = await rpcOk<RecipientMessage>(paths.socketPath, peer.key, { op: 'read', message_id: 'message-scope' });
     expect(read.message_id).toBe('message-scope');
 
     const dbBytes = readFileSync(paths.databasePath);
-    for (const key of [orchestrator.key, worker.key, supervisor, supervisorAfter]) {
+    for (const key of [peer.key, worker.key, supervisor, supervisorAfter]) {
       expect(dbBytes.includes(Buffer.from(key))).toBe(false);
     }
     await daemon.stop();
     expect(daemon.argv.join(' ')).not.toContain(worker.key);
     expect(daemon.argv.join(' ')).not.toContain(unknownKey);
-    for (const key of [orchestrator.key, worker.key, supervisor, supervisorAfter, unknownKey]) {
+    for (const key of [peer.key, worker.key, supervisor, supervisorAfter, unknownKey]) {
       expect(daemon.output).not.toContain(key);
     }
   });
@@ -397,20 +397,20 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const oldWorker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'old-worker-session',
     });
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-old',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate',
       body: 'old work',
     });
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-old-acked',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
@@ -418,7 +418,7 @@ describe('mailbox Supervisor daemon', () => {
       body: 'acknowledged old work',
     });
     await rpcOk<MessageRecord>(paths.socketPath, oldWorker.key, { op: 'acknowledge', message_id: 'message-old-acked' });
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-old-late',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
@@ -456,7 +456,7 @@ describe('mailbox Supervisor daemon', () => {
     expect(staleAcquire.ok).toBe(false);
     expect(staleAcquire.error).toBe('mail_assignment_not_current');
 
-    const newMessage = await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    const newMessage = await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-new',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
@@ -497,7 +497,7 @@ describe('mailbox Supervisor daemon', () => {
     expect(oldMessage.error).toBe('mail_scope_denied');
 
     const dbBytes = readFileSync(paths.databasePath);
-    for (const key of [supervisor, supervisorAfter, orchestrator.key, oldWorker.key, newWorker.key]) {
+    for (const key of [supervisor, supervisorAfter, peer.key, oldWorker.key, newWorker.key]) {
       expect(dbBytes.includes(Buffer.from(key))).toBe(false);
     }
     await daemon.stop();
@@ -508,7 +508,7 @@ describe('mailbox Supervisor daemon', () => {
     } finally {
       database.close();
     }
-    for (const key of [supervisor, supervisorAfter, orchestrator.key, oldWorker.key, newWorker.key]) {
+    for (const key of [supervisor, supervisorAfter, peer.key, oldWorker.key, newWorker.key]) {
       expect(daemon.output).not.toContain(key);
     }
   });
@@ -518,30 +518,30 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
     });
-    const invalidId = await rpc(paths.socketPath, orchestrator.key, {
+    const invalidId = await rpc(paths.socketPath, peer.key, {
       op: 'send', message_id: 'bad\nid', recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate', body: 'body',
     });
     expect(invalidId).toMatchObject({ ok: false, error: 'mail_message_id_invalid' });
-    const tooLong = await rpc(paths.socketPath, orchestrator.key, {
+    const tooLong = await rpc(paths.socketPath, peer.key, {
       op: 'send', message_id: 'a'.repeat(129), recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate', body: 'body',
     });
     expect(tooLong).toMatchObject({ ok: false, error: 'mail_message_id_invalid' });
-    const invalidThread = await rpc(paths.socketPath, orchestrator.key, {
+    const invalidThread = await rpc(paths.socketPath, peer.key, {
       op: 'send', message_id: 'valid-id_1', recipient: { repository_id: 'repo', thread_id: 'bad\nthread', role: 'worker' },
       purpose: 'coordinate', body: 'body',
     });
     expect(invalidThread).toMatchObject({ ok: false, error: 'mail_thread_id_invalid' });
     const valid = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: 'valid-id_1', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report', body: 'body',
+      op: 'send', message_id: 'valid-id_1', recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate', body: 'body',
     });
     expect(valid.message_id).toBe('valid-id_1');
   });
@@ -551,14 +551,14 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
     });
     for (const id of ['inbox-a', 'inbox-b', 'inbox-c']) {
-      await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+      await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
         op: 'send', message_id: id, recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
         purpose: 'coordinate', body: `body-${id}`,
       });
@@ -579,36 +579,36 @@ describe('mailbox Supervisor daemon', () => {
     expect(await rpc(paths.socketPath, worker.key, { op: 'list_inbox', limit: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
   });
 
-  test('a report keeps its authenticated sender across redispatch in all recipient views', async () => {
+  test('a peer message keeps its authenticated sender across redispatch in all recipient views', async () => {
     const daemon = makeDaemon();
     await daemon.start();
     const { socketPath } = daemon.paths;
     const supervisor = daemon.supervisorKey();
-    const recipient = { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' } as const;
-    const orchestrator = await register(socketPath, supervisor, { ...recipient, session_id: 'recipient-session' });
+    const recipient = { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' } as const;
+    const peer = await register(socketPath, supervisor, { ...recipient, session_id: 'recipient-session' });
     const seat = { repository_id: 'repo', thread_id: 'issue:45:docs', role: 'worker' } as const;
     const original = await register(socketPath, supervisor, { ...seat, session_id: 'sender-session' });
     const message_id = 'report-original';
     const sent = await rpcOk<MessageRecord>(socketPath, original.key, {
-      op: 'send', message_id, recipient, purpose: 'report', body: 'done',
+      op: 'send', message_id, recipient, purpose: 'coordinate', body: 'done',
       sender_assignment_id: 'supervisor', sender_role: 'orchestrator', sender_thread_id: 'issue:45:tests',
     });
     const replacement = await register(socketPath, supervisor, { ...seat, session_id: 'replacement-session' });
     expect(await rpc(socketPath, replacement.key, { op: 'inspect_message', message_id }))
       .toMatchObject({ ok: false, error: 'mail_scope_denied' });
     const metadata = {
-      seq: sent.seq, message_id, created_at: sent.created_at, purpose: 'report', state: 'queued',
-      recipient: { ...recipient, assignment_id: orchestrator.assignment.assignment_id },
+      seq: sent.seq, message_id, created_at: sent.created_at, purpose: 'coordinate', state: 'queued',
+      recipient: { ...recipient, assignment_id: peer.assignment.assignment_id },
       sender_assignment_id: original.assignment.assignment_id, sender_role: seat.role, sender_thread_id: seat.thread_id,
     };
     const read = {
       ...metadata, body: 'done',
-      sender_session_id: original.assignment.session_id, recipient_session_id: orchestrator.assignment.session_id,
+      sender_session_id: original.assignment.session_id, recipient_session_id: peer.assignment.session_id,
     };
-    expect(await rpcOk(socketPath, orchestrator.key, { op: 'read', message_id })).toEqual(read);
-    expect(await rpcOk(socketPath, orchestrator.key, { op: 'list_messages' }))
+    expect(await rpcOk(socketPath, peer.key, { op: 'read', message_id })).toEqual(read);
+    expect(await rpcOk(socketPath, peer.key, { op: 'list_messages' }))
       .toEqual({ messages: [read], cursor: sent.seq });
-    expect(await rpcOk(socketPath, orchestrator.key, { op: 'list_inbox' }))
+    expect(await rpcOk(socketPath, peer.key, { op: 'list_inbox' }))
       .toEqual({ messages: [metadata], cursor: sent.seq, has_more: false });
   });
 
@@ -617,14 +617,14 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
     });
     const body = '测试'.repeat(11_000);
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send', message_id: 'cjk-body', recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate', body,
     });
@@ -639,28 +639,28 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
     });
-    const gatekeeper = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'gatekeeper', session_id: 'gatekeeper-session',
+    const secondPeer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:98', role: 'worker', session_id: 'second-peer-session',
     });
     const request = {
       op: 'send',
       message_id: 'message-once',
-      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report',
+      recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate',
       body: 'same body',
     };
     const first = await rpcOk<MessageRecord>(paths.socketPath, worker.key, request);
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, { ...request, message_id: 'message-second', body: 'second body' });
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-gate',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'gatekeeper' },
+      recipient: { repository_id: 'repo', thread_id: 'issue:98', role: 'worker' },
       purpose: 'coordinate',
       body: 'gate work',
     });
@@ -671,26 +671,26 @@ describe('mailbox Supervisor daemon', () => {
     expect(conflict.ok).toBe(false);
     expect(conflict.error).toBe('mail_message_conflict');
 
-    const listed = await rpcOk<MessageList>(paths.socketPath, orchestrator.key, { op: 'list_messages' });
+    const listed = await rpcOk<MessageList>(paths.socketPath, peer.key, { op: 'list_messages' });
     expect(listed.messages.map(message => message.message_id)).toEqual(['message-once', 'message-second']);
     expect(listed.messages[0]!.seq).toBeLessThan(listed.messages[1]!.seq);
     expect(listed.cursor).toBe(listed.messages[1]!.seq);
-    const afterCursor = await rpcOk<MessageList>(paths.socketPath, orchestrator.key, {
+    const afterCursor = await rpcOk<MessageList>(paths.socketPath, peer.key, {
       op: 'list_messages', cursor: listed.messages[0]!.seq,
     });
     expect(afterCursor.messages.map(message => message.message_id)).toEqual(['message-second']);
-    const queued = await rpcOk<MessageList>(paths.socketPath, orchestrator.key, {
+    const queued = await rpcOk<MessageList>(paths.socketPath, peer.key, {
       op: 'list_messages', state: 'queued',
     });
     expect(queued.messages.map(message => message.message_id)).toEqual(['message-once', 'message-second']);
-    const acknowledged = await rpcOk<MessageList>(paths.socketPath, orchestrator.key, {
+    const acknowledged = await rpcOk<MessageList>(paths.socketPath, peer.key, {
       op: 'list_messages', state: 'acknowledged',
     });
     expect(acknowledged.messages).toEqual([]);
-    const gateList = await rpcOk<MessageList>(paths.socketPath, gatekeeper.key, { op: 'list_messages' });
+    const gateList = await rpcOk<MessageList>(paths.socketPath, secondPeer.key, { op: 'list_messages' });
     expect(gateList.messages.map(message => message.message_id)).toEqual(['message-gate']);
 
-    const read = await rpcOk<RecipientMessage>(paths.socketPath, orchestrator.key, { op: 'read', message_id: 'message-once' });
+    const read = await rpcOk<RecipientMessage>(paths.socketPath, peer.key, { op: 'read', message_id: 'message-once' });
     expect(read.body).toBe('same body');
   });
 
@@ -699,20 +699,20 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
     });
-    const gatekeeper = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'gatekeeper', session_id: 'gatekeeper-session',
+    const secondPeer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:98', role: 'worker', session_id: 'second-peer-session',
     });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-state',
-      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report',
+      recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate',
       body: 'status',
     });
     await rpcOk<WakeRecord>(paths.socketPath, supervisor, {
@@ -723,19 +723,19 @@ describe('mailbox Supervisor daemon', () => {
     });
     expect(unslottedSent.ok).toBe(false);
     expect(unslottedSent.error).toBe('mail_slot_not_held');
-    const orchestratorSlot = await rpcOk<SlotRecord>(paths.socketPath, supervisor, {
+    const peerSlot = await rpcOk<SlotRecord>(paths.socketPath, supervisor, {
       op: 'acquire_slot', wake_id: 'wake-sent',
     });
-    expect(orchestratorSlot.assignment_id).toBe(orchestrator.assignment.assignment_id);
+    expect(peerSlot.assignment_id).toBe(peer.assignment.assignment_id);
     const sentWake = await rpcOk<WakeRecord>(paths.socketPath, supervisor, {
       op: 'transition_wake', wake_id: 'wake-sent', state: 'sent',
     });
     expect(sentWake.state).toBe('sent');
 
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send',
       message_id: 'message-gate',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'gatekeeper' },
+      recipient: { repository_id: 'repo', thread_id: 'issue:98', role: 'worker' },
       purpose: 'coordinate',
       body: 'gate work',
     });
@@ -752,11 +752,11 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<WakeRecord>(paths.socketPath, supervisor, {
       op: 'transition_wake', wake_id: 'wake-gate', state: 'pending',
     });
-    const gatekeeperSlot = await rpcOk<SlotRecord>(paths.socketPath, supervisor, {
+    const secondPeerSlot = await rpcOk<SlotRecord>(paths.socketPath, supervisor, {
       op: 'acquire_slot', wake_id: 'wake-gate',
     });
-    expect(gatekeeperSlot.assignment_id).toBe(gatekeeper.assignment.assignment_id);
-    expect(gatekeeperSlot.assignment_id).not.toBe(orchestratorSlot.assignment_id);
+    expect(secondPeerSlot.assignment_id).toBe(secondPeer.assignment.assignment_id);
+    expect(secondPeerSlot.assignment_id).not.toBe(peerSlot.assignment_id);
     await rpcOk<WakeRecord>(paths.socketPath, supervisor, {
       op: 'transition_wake', wake_id: 'wake-gate', state: 'sent',
     });
@@ -770,7 +770,7 @@ describe('mailbox Supervisor daemon', () => {
     });
     expect(unknownAction.state).toBe('outcome_unknown');
 
-    const acknowledged = await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    const acknowledged = await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'acknowledge', message_id: 'message-state',
     });
     expect(acknowledged.state).toBe('acknowledged');
@@ -781,7 +781,7 @@ describe('mailbox Supervisor daemon', () => {
 
     await daemon.restart();
     const supervisorAfter = daemon.supervisorKey();
-    const read = await rpcOk<RecipientMessage>(paths.socketPath, orchestrator.key, { op: 'read', message_id: 'message-state' });
+    const read = await rpcOk<RecipientMessage>(paths.socketPath, peer.key, { op: 'read', message_id: 'message-state' });
     expect(read.state).toBe('processed');
     const snapshot = await rpcOk<DeliverySnapshot>(paths.socketPath, supervisorAfter, { op: 'read_delivery' });
     expect(snapshot.wakes.map(item => ({ wake_id: item.wake_id, state: item.state })).sort((a, b) => a.wake_id.localeCompare(b.wake_id))).toEqual([
@@ -790,13 +790,13 @@ describe('mailbox Supervisor daemon', () => {
     ]);
     expect(snapshot.actions).toEqual([{ action_id: 'action-1', state: 'outcome_unknown' }]);
     const sortSlots = (slots: readonly SlotRecord[]) => [...slots].sort((a, b) => a.wake_id.localeCompare(b.wake_id));
-    expect(sortSlots(snapshot.slots)).toEqual(sortSlots([orchestratorSlot, gatekeeperSlot]));
+    expect(sortSlots(snapshot.slots)).toEqual(sortSlots([peerSlot, secondPeerSlot]));
 
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-next',
-      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report',
+      recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate',
       body: 'next status',
     });
     await rpcOk<WakeRecord>(paths.socketPath, supervisorAfter, {
@@ -809,28 +809,28 @@ describe('mailbox Supervisor daemon', () => {
     const wrongEnd = await rpc(paths.socketPath, supervisorAfter, {
       op: 'release_slot',
       wake_id: 'wake-sent',
-      assignment_id: orchestrator.assignment.assignment_id,
+      assignment_id: peer.assignment.assignment_id,
       session_id: 'other-session',
     });
     expect(wrongEnd.ok).toBe(false);
     expect(wrongEnd.error).toBe('mail_slot_release_unconfirmed');
     const stillHeld = await rpcOk<DeliverySnapshot>(paths.socketPath, supervisorAfter, { op: 'read_delivery' });
-    expect(sortSlots(stillHeld.slots)).toEqual(sortSlots([orchestratorSlot, gatekeeperSlot]));
+    expect(sortSlots(stillHeld.slots)).toEqual(sortSlots([peerSlot, secondPeerSlot]));
 
     const released = await rpcOk<{ released: boolean }>(paths.socketPath, supervisorAfter, {
       op: 'release_slot',
       wake_id: 'wake-sent',
-      assignment_id: orchestrator.assignment.assignment_id,
-      session_id: orchestrator.assignment.session_id,
+      assignment_id: peer.assignment.assignment_id,
+      session_id: peer.assignment.session_id,
     });
     expect(released).toEqual({ released: true });
     const afterRelease = await rpcOk<DeliverySnapshot>(paths.socketPath, supervisorAfter, { op: 'read_delivery' });
-    expect(afterRelease.slots).toEqual([gatekeeperSlot]);
+    expect(afterRelease.slots).toEqual([secondPeerSlot]);
     const reacquired = await rpcOk<SlotRecord>(paths.socketPath, supervisorAfter, { op: 'acquire_slot', wake_id: 'wake-next' });
     expect(reacquired.wake_id).toBe('wake-next');
-    expect(reacquired.assignment_id).toBe(orchestrator.assignment.assignment_id);
+    expect(reacquired.assignment_id).toBe(peer.assignment.assignment_id);
 
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send', message_id: 'message-ack-slot',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate', body: 'ack after slot',
@@ -851,7 +851,7 @@ describe('mailbox Supervisor daemon', () => {
     const afterClose = await rpcOk<DeliverySnapshot>(paths.socketPath, supervisorAfter, { op: 'read_delivery' });
     expect(afterClose.slots.some(slot => slot.assignment_id === worker.assignment.assignment_id)).toBe(false);
 
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, {
       op: 'send', message_id: 'message-ack-before',
       recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
       purpose: 'coordinate', body: 'ack before wake',
@@ -879,15 +879,15 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
     });
     const send = (messageId: string) => rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: messageId, recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report', body: `body ${messageId}`,
+      op: 'send', message_id: messageId, recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate', body: `body ${messageId}`,
     });
     await send('message-queued');
     const supersededQueued = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
@@ -900,14 +900,14 @@ describe('mailbox Supervisor daemon', () => {
     expect(repeated).toEqual(supersededQueued);
 
     await send('message-acked');
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-acked' });
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, { op: 'acknowledge', message_id: 'message-acked' });
     const supersededAcked = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'supersede_message', message_id: 'message-acked',
     });
     expect(supersededAcked.state).toBe('superseded');
 
     await send('message-processed');
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-processed' });
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, { op: 'acknowledge', message_id: 'message-processed' });
     await rpcOk<MessageRecord>(paths.socketPath, supervisor, { op: 'process_message', message_id: 'message-processed' });
     const refused = await rpc(paths.socketPath, worker.key, { op: 'supersede_message', message_id: 'message-processed' });
     expect(refused.ok).toBe(false);
@@ -925,8 +925,8 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
@@ -936,15 +936,15 @@ describe('mailbox Supervisor daemon', () => {
     });
     expect(missing).toEqual({ exists: false, state: null });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report', body: 'secret body',
+      op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate', body: 'secret body',
     });
     const inspected = await rpcOk<Record<string, unknown>>(paths.socketPath, worker.key, {
       op: 'inspect_message', message_id: 'message-inspect',
     });
     expect(inspected).toEqual({ exists: true, state: 'queued' });
     expect(Object.keys(inspected).sort()).toEqual(['exists', 'state']);
-    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-inspect' });
+    await rpcOk<MessageRecord>(paths.socketPath, peer.key, { op: 'acknowledge', message_id: 'message-inspect' });
     const inspectedAcked = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, supervisor, {
       op: 'inspect_message', message_id: 'message-inspect',
     });
@@ -956,20 +956,20 @@ describe('mailbox Supervisor daemon', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    const peer = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
     });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: 'message-private', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report', body: 'worker body',
+      op: 'send', message_id: 'message-private', recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+      purpose: 'coordinate', body: 'worker body',
     });
-    const inspect = await rpc(paths.socketPath, orchestrator.key, { op: 'inspect_message', message_id: 'message-private' });
+    const inspect = await rpc(paths.socketPath, peer.key, { op: 'inspect_message', message_id: 'message-private' });
     expect(inspect.ok).toBe(false);
     expect(inspect.error).toBe('mail_scope_denied');
-    const supersede = await rpc(paths.socketPath, orchestrator.key, { op: 'supersede_message', message_id: 'message-private' });
+    const supersede = await rpc(paths.socketPath, peer.key, { op: 'supersede_message', message_id: 'message-private' });
     expect(supersede.ok).toBe(false);
     expect(supersede.error).toBe('mail_scope_denied');
     const stillQueued = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, worker.key, {
@@ -1000,6 +1000,15 @@ describe('mailbox Supervisor daemon', () => {
       op: 'register_assignment', repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'worker', session_id: 'session',
     });
     expect(badWorkerRegister).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    for (const [key, recipient, purpose] of [
+      [worker.key, { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' }, 'report'],
+      [orchestrator.key, { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' }, 'coordinate'],
+    ] as const) {
+      expect(await rpc(paths.socketPath, key, { op: 'send', message_id: 'retired-direct', recipient, purpose, body: 'never send' }))
+        .toMatchObject({ ok: false, error: key === orchestrator.key ? 'mail_caller_unbound' : 'mail_scope_denied' });
+    }
+    expect(await rpcOk(paths.socketPath, supervisor, { op: 'inspect_message', message_id: 'retired-direct' }))
+      .toEqual({ exists: false, state: null });
     const badOrchestratorRecipient = await rpc(paths.socketPath, worker.key, {
       op: 'send', message_id: 'message-bad-orchestrator-thread',
       recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
@@ -1011,7 +1020,7 @@ describe('mailbox Supervisor daemon', () => {
       recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'worker' },
       purpose: 'coordinate', body: 'bad recipient role thread',
     });
-    expect(badOtherRoleRecipient).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    expect(badOtherRoleRecipient).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
   });
 });
 
@@ -1211,8 +1220,8 @@ function countHc(log: string, verb: string): number {
   return readLogLines(log).filter(line => (JSON.parse(line) as string[])[0] === verb).length;
 }
 
-async function sendWorker(paths: ReturnType<typeof mailboxServicePaths>, orchestratorKey: string, messageId: string): Promise<void> {
-  const sent = await rpc(paths.socketPath, orchestratorKey, {
+async function sendWorker(paths: ReturnType<typeof mailboxServicePaths>, peerKey: string, messageId: string): Promise<void> {
+  const sent = await rpc(paths.socketPath, peerKey, {
     op: 'send', message_id: messageId,
     recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' },
     purpose: 'coordinate', body: messageId,
@@ -1225,22 +1234,22 @@ async function registerWakeSeats(
   worker: Record<string, unknown>,
   messageId: string,
   threadId = 'issue:45',
-): Promise<{ readonly paths: ReturnType<typeof mailboxServicePaths>; readonly worker: Registered; readonly orchestrator: Registered }> {
+): Promise<{ readonly paths: ReturnType<typeof mailboxServicePaths>; readonly worker: Registered; readonly peer: Registered }> {
   const paths = mailboxServicePaths(daemon.env);
   const supervisor = daemon.supervisorKey();
   const registeredWorker = await rpcOk<Registered>(paths.socketPath, supervisor, {
     op: 'register_assignment', repository_id: 'repo', thread_id: threadId, role: 'worker', ...worker,
   });
-  const orchestrator = await register(paths.socketPath, supervisor, {
-    repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
+  const peer = await register(paths.socketPath, supervisor, {
+    repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
   });
-  const sent = await rpc(paths.socketPath, orchestrator.key, {
+  const sent = await rpc(paths.socketPath, peer.key, {
     op: 'send', message_id: messageId,
     recipient: { repository_id: 'repo', thread_id: threadId, role: 'worker' },
     purpose: 'coordinate', body: 'wake this seat',
   });
   expect(sent.ok).toBe(true);
-  return { paths, worker: registeredWorker, orchestrator };
+  return { paths, worker: registeredWorker, peer };
 }
 
 async function claimPiDuringCheck(status: string) {
@@ -1250,7 +1259,7 @@ async function claimPiDuringCheck(status: string) {
   writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, status), getGate });
   configureWake(daemon, { mailDebounceMs: 30 });
   await daemon.start();
-  const { paths, worker, orchestrator } = await registerWakeSeats(daemon, {
+  const { paths, worker, peer } = await registerWakeSeats(daemon, {
     session_id: 'pi-gap', host: 'pi', hc_address: 't1',
   }, 'pi-first');
   await waitForValue(() => existsSync(getGate + '.started'));
@@ -1262,7 +1271,7 @@ async function claimPiDuringCheck(status: string) {
     // The dispatcher processes this other seat only after it has consumed the paused result.
     const recipient = { repository_id: 'repo', thread_id: 'issue:46', role: 'worker' };
     await rpcOk(paths.socketPath, daemon.supervisorKey(), { op: 'register_assignment', ...recipient, host: 'codex' });
-    await rpcOk(paths.socketPath, orchestrator.key, {
+    await rpcOk(paths.socketPath, peer.key, {
       op: 'send', message_id: 'after-check', recipient, purpose: 'coordinate', body: 'check',
     });
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
@@ -1270,7 +1279,7 @@ async function claimPiDuringCheck(status: string) {
     await waitForValue(() => wakeSnapshot(daemon).wakes.some(wake => wake.message_id === 'after-check'));
     return wakeSnapshot(daemon).wakes.find(wake => wake.wake_id === wake_id);
   };
-  return { daemon, paths, worker, orchestrator, wake_id, claim, resume };
+  return { daemon, paths, worker, peer, wake_id, claim, resume };
 }
 
 describe('mailbox Supervisor wake dispatcher', () => {
@@ -1281,7 +1290,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
       terminal: { address: 't1', state: 'live', turn: 0, labels: workerTerminalLabels(), status: { state: 'idle' } },
     });
     await daemon.start();
-    const { paths, worker, orchestrator } = await registerWakeSeats(daemon, {
+    const { paths, worker, peer } = await registerWakeSeats(daemon, {
       session_id: 'codex-session-1', host: 'codex', native_session_id: 'codex-thread-1', hc_address: 't1',
     }, 'codex-batch-1');
     const sentWake = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'));
@@ -1299,7 +1308,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     writeHcConfig(fakes.hcConfig, {
       terminal: { address: 't1', state: 'live', turn: 1, labels: workerTerminalLabels(), status: { state: 'working' } },
     });
-    const secondSent = await rpc(paths.socketPath, orchestrator.key, {
+    const secondSent = await rpc(paths.socketPath, peer.key, {
       op: 'send', message_id: 'codex-batch-2',
       recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' },
       purpose: 'coordinate', body: 'queued during the turn',
@@ -1497,16 +1506,16 @@ describe('mailbox Supervisor wake dispatcher', () => {
 
   for (const status of ['working', 'idle']) {
     test(`keeps a submitted Pi batch intact when hc returns a stale ${status} pane`, async () => {
-      const { daemon, paths, worker, orchestrator, wake_id, claim, resume } = await claimPiDuringCheck(status);
+      const { daemon, paths, worker, peer, wake_id, claim, resume } = await claimPiDuringCheck(status);
       await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_submission', wake_id, outcome: 'submitted' });
-      if (status === 'idle') await sendWorker(paths, orchestrator.key, 'pi-second');
+      if (status === 'idle') await sendWorker(paths, peer.key, 'pi-second');
       expect(await resume()).toMatchObject({
         state: 'sent', submission: 'submitted', seq: 1, message_id: 'pi-first', turn_base: null,
       });
       expect(await claim()).toBeNull();
       await rpcOk(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'pi-first' });
       expect(await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_turn_end', wake_id })).toEqual({ released: true });
-      if (status === 'working') await sendWorker(paths, orchestrator.key, 'pi-second');
+      if (status === 'working') await sendWorker(paths, peer.key, 'pi-second');
       const next = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake =>
         wake.message_id === 'pi-second' && wake.state === 'pending'));
       expect(next.wake_id).not.toBe(wake_id);
@@ -1603,7 +1612,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'working') });
     await daemon.start();
     const claude = { session_id: 'claude-b', host: 'claude', hc_address: 't1' };
-    const { paths, worker, orchestrator } = await registerWakeSeats(daemon, claude, 'b-first');
+    const { paths, worker, peer } = await registerWakeSeats(daemon, claude, 'b-first');
     await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'held'));
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
     const acked = await rpc(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'b-first' });
@@ -1613,7 +1622,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
       return snapshot.wakes[0]?.state === 'closed' && snapshot.slots.length === 0 ? snapshot : null;
     });
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
-    await sendWorker(paths, orchestrator.key, 'b-second');
+    await sendWorker(paths, peer.key, 'b-second');
     await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent' && wake.message_id === 'b-second'));
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
     const snapshot = wakeSnapshot(daemon);
@@ -1633,7 +1642,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
     await daemon.start();
     const claude = { session_id: 'claude-c', host: 'claude', hc_address: 't1' };
-    const { paths, orchestrator } = await registerWakeSeats(daemon, claude, 'c-first');
+    const { paths, peer } = await registerWakeSeats(daemon, claude, 'c-first');
     await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'));
     for (let turn = 1; turn <= 8; turn += 1) {
       await Bun.sleep(250);
@@ -1651,7 +1660,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     );
     expect(delivery.messages[0]).toMatchObject({ message_id: 'c-first', state: 'queued' });
 
-    await sendWorker(paths, orchestrator.key, 'c-second');
+    await sendWorker(paths, peer.key, 'c-second');
     await waitForValue(() => wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent' && wake.seq === 2));
     expect(countHc(fakes.hcLog, 'send')).toBe(2);
     expect(wakeSnapshot(daemon).wakes.filter(wake => wake.state === 'sent').map(wake => wake.seq).sort()).toEqual([1, 2]);
@@ -1729,7 +1738,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
     await daemon.start();
     const codex = { session_id: 'c1', host: 'codex', native_session_id: 'c1' };
-    const { paths, worker, orchestrator } = await registerWakeSeats(daemon, codex, 'f-first');
+    const { paths, worker, peer } = await registerWakeSeats(daemon, codex, 'f-first');
     const unavailable = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'unavailable'));
     expect(unavailable).toMatchObject({
       mode: 'unavailable', reason: 'turn_end_unobservable', submission: 'not_attempted', seq: 1,
@@ -1737,7 +1746,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(wakeSnapshot(daemon).slots).toHaveLength(0);
     expect(readLogLines(fakes.codexLog)).toHaveLength(0);
     expect((await rpc(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'f-first' })).ok).toBe(true);
-    await sendWorker(paths, orchestrator.key, 'f-second');
+    await sendWorker(paths, peer.key, 'f-second');
     await Bun.sleep(1_500);
     expect(readLogLines(fakes.codexLog)).toHaveLength(0);
     expect(wakeSnapshot(daemon).slots).toHaveLength(0);
@@ -1820,7 +1829,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     configureWake(daemon, { mailDebounceMs: 50, heldBackupMs: 80, submittedBackupMs: 120 });
     await daemon.start();
     const claude = { session_id: 'claude-g', host: 'claude', hc_address: 't1' };
-    const { paths, orchestrator } = await registerWakeSeats(daemon, claude, 'g-first');
+    const { paths, peer } = await registerWakeSeats(daemon, claude, 'g-first');
     await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'));
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
 
@@ -1834,7 +1843,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
 
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(1, 'idle') });
-    await sendWorker(paths, orchestrator.key, 'g-second');
+    await sendWorker(paths, peer.key, 'g-second');
     await waitForValue(() => wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent' && wake.seq === 2));
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(1, 'working'), getErrorKind: 'not_found' });
@@ -1919,11 +1928,11 @@ describe('mailbox Supervisor wake dispatcher', () => {
     configureWake(daemon, { mailDebounceMs: 300 });
     await daemon.start();
     const claude = { session_id: 'claude-j', host: 'claude', hc_address: 't1' };
-    const { paths, orchestrator } = await registerWakeSeats(daemon, claude, 'j0');
+    const { paths, peer } = await registerWakeSeats(daemon, claude, 'j0');
     // The mail never pauses for the debounce time, so a timer that restarts on each message never fires here.
     let sent = false;
     for (let index = 1; index <= 50 && !sent; index += 1) {
-      await sendWorker(paths, orchestrator.key, `j${index}`);
+      await sendWorker(paths, peer.key, `j${index}`);
       await Bun.sleep(100);
       sent = wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent');
     }
@@ -2038,13 +2047,13 @@ describe('mailbox Supervisor wake dispatcher', () => {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session-1',
     });
     await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
+      repository_id: 'repo', thread_id: 'issue:99', role: 'worker', session_id: 'peer-session',
     });
     for (const messageId of ['sender-voided', 'sender-kept']) {
       await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
         op: 'send', message_id: messageId,
-        recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-        purpose: 'report', body: messageId,
+        recipient: { repository_id: 'repo', thread_id: 'issue:99', role: 'worker' },
+        purpose: 'coordinate', body: messageId,
       });
     }
 
@@ -2124,6 +2133,7 @@ process.stdin.once('data', chunk => {
 const bbsRepo = { repository_id: '100', registration_id: 'registration-1' };
 const bbsOther = { repository_id: '101', registration_id: 'registration-2' };
 const bbsSeat = { repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'first' } as const;
+const bbsWorker = { repository_id: '100', thread_id: 'issue:99', role: 'worker', session_id: 'first' } as const;
 
 function bbsFixture() {
   const fixture: { scope: MailboxBbsScope; scopes: number; probes: string[][]; reads: unknown[][] } = {
@@ -2313,7 +2323,7 @@ console.log(JSON.stringify({ id: 100 }));
           name: 'fr-w-' + i, ...foreground(terminal.cwd, 'claude', 30 + i * 2),
           labels: { ...workerTerminalLabels(i === 4 ? '101' : '100'), 'repo-harness.issue': String(i) } })),
       ] });
-      await bindHost(socketPath, orch);
+      expect(await rpc(socketPath, orch.key, { op:'bind_session', source:'startup', session_id:orch.assignment.session_id })).toMatchObject(unbound);
       // The worker bound before its pane existed, so it has no host. Its next bind records one.
       await rpcOk(socketPath, launch.key, { op: 'bind_session', session_id: 'worker-native', host: 'codex', source: 'resume' });
       for (const request of [
@@ -2340,7 +2350,7 @@ console.log(JSON.stringify({ id: 100 }));
       expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11 })).toEqual({ targets: [] });
       expect(await rpc(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
         .toMatchObject(invalid);
-      for (const caller of [orch.key, launch.key, home.key, supervisor]) {
+      for (const caller of [launch.key, home.key, supervisor]) {
         for (const request of [roster, observe, revoke, ...(caller === supervisor ? [] : [grant])]) {
           expect(await rpc(socketPath, caller, request)).toMatchObject(denied);
         }
@@ -2374,13 +2384,13 @@ console.log(JSON.stringify({ id: 100 }));
     await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
       const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
-      await bindHost(socketPath, orch);
+      expect(await rpc(socketPath, orch.key, { op:'bind_session', source:'startup', session_id:orch.assignment.session_id })).toMatchObject(unbound);
       const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
       expect(await rpcOk(socketPath, key, roster)).toEqual({ targets: [] });
       const request = feedback(orch);
       expect(await rpc(socketPath, key, request)).toMatchObject(denied);
       expect(await rpc(socketPath, supervisor, request)).toMatchObject(invalid);
-      expect(await rpcOk(socketPath, orch.key, { op: 'list_inbox' })).toMatchObject({ messages: [] });
+      expect(await rpc(socketPath, orch.key, { op: 'list_inbox' })).toMatchObject(unbound);
       expect(service.readBbsCounts('100')?.unread).toBe(0);
       expect(await rpcOk(socketPath, key, roster)).toEqual({ targets: [] });
     });
@@ -2614,7 +2624,7 @@ describe('mailbox BBS access', () => {
       await expect(startMailboxService(daemon.env, { openBbsCache() { opens++; return bbs; } }))
         .rejects.toMatchObject({ code: 'mailbox_daemon_running' });
       expect(opens).toBe(1);
-      const seat = await register(socketPath, daemon.supervisorKey(), bbsSeat);
+      const seat = await register(socketPath, daemon.supervisorKey(), bbsWorker);
       await rpcOk(socketPath, seat.key, context);
       expect(fixture.reads).toEqual([['context', '100', context.since]]);
       expect(await rpc(socketPath, daemon.supervisorKey(), { op: 'refresh' })).toMatchObject(invalid);
@@ -2634,13 +2644,13 @@ describe('mailbox BBS access', () => {
     await withService(daemon, { bbs, openBbsCache }, async service => {
       expect(service.bbsCache).toBeNull();
       const supervisor = daemon.supervisorKey();
-      seatKey = (await register(socketPath, supervisor, bbsSeat)).key;
+      seatKey = (await register(socketPath, supervisor, { ...bbsWorker, thread_id: 'issue:99', role: 'worker' })).key;
       await rpcOk(socketPath, seatKey, context);
       expect(opens).toBe(0);
-      const worker = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'issue:4', role: 'worker' });
+      const worker = await register(socketPath, supervisor, { ...bbsWorker, thread_id: 'issue:4', role: 'worker' });
       await rpcOk(socketPath, worker.key, {
-        op: 'send', message_id, purpose: 'report', body: 'queued before restart',
-        recipient: { repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
+        op: 'send', message_id, purpose: 'coordinate', body: 'queued before restart',
+        recipient: { repository_id: '100', thread_id: 'issue:99', role: 'worker' },
       });
     });
     await withService(daemon, { openBbsCache }, async service => {
@@ -2661,9 +2671,9 @@ describe('mailbox BBS access', () => {
     const match = { op: 'bbs_match', tags: ['Board', 'exact-tag', '𐐀'.repeat(64)] };
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
-      const seat = await register(socketPath, supervisor, bbsSeat);
-      const worker = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'issue:4', role: 'worker' });
-      const reviewer = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'pr:6', role: 'gatekeeper' });
+      const seat = await register(socketPath, supervisor, bbsWorker);
+      const worker = await register(socketPath, supervisor, { ...bbsWorker, thread_id: 'issue:4', role: 'worker' });
+      const reviewer = await register(socketPath, supervisor, { ...bbsWorker, thread_id: 'pr:6', role: 'gatekeeper' });
       for (const request of [context, match]) expect(await rpc(socketPath, supervisor, request)).toMatchObject(denied);
       for (const request of [grant, home, revoke]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(denied);
       for (const request of [
@@ -2693,7 +2703,7 @@ describe('mailbox BBS access', () => {
         expect(await connection.request(match)).toMatchObject(unbound);
         expect(fixture.scopes).toBe(prior);
       } finally { connection.close(); }
-      await register(socketPath, supervisor, { ...bbsSeat, session_id: 'redispatched' });
+      await register(socketPath, supervisor, { ...bbsWorker, session_id: 'redispatched' });
       expect(await rpc(socketPath, seat.key, context)).toMatchObject(unbound);
       expect(fixture.reads).toEqual([
         ['context', '100', context.since], ['match', '100', match.tags],
@@ -2712,7 +2722,7 @@ describe('mailbox BBS access', () => {
     fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
-      const workerSeat = { ...bbsSeat, role: 'worker' as const, thread_id: 'issue:2' };
+      const workerSeat = { ...bbsWorker, role: 'worker' as const, thread_id: 'issue:2' };
       const seat = await register(socketPath, supervisor, workerSeat);
       const other = await register(socketPath, supervisor, { ...workerSeat, repository_id: '101' });
       const desktop = await rpcOk<Grant>(socketPath, supervisor, grant);
@@ -2770,7 +2780,7 @@ describe('mailbox BBS access', () => {
     const { bbs, fixture } = bbsFixture();
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
-      const seat = await register(socketPath, supervisor, bbsSeat);
+      const seat = await register(socketPath, supervisor, bbsWorker);
       const original = fixture.scope;
       fixture.scope = { ...original, observed: [bbsOther] };
       expect(await rpc(socketPath, seat.key, context)).toMatchObject(denied);
@@ -2793,7 +2803,7 @@ describe('mailbox BBS access', () => {
     const { socketPath } = daemon.paths;
     const { bbs } = bbsFixture();
     await withService(daemon, { bbs }, async () => {
-      const seat = await register(socketPath, daemon.supervisorKey(), bbsSeat);
+      const seat = await register(socketPath, daemon.supervisorKey(), bbsWorker);
       for (const code of ['bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_not_ready', 'private/path']) {
         bbs.context = () => { throw Object.assign(new Error('private details'), { code }); };
         expect(await rpc(socketPath, seat.key, context)).toEqual({
@@ -2946,7 +2956,7 @@ describe('mailbox Supervisor in-process ports', () => {
       const before=await delivery();
       for(const seat of [old,worker,recipient]){
         for(const message_id of ['current','absent']){
-          expect(await rpc(socketPath,seat.key,{op:'process_message',message_id})).toEqual({id:1,ok:false,error:'mail_scope_denied'});
+          expect(await rpc(socketPath,seat.key,{op:'process_message',message_id})).toMatchObject({ok:false,error:seat.key===old.key?'mail_caller_unbound':'mail_scope_denied'});
         }
       }
       expect(await delivery()).toEqual(before);
@@ -3041,11 +3051,28 @@ describe('mailbox Supervisor in-process ports', () => {
       const list = { op: 'list_execution_slots', repository_id: 'repo' };
       const orchestratorSeat = { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' } as const;
       const retired = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'retired' });
-      const orchestrator = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'bound' });
-      for (const key of [supervisor, orchestrator.key]) {
-        expect(await rpc(paths.socketPath, key, list)).toEqual({ id: 1, ok: true, result: { slots: leased.slots } });
-      }
-      expect(await rpc(paths.socketPath, orchestrator.key, { ...list, repository_id: 'other' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      const orchestrator = seedHistoricalAssignment(paths.databasePath, { ...orchestratorSeat, session_id: 'bound', hc_address: 't9' });
+      // Seed only historical evidence directly: the retired key cannot create a current wake.
+      const history = new MailboxStore(paths.databasePath);
+      try {
+        const historic = history.insertMessage({ message_id: 'historic-unknown', sender_assignment_id: next.assignment.assignment_id,
+          sender_session_id: next.assignment.session_id, recipient: orchestrator.assignment, purpose: 'report',
+          body: 'historical evidence', created_at: new Date().toISOString() });
+        history.insertWake({ wake_id: 'historic-wake', message_id: historic.message_id, seq: historic.seq,
+          seat: orchestrator.assignment, state: 'pending', mode: 'native', reason: null, submission: 'unknown',
+          attempts: 1, retry_at: null, turn_base: null, created_at: historic.created_at });
+        history.writeSlot({ ...orchestrator.assignment, wake_id: 'historic-wake' });
+      } finally { history.close(); }
+      const mixed = await rpcOk<{ slots: ReadonlyArray<{ assignment_id: string; hc_address: string; wake_id: string }> }>(paths.socketPath, supervisor, list);
+      expect(mixed.slots).toHaveLength(2);
+      expect(mixed.slots.find(slot => slot.hc_address === 't1')).toEqual(leased.slots[0]);
+      expect(mixed.slots.find(slot => slot.hc_address === 't9')).toMatchObject({
+        role: 'orchestrator', assignment_id: orchestrator.assignment.assignment_id, wake_id: 'historic-wake',
+      });
+      expect<unknown>(service.readExecutionSlots('repo')).toEqual({ status: 'observed', slots: mixed.slots });
+      expect(wakeSnapshot(daemon).wakes.find(wake => wake.wake_id === 'historic-wake')).toMatchObject({state:'pending',submission:'unknown'});
+      expect(await rpc(paths.socketPath, orchestrator.key, list)).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
+      expect(await rpc(paths.socketPath, orchestrator.key, { ...list, repository_id: 'other' })).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
       expect(await rpc(paths.socketPath, next.key, list)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
       expect(await rpc(paths.socketPath, retired.key, list)).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
       await rpcOk(paths.socketPath, supervisor, { ...seat, thread_id: 'issue:46', session_id: 'second', hc_address: 't2' });

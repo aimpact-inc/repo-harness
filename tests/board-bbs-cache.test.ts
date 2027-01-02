@@ -5,11 +5,9 @@ import { join } from 'node:path';
 import { BOARD_KIND, BOARD_PROTOCOL, type BoardItemV1, type BoardV1 } from '../src/core/board/board-contract';
 import { observeBbs, type BbsObservationV1 } from '../src/core/board/bbs';
 import { BBS_PROTOCOL, MAX_PARENTS } from '../src/core/board/bbs/contract';
-import { ORCHESTRATOR_THREAD_ID } from '../src/core/board/mailbox';
 import { openBbsCache, type BbsCache, type BbsObserver } from '../src/effects/board/bbs-cache';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
-import { seedHistoricalAssignment } from './helpers/mailbox-service-fixture';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
 import { gitExecFileSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock, type ExclusiveDirectoryLockHandle } from '../src/effects/locking/exclusive-directory-lock';
@@ -152,8 +150,7 @@ test.each(['bbs_context', 'bbs_match', 'bbs_home', 'grant_bbs_home', 'handoff', 
         if (!response.ok) throw new Error(response.error);
         return (response.result as { key: string }).key;
       };
-      const seat = seedHistoricalAssignment(service.paths.databasePath, { repository_id: '101', thread_id: ORCHESTRATOR_THREAD_ID,
-        role: 'orchestrator', session_id: 'first' }).key;
+      const seat = await getKey({ op:'register_assignment', repository_id:'101', thread_id:'issue:99', role:'worker', session_id:'first' });
       const observer = await admit(cache, path);
       await observer.publish(observation(observer, 2));
       observer.detach();
