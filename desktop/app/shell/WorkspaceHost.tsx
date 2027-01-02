@@ -50,7 +50,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
   const directionPage = signal<"board" | "features">("board");
-  const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
+  const setupWorkspace = computed(() => workspace() === "environment" || (workspace() === "tools" && toolTab(loc().item) !== "subagents"));
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
   effect(() => {
@@ -110,7 +110,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   effect(() => {
     const repo = selectedRepository();
     props.store.refreshTick();
-    if (workspace() !== "tools" || !repo || !props.origin) { projectToolsLoader.reset(); return; }
+    if (workspace() !== "tools" || toolTab(loc().item) === "subagents" || !repo || !props.origin) { projectToolsLoader.reset(); return; }
     void projectToolsLoader.load(`${props.origin}:${repo.id}`);
   });
 
@@ -203,6 +203,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
 
         <If when={workspace() === "tools"}>
           <ToolsPage
+            origin={props.origin}
+            refreshGeneration={props.store.refreshTick()}
             snapshot={setupLoader.data()}
             loading={setupPending()}
             failedReason={setupFailedReason()}

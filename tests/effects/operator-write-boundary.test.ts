@@ -116,6 +116,8 @@ describe('operator structural write boundary', () => {
       'conversation_shell_open',
       'conversation_shell_end',
       'setup',
+      'native_subagents_global',
+      'native_subagents_project',
       'project_tool_declarations',
       'environment_chat_messages',
       'environment_chat_abort',
