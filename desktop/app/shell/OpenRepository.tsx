@@ -68,28 +68,29 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
     }
   };
 
-  /** Creates only a new local Git/RH project in a user-selected parent. No remote or stack is created. */
-  const create = async (name:string, onCreated: (id:string) => void = onOpened):Promise<void> => {
-    if(picking||!validLocalProjectName(name))return;
-    const expected=host();if(!expected)return;
+  /** Creates only a new local Git/RH project in a user-selected parent. No remote or stack is created. Null when there is none. */
+  const create = async (name:string):Promise<string|null> => {
+    if(picking||!validLocalProjectName(name))return null;
+    const expected=host();if(!expected)return null;
     picking=true;
     try{
       const parent=await OperatorHost.chooseRepository(t("newProject.parent"),t("newProject.createLocal"));
-      if(parent.cancelled||host()!==expected)return;
-      if(!parent.ok||!parent.value){problem.set({code:"open_failed",path:null,detail:null});return;}
+      if(parent.cancelled||host()!==expected)return null;
+      if(!parent.ok||!parent.value){problem.set({code:"open_failed",path:null,detail:null});return null;}
       const reply=await postWrite<LocalProjectCreated>(OPERATOR_PROJECT_CREATE_PATH,{parent:parent.value,name});
-      if(host()!==expected)return;
-      if(!reply.ok){problem.set({code:["reconcile_required","network_error","invalid_response","write_request_failed","native_write_failed"].includes(reply.code)?"repository_create_incomplete":reply.code,path:parent.value,detail:null});return;}
+      if(host()!==expected)return null;
+      if(!reply.ok){problem.set({code:["reconcile_required","network_error","invalid_response","write_request_failed","native_write_failed"].includes(reply.code)?"repository_create_incomplete":reply.code,path:parent.value,detail:null});return null;}
       // A successful write is not enough: select only after the new registry entry is actually observed.
       await store.refresh(expected.origin,expected);
       const observed=store.registryObservation();
       if(host()!==expected||observed?.hostEpoch!==expected||
          !observed.repositories.some(row=>row.repository_id===reply.data.repository_id)){
-        problem.set({code:"repository_create_incomplete",path:reply.data.path,detail:null});return;
+        problem.set({code:"repository_create_incomplete",path:reply.data.path,detail:null});return null;
       }
-      problem.set(null);onCreated(reply.data.repository_id);
+      problem.set(null);return reply.data.repository_id;
     }catch{
       if(host()===expected)problem.set({code:"repository_create_incomplete",path:null,detail:null});
+      return null;
     }finally{picking=false;}
   };
   const setUp = async () => {

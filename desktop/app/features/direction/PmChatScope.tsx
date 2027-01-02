@@ -17,7 +17,7 @@ interface ScopeProps {
 
 function ProjectPmOwner(props: ScopeProps & { readonly scopeKey: string }) {
   const revision = signal(0);
-  const chat = createPmChat(props.scopeKey, (props.ports ?? pmChatPorts)(props.origin, props.repositoryId), () => revision.update(n => n + 1), props.repositoryId);
+  const chat = createPmChat(props.scopeKey, (props.ports ?? pmChatPorts)(props.origin, props.repositoryId), () => revision.update(n => n + 1), props.repositoryId, props.origin);
   effect(() => chat.start());
   const repositoryId=props.repositoryId, origin=props.origin;
   return props.render({ chat, revision, repositoryId, origin });

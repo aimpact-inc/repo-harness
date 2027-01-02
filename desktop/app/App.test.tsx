@@ -419,8 +419,8 @@ describe("New project dialog", () => {
     const app = await open("./test-entries/NewProjectEntry.tsx");
     await app.press("id:open-new-project");
     expect(app.shows("id:new-project-dialog")).toBe(true);
-    expect(app.shows("id:new-project-create-local")).toBe(true);
-    expect(app.shows("id:new-project-plans")).toBe(false);
+    // The commands for a stack stay out of the way until somebody asks for them.
+    expect(app.texts()).not.toContain(planMap.plans.F.name);
     await app.press("id:new-project-stack");
     expect(app.texts()).toContain(planMap.plans.F.name);
     expect(app.texts()).toContain("rh run init-project my-app C");

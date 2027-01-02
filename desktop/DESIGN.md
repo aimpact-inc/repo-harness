@@ -59,7 +59,7 @@ The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in t
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
 - Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); seven pages without groups (`Home`, `Whiteboard`, `Progress`, `Architecture`, `Docs`, `Environment`, `Tools`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a one-row footer: language and theme as icon buttons, then the quota. The number of open owner waits is a `SidebarMenuBadge` on `Home`, and each project row has its own. `+` after the number says that a repository did not report.
-- Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. In Bot and Code it asks for the name and parent folder, uses the existing local creation service, and opens the new project’s PM only after its registry entry is observed. Stack commands are optional reference, not a required step. A press on an existing repository opens the page that shows, or `Progress` from a page without a repository.
+- Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press on an existing repository opens the page that shows, or `Progress` from a page without a repository.
 - Project list (`app/shell/ChatList.tsx`): one row for each registered repository, in the registry order. A press opens the PM of that project, so the sidebar has no second entry for a conversation. A row shows its state in words when the project waits, is stuck or runs. `#pm`, `#chat` and `#pages` mark the row of their project. The collapsed rail shows each project as up to three letters (`RH`, `RHP`) with its name in a `Tooltip`; the letters take the ink of a project that waits or is stuck. Without a repository the list has one row, `Select repository`.
 - Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and one row for each: the agent tile, the issue and the state in words. Two seats on one issue also show their terminal. Idle chats fold into one group with their number, closed at first.
 - Footer quota (`app/shell/QuotaMeter.tsx`): the percentage left of this week for Claude Code, Codex and Antigravity, each after its one-color mark (`app/components/AgentMark.tsx`). Tight is `warning-text` and exhausted is `danger-text`, and the tooltip says the state in words. `–` means no reading. A press opens the quota area of `Environment`. The sidebar has no status line and no version: `Home` and `Environment` name a problem and its repair.
@@ -184,6 +184,25 @@ only from an observed event or the playback cursor.
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |
 
+### Choosing the PM and the team (`PmOnboarding`, `NewProjectDialog`, `PmConnect`)
+
+The questions who is the PM, who writes and who checks come at two moments only. A project in the sidebar opens straight into the conversation with its PM.
+
+- First use of a computer: no project is registered, and no registered folder is away. The page owns the screen and asks one question at a time, in one centred column under the carrot PM: who is the PM, who writes and who checks, then the first project, as two ways to get one. The answers are kept for all later projects. Each question has its usual answer chosen and one primary button. `Later` stands in the corner. What the page shows comes from the facts, so a stopped setup goes on from what is stored.
+- New project (`NewProjectDialog`): name, PM and team stand in one dialog with the answers of this computer filled in, and one press creates the project. The PM belongs to the project. The team is the same for all projects, so it is one line with `Change`, and the line says so. The commands for a tech stack are behind a quiet button.
+- Any other project without a PM (`PmConnect`, in the place of the conversation): it gets the PM of this computer, without a question. Only when nobody was chosen yet, or the chosen one is gone, the conversation shows the agents and one button. That first choice is kept for later projects. The PM that a project has is never replaced, and a project with a remote that does not answer becomes a local one only on a press.
+- An agent is its pixel picture and its name (`PmBrainPicker`; `compact` in a dialog and a conversation). The model is one `Select` under the chosen agent, and only when there is a choice.
+- The team is rows (`PmTeam`): the work in plain words, the agent's picture, a `Select`. One writer for all tiers is one row until the person asks for one for each kind of work. A saved team stays; only an empty tier, or a reviewer on a runtime that is off, gets a suggestion, and the rows show it before the press that saves it. Priorities and effort stay in `Environment`.
+- Without an agent that can be the PM, one line says so and leads to `Environment`; the way back looks again.
+- A result that is not confirmed keeps its answer and offers only `Try again`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| The next question | Instant swap of the title and the answers | Identical |
+| Card hover, press and selection | `ChoiceCard` `transition-colors duration-100 ease-out`; the chosen one has the `primary` outline | `motion-reduce:transition-none` |
+| Looking for the agents | `Skeleton` cards in the place of the agents; `Spinner` in a conversation | No pulse |
+| Save | `Button` `loading` | The spinner stops turning |
+
 ### The thread line (`app/ui/thread-line.tsx`)
 
 Every conversation uses one line to say what belongs to what: the PM chat on its page and beside the whiteboard, the
@@ -200,23 +219,6 @@ conversation threads and the environment chat.
 - The line is `1pt` in `border`, light and dark. It carries no state and no color. Without something at its end there is no line.
 - No colored bar stands at the left of a block, in a conversation or on any other page. A quote, a result or a note shows
   what it is by its place on the line, its icon or its words.
-
-### First PM conversation (`app/features/direction/PmOnboarding.tsx`)
-
-The page that starts the first conversation with a PM owns the screen. The page under it waits, so a person never sees two starts. A project that has its own PM keeps its page and never shows this one. It asks one question at a time, in one centred column under the carrot PM: which project, who is its PM, then who writes and who checks. Each question has its usual answer chosen and one primary button. All other ways are quiet, and `Later` stands in the corner.
-
-- A project that is open, or the only one, is the answer to the first question, so the page does not ask it. `Choose another project` stays under the button, and a press on a project in the sidebar counts as the same answer.
-- Projects are `ChoiceCard`s in three columns: a tile with the initial, the name, and the state in words when it says something. The open project is first, then the last active ones. Nine show; `All projects` shows the others with a search. Without a project, the two ways to get one are the page.
-- An agent is its pixel picture and its name. The model is one `Select` under the chosen agent, and only when there is a choice.
-- The team is rows: the work in plain words, the agent's picture, a `Select`. One writer for all tiers is one row until the person asks for one for each kind of work. A saved team stays; only an empty tier, or a reviewer on a runtime that is off, gets a suggestion, and the rows show it before the one press that saves it. Priorities and effort stay in `Environment`.
-- A result that is not confirmed keeps its answer and offers only `Try again`.
-
-| State change | Tool and tokens | Reduced motion |
-|---|---|---|
-| The next question | Instant swap of the title and the answers | Identical |
-| Card hover, press and selection | `ChoiceCard` `transition-colors duration-100 ease-out`; the chosen one has the `primary` outline | `motion-reduce:transition-none` |
-| Looking for the agents | `Skeleton` cards in the place of the agents | No pulse |
-| Save | `Button` `loading` | The spinner stops turning |
 
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
 

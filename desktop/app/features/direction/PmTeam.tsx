@@ -1,4 +1,4 @@
-import { batch, computed, effect, signal, Text, untracked, View } from "nsh";
+import { batch, computed, effect, signal, Text, untracked, View, type Accessor } from "nsh";
 import { ROUTING_CLASSES, SEAT_RUNTIMES, seatHostId, type CurrentRoleSeatId, type SeatRuntime } from "@rh/core/board/seats-settings";
 import type { PmBrainChoice } from "@rh/core/operator/pm-configuration";
 import { createSeatsSettingsForm } from "../board/seats-api";
@@ -15,12 +15,10 @@ const TIER_WORDS = {
 } as const satisfies Record<string, OperatorMessageKey>;
 const keyOf = (route: TeamRoute) => JSON.stringify([route.runtime, route.model]);
 
-/** Who writes and who checks. It uses the real settings form with its revision check, and it saves only on the press. */
-export function PmOnboardingSeats(props:{readonly origin:string;readonly choices:readonly PmBrainChoice[];
-  /** No runtime may take a seat yet, so the question is who joins. */
-  readonly onTeamless:(teamless:boolean)=>void;readonly onDone:()=>void}) {
-  const agents=createAgentsSettingsForm(()=>props.origin,()=>0,()=>0,()=>true);
-  const form=createSeatsSettingsForm(()=>props.origin,()=>0,agents.saves,()=>true);
+/** Who writes and who checks. It uses the real settings form with its revision check, and writes only on `save` or `enable`. */
+export function createPmTeam(origin:Accessor<string>,choices:Accessor<readonly PmBrainChoice[]>) {
+  const agents=createAgentsSettingsForm(origin,()=>0,()=>0,()=>true);
+  const form=createSeatsSettingsForm(origin,()=>0,agents.saves,()=>true);
   const picks=signal<TeamPicks>({});
   const each=signal(false),submitted=signal(false);
   let readRetries=0;
@@ -31,7 +29,7 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     return ()=>clearTimeout(timer);
   });
   const ranges=computed(()=>{const view=form.view();return view.kind==="ready"?view.settings.ranges:null;});
-  const routes=computed(()=>{const range=ranges();return range?enabledRoutes(props.choices,range):[];});
+  const routes=computed(()=>{const range=ranges();return range?enabledRoutes(choices(),range):[];});
   // The draft is always the saved team plus the visible picks, so a newer read or a new runtime keeps them.
   effect(()=>{
     const base=form.base(),range=ranges(),chosen=picks(),available=routes();
@@ -42,9 +40,11 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     });
   });
   const draft=()=>form.draft();
-  const off=computed(()=>SEAT_RUNTIMES.filter(id=>props.choices.some(choice=>choice.harness===id)&&
+  /** Installed runtimes that may not take a seat yet. */
+  const off=computed(()=>SEAT_RUNTIMES.filter(id=>choices().some(choice=>choice.harness===id)&&
     ranges()?.runtimes.some(row=>row.id===id&&!row.enabled)===true));
   const locked=()=>formLocked(form)||formLocked(agents);
+  const canJoin=(id:SeatRuntime)=>!locked()&&!agents.changedElsewhere()&&runtimeRowOf(agents,seatHostId(id))?.entry?.installation.kind==="available";
   const enable=(runtime:SeatRuntime)=>{
     const host=seatHostId(runtime);
     if(!canJoin(runtime))return;
@@ -55,7 +55,37 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
   };
   const blocked=()=>{const seats=draft(),range=ranges();return seats!==null&&range!==null&&(["gatekeeper","gatekeeper-fallback","gatekeeper-light","reviewer"] as const).some(id=>seatBlocked(seats,range,id));};
   const oneWriter=()=>{const seats=draft();return seats!==null&&ROUTING_CLASSES.every(tier=>sameRoute(routeOf(seats,tier),routeOf(seats,"normal")));};
-  interface Row {readonly id:string;readonly label:OperatorMessageKey;readonly slots:readonly TeamSlot[]}
+  const pick=(slots:readonly TeamSlot[],route:TeamRoute)=>picks.update(now=>({...now,...Object.fromEntries(slots.map(slot=>[slot,route]))}));
+  const unsure=()=>form.changedElsewhere()||[form.save().kind,agents.save().kind].some(kind=>!["idle","saving","saved"].includes(kind));
+  const retry=()=>batch(()=>{submitted.set(false);agents.reload();form.reload();});
+  /** Nobody may take a seat yet, so the question is who joins. */
+  const teamless=()=>ranges()!==null&&routes().length===0&&off().length>0;
+  const changed=()=>form.request()!==null;
+  let settled:((saved:boolean)=>void)|null=null;
+  effect(()=>{
+    const kind=form.save().kind;
+    if(!submitted()||settled===null||kind==="idle"||kind==="saving")return;
+    const tell=settled;settled=null;tell(kind==="saved");
+  });
+  /** False when the result is not a saved team. Without a change there is nothing to write. */
+  const save=():Promise<boolean>=>changed()?new Promise(resolve=>{settled=resolve;submitted.set(true);form.submit();}):Promise.resolve(true);
+  return {agents,form,picks,each,ranges,routes,draft,off,locked,canJoin,enable,blocked,oneWriter,pick,unsure,retry,teamless,changed,save,
+    saving:()=>form.save().kind==="saving"||agents.save().kind==="saving"};
+}
+export type PmTeamState=ReturnType<typeof createPmTeam>;
+
+interface Row {readonly id:string;readonly label:OperatorMessageKey;readonly slots:readonly TeamSlot[]}
+
+/** Who writes and who checks, in one line. Null while it is not known. */
+export function teamPeople(team:PmTeamState):{readonly writer:SeatRuntime;readonly checker:SeatRuntime}|null {
+  const seats=team.draft();
+  const writer=seats&&seatOf(seats,"normal"),checker=seats&&seatOf(seats,"gatekeeper");
+  return writer&&checker?{writer:writer.runtime,checker:checker.runtime}:null;
+}
+
+/** The team as rows: the work in plain words, who does it, and a choice. */
+export function PmTeam(props:{readonly team:PmTeamState}) {
+  const {form,agents,each,ranges,routes,draft,off,locked,canJoin,enable,oneWriter,pick}=props.team;
   const rows=computed(():readonly Row[]=>{
     const seats=draft(),base=form.base(),range=ranges();
     if(!seats||!base||!range)return [];
@@ -67,15 +97,7 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
       ...(["gatekeeper-fallback","gatekeeper-light"] as const).filter(id=>seats[id]!==null&&(each()||seatBlocked(base,range,id))).map(reviewer),
     ];
   });
-  const pick=(slots:readonly TeamSlot[],route:TeamRoute)=>picks.update(now=>({...now,...Object.fromEntries(slots.map(slot=>[slot,route]))}));
-  const unsure=()=>form.changedElsewhere()||[form.save().kind,agents.save().kind].some(kind=>!["idle","saving","saved"].includes(kind));
-  const retry=()=>batch(()=>{submitted.set(false);agents.reload();form.reload();});
-  effect(()=>{const teamless=ranges()!==null&&routes().length===0&&off().length>0;untracked(()=>props.onTeamless(teamless));});
-  const canJoin=(id:SeatRuntime)=>!locked()&&!agents.changedElsewhere()&&runtimeRowOf(agents,seatHostId(id))?.entry?.installation.kind==="available";
-  const go=()=>{if(form.request()===null){props.onDone();return;}submitted.set(true);form.submit();};
-  effect(()=>{if(submitted()&&form.save().kind==="saved")props.onDone();});
-
-  return <View testID="pm-onboard-seats" class="w-full max-w-xl items-center gap-6">
+  return <View testID="pm-team" class="w-full items-center gap-4">
     <If when={ranges()} else={<If when={form.view().kind==="unavailable"} else={<Spinner label={t("ui.loading")}/>}>
       <Text class="text-center text-sm text-muted-foreground">{t("settings.failed.title")}</Text>
     </If>}>
@@ -127,18 +149,5 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
         </If>
       </View></If>
     </If>
-    <If when={unsure()}>
-      <Text role="alert" class="text-center text-sm text-warning-text">{t("pm.onboard.unsure")}</Text>
-    </If>
-    <View class="flex-row flex-wrap items-center justify-center gap-2">
-      <If when={unsure()} else={<If when={ranges()!==null&&routes().length>0}>
-        <Button testID="pm-onboard-seats-save" size="lg" loading={form.save().kind==="saving"} disabled={blocked()||locked()} onPress={go}>{t("pm.onboard.startTalking")}</Button>
-      </If>}>
-        <Button testID="pm-onboard-seats-retry" size="lg" onPress={retry}>{t("pm.onboard.retry")}</Button>
-      </If>
-      <If when={form.request()!==null||routes().length===0||unsure()}>
-        <Button testID="pm-onboard-seats-skip" size="lg" variant="ghost" disabled={form.save().kind==="saving"||agents.save().kind==="saving"} onPress={props.onDone}>{t("pm.onboard.skipSeats")}</Button>
-      </If>
-    </View>
   </View>;
 }

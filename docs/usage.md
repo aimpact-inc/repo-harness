@@ -107,15 +107,19 @@ lists after you confirm them. `rh setup check` reports missing lists.
 
 ### Open your first project in Desktop
 
-1. In **Repo Harness**, choose **Open repository** or **New project**.
-   If the folder setup dialog appears, review it and choose **Set up and open**.
-2. Choose the project PM Brain (the discovered runtime and model). Other
-   projects may inherit this choice or select their own.
-3. Optionally choose Worker routing priorities and reviewer brains, or select
-   **Keep current preferences**. This step starts no seat.
+1. Choose who is the PM: an agent of this computer and its model. Later
+   projects start with this PM.
+2. Look at who writes and who checks, change it if you want, and go on. All
+   projects share this team. This step starts no seat.
+3. Choose **Open repository** or **New project**. If the folder setup dialog
+   appears, review it and choose **Set up and open**.
 4. Choose **Start project introduction**, review or edit the proposed message,
    then send it. The PM reads the project and asks for the decisions it needs;
    the introduction does not authorize dispatch or publication.
+
+The app asks these questions only at the first use and for a new project.
+Every other project opens in the conversation with its PM; one without a PM
+gets the PM of this computer.
 
 GitHub sign-in and other developer tools are optional for a local project.
 Connect them in **Tools** when needed. To create another project, use **New project** in the title bar (or Code’s project list), choose a name and parent folder, and open its PM. The stack commands are optional reference; no command is required to create a local project. GitHub Issues, PRs and the shared

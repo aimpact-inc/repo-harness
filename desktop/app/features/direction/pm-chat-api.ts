@@ -96,6 +96,8 @@ export interface GoalDraft {
 
 export interface PmChat {
   readonly repositoryId: string | null;
+  /** The local service that this conversation belongs to. */
+  readonly origin: string | null;
   /** The last conversation that was read. */
   readonly view: Accessor<PmThreadView | null>;
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
@@ -153,7 +155,7 @@ const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => 
   return [];
 });
 
-export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null): PmChat {
+export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null, origin: string | null = null): PmChat {
   const kept = drafts.get(key);
   const view = signal<PmThreadView | null>(null);
   const before = signal<number | null>(null);
@@ -296,7 +298,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    repositoryId, view, approvals, approvalsUnread, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, attachments, message, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, origin, view, approvals, approvalsUnread, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, attachments, message, busy, failure, goalDraft, goalFollowUp,
     setAttachments: files=>{
       if(ended||untracked(()=>pending()||busy()))return false;
       try{const validated=decodePmAttachments(files);set(()=>attachments.set(validated));return true;}catch{return false;}

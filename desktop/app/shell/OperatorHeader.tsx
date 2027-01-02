@@ -11,7 +11,7 @@ import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
 import { Badge, Button, Icon, Popover, SegmentedControl, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
-import { NewProjectDialog } from "./NewProjectDialog";
+import { NewProject } from "./NewProject";
 import { CodeTabs } from "./CodeTabs";
 import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
 import { NewTerminal } from "./NewTerminal";
@@ -92,7 +92,7 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly host:
           }}
         />
       </Popover>
-      <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={name => openFolder.create(name, props.store.openProjectPm)} />
+      <NewProject store={props.store} host={props.host} open={newProject()} onOpenChange={(next) => newProject.set(next)} />
       <OpenRepositoryDialog flow={openFolder} />
     </>
   );

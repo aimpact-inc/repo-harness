@@ -10,8 +10,7 @@ import { WorkerTile } from "../components/WorkerTile";
 import type { HomeRepository, HomeRepositoryState } from "../features/home/home-view";
 import { t } from "../i18n";
 import { Button, Collapsible, Icon, ScrollArea, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarSeparator, Tooltip } from "../ui";
-import { NewProjectDialog } from "./NewProjectDialog";
-import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
+import { NewProject } from "./NewProject";
 import { REPOSITORY_STATE, RepositoryOption, repositoryRows } from "./RepositoryList";
 
 const STATE_CLASS: Readonly<Record<ChatRow["state"], string>> = {
@@ -204,7 +203,6 @@ export function CodeRail(props: ChatListProps & { readonly host: Accessor<{ read
     if (id !== shown()) props.store.setCode({ repositoryId: id, binding: null });
   };
   const newProject = signal(false);
-  const openFolder = createOpenRepository(props.store, props.host);
   const tasks = () => {
     const id = shown();
     const count = id === null ? 0 : workerRows(id, props.chats(id)).length;
@@ -239,8 +237,7 @@ export function CodeRail(props: ChatListProps & { readonly host: Accessor<{ read
           </Each>
         </ScrollArea>
       </View>
-      <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={name => openFolder.create(name, props.store.openProjectPm)} />
-      <OpenRepositoryDialog flow={openFolder} />
+      <NewProject store={props.store} host={props.host} open={newProject()} onOpenChange={(next) => newProject.set(next)} />
     </View>
   );
 }

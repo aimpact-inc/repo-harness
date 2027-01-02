@@ -36,7 +36,7 @@ import { FeatureQuote } from "../feature-tree/FeatureTreeView";
 import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 import { pmResults, type PmResult, type WorkFacts } from "./pm-results";
 
-import { PmConnectCard } from "./PmConnect";
+import { PmConnect } from "./PmConnect";
 
 const OWN_REFUSALS = [
   "pm_input_private", "pm_attachment_unavailable", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
@@ -507,6 +507,8 @@ export interface PmChatPanelProps {
   readonly onPlan?: (plan: EntryPlan) => void;
   /** Titles that the app already has. An unknown number stands alone. */
   readonly facts: WorkFacts;
+  /** The way to get an agent when this computer has none. */
+  readonly onEnvironment?: () => void;
 }
 
 /** Shows or hides the conversation, as the button of the navigation rail does on the other side. */
@@ -620,26 +622,27 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           <Button testID="pm-latest" size="sm" variant="ghost" onPress={chat.latest}>{t("pm.thread.latest")}</Button>
         </If>
       </View>
-      <List
-        each={[...(chat.view()?.entries ?? [])]}
-        keyExtractor={(entry) => `${entry.receipt.pm_id}:${entry.receipt.seq}`}
-        estimatedItemSize={120}
-        initialScrollAtEnd
-        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
-        class="min-h-0 flex-1"
-        empty={
-          <If when={chat.view() !== null}>
-            <Text class="text-sm text-muted-foreground">{t(props.board === null ? "pm.empty.page" : "pm.empty")}</Text>
-          </If>
-        }
-      >
-        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} canSelectQuote={canSelectQuote} quoteName={quoteName} facts={props.facts} chat={chat} />}
-      </List>
-      <If when={chat.unread()}>
+      <If when={chat.unread() && chat.view() === null && chat.repositoryId !== null && chat.origin !== null} else={
+        <List
+          each={[...(chat.view()?.entries ?? [])]}
+          keyExtractor={(entry) => `${entry.receipt.pm_id}:${entry.receipt.seq}`}
+          estimatedItemSize={120}
+          initialScrollAtEnd
+          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
+          class="min-h-0 flex-1"
+          empty={
+            <If when={chat.view() !== null}>
+              <Text class="text-sm text-muted-foreground">{t(props.board === null ? "pm.empty.page" : "pm.empty")}</Text>
+            </If>
+          }
+        >
+          {(entry) => <Turn entry={entry()} onSelect={props.onSelect} canSelectQuote={canSelectQuote} quoteName={quoteName} facts={props.facts} chat={chat} />}
+        </List>
+      }>
+        <PmConnect origin={chat.origin!} repositoryId={chat.repositoryId!} onConnected={chat.refresh} onEnvironment={props.onEnvironment} />
+      </If>
+      <If when={chat.unread() && (chat.view() !== null || chat.repositoryId === null || chat.origin === null)}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
-        <If when={chat.repositoryId !== null && chat.view() === null}>
-          <PmConnectCard repositoryId={chat.repositoryId!} onConnected={chat.refresh} />
-        </If>
       </If>
       <Each of={chat.quotes()} key={(id) => id}>
         {(id) => (

@@ -10,7 +10,6 @@ import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
-import { PixelArt } from "../features/board/PixelArt";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { CodeShell } from "../features/conversation/code-dock";
@@ -20,9 +19,9 @@ import { ProjectPmPage } from "../features/conversation/ProjectPmPage";
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { configuredPm } from "../features/direction/pm-configure";
 import { fetchDirection } from "../features/direction/direction-api";
-import { configuredPm } from "../features/direction/pm-configured";
-import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
+import { PmOnboarding } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
 import { githubWorkKey, projectWorkFacts, type WorkFacts } from "../features/direction/pm-results";
 import { DocsPage } from "../features/docs/DocsPage";
@@ -211,7 +210,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   return (
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
       <If when={props.onboardingHost!==undefined}>
-        <PmOnboarding store={props.store} host={props.onboardingHost!} home={props.home} onShown={guiding.set} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
+        <PmOnboarding store={props.store} host={props.onboardingHost!} onShown={guiding.set} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
       </If>
       <If when={!guiding() && (workspace() === "chat" || props.store.code() !== null)}>
         <ConversationPage
@@ -395,14 +394,14 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                       </If>
                       <If when={guidedProject()===pm.repositoryId&&!pm.chat.unread()&&pm.chat.view()!==null}>
                         <Card size="sm" class="flex-row flex-wrap items-center gap-3">
-                          <PixelArt name="boss" />
                           <Text class="flex-1 min-w-40 text-sm text-foreground">{t("pm.onboard.promptHint")}</Text>
                           <Button testID="pm-onboard-start" size="sm" disabled={pm.chat.busy()||pm.chat.pending()!==null||pm.chat.draft().trim()!==""||pm.chat.quotes().length!==0}
-                            onPress={()=>{if(pm.chat.offerDraft(t("pm.onboard.prompt"))){clearPmOnboardingCheckpoint();guidedProject.set(null);}}}>{t("pm.onboard.start")}</Button>
-                          <Button variant="ghost" size="sm" onPress={()=>{clearPmOnboardingCheckpoint();guidedProject.set(null);}}>{t("pm.onboard.later")}</Button>
+                            onPress={()=>{if(pm.chat.offerDraft(t("pm.onboard.prompt")))guidedProject.set(null);}}>{t("pm.onboard.start")}</Button>
+                          <Button variant="ghost" size="sm" onPress={()=>guidedProject.set(null)}>{t("pm.onboard.later")}</Button>
                         </Card>
                       </If>
-                      <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} facts={workFacts()} actions={toggle}/>
+                      <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} facts={workFacts()} actions={toggle}
+                        onEnvironment={()=>props.store.navigate({workspace:"environment",module:null,item:null})}/>
                     </>}
                   />
                 </If>

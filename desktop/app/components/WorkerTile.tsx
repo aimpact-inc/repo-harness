@@ -4,7 +4,7 @@ import type { WorkerFamily } from "../features/home/home-view";
 import type { FactoryArtName } from "../theme/factory-art";
 
 /** The character of each agent, and its face for a small tile. */
-const LOOK: Readonly<Record<WorkerFamily, { readonly art: FactoryArtName; readonly face: ArtCrop }>> = {
+export const LOOK: Readonly<Record<WorkerFamily, { readonly art: FactoryArtName; readonly face: ArtCrop }>> = {
   claude: { art: "claude", face: [0, 2, 24, 24] },
   codex: { art: "codex", face: [1, 0, 24, 24] },
   pi: { art: "pi", face: [2, 1, 24, 24] },
