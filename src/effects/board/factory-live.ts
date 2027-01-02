@@ -1,8 +1,10 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { BbsHomeV1, FactoryLiveV1, FactoryPmV1, FactoryWorkerV1 } from '../../core/board/bbs';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
-import { resolveGitCommonDirectory } from '../git/common-directory';
-import { readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../repo-registry';
+import { gitExecFile } from '../git/runner';
+import { withGitSlot } from '../process-budget';
+import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable, repoCheckoutProbeEnv, type RepoHarnessRegisteredRepo } from '../repo-registry';
 import { repoHarnessHome } from '../repo-harness-home';
 import { hcReadSnapshot, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS } from '../terminal/herdr-labels';
@@ -52,16 +54,79 @@ export function projectFactoryWorkers(
   });
 }
 
-/** Read the currently configured PM, only for a repository whose checkout the BBS grant
- * just verified. A configuration for another repository (or an absent one) is not idle. */
-function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number],
-  registry: ReturnType<typeof readRepoHarnessRegistryStrictSnapshot>, env: NodeJS.ProcessEnv, at: string): FactoryPmV1 {
+/** These identities live only within one snapshot, never across polling cycles. */
+function pathIdentity(path: string): string {
+  const value = lstatSync(path, { bigint: true });
+  return value.isDirectory() && !value.isSymbolicLink()
+    ? `directory:${value.dev}:${value.ino}`
+    : `entry:${value.dev}:${value.ino}:${value.ctimeNs}:${value.mtimeNs}:${value.size}`;
+}
+const hasCommonPointer = (common: string): boolean => lstatSync(join(common, 'commondir'), { throwIfNoEntry: false }) !== undefined;
+function rootIdentity(entry: RepoHarnessRegisteredRepo): string {
+  if (!registeredRootReadable(entry) || realpathSync(entry.path) !== entry.path) throw new Error('checkout unverified');
+  return JSON.stringify([pathIdentity(entry.path), pathIdentity(join(entry.path, '.git'))]);
+}
+interface PmCheckout {
+  readonly entry: RepoHarnessRegisteredRepo;
+  readonly rootIdentity: string;
+  readonly common: string;
+  readonly commonIdentity: string;
+}
+interface FactoryPmCheckouts {
+  readonly configHome: string | null;
+  readonly homeIdentity: string | null;
+  readonly checkouts: ReadonlyMap<string, PmCheckout>;
+}
+
+/** Resolve local Git common directories without blocking the Supervisor or taking a write lock.
+ * The mailbox checks its BBS grant again after this async phase, before any PM document is read. */
+export async function readFactoryPmCheckouts(home: BbsHomeV1, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<FactoryPmCheckouts> {
+  signal.throwIfAborted();
+  const registry = readRepoHarnessRegistryStrictSnapshot({ env });
+  const entries = new Map(registry.repos.map(entry => [entry.id, entry]));
+  let configHome: string, homeIdentity: string;
   try {
-    const entry = registry.repos.find(repo => repo.id === card.operator_repository_id);
-    if (!entry || entry.accessMode !== 'read_write') return UNOBSERVED_PM;
-    const repo_key = hostConfigRepositoryKey(resolveGitCommonDirectory(entry.path, undefined, 2_000, repoCheckoutProbeEnv(env)));
-    const doc = readPmDocument({ config_home: realpathSync(repoHarnessHome(env)), registration_id: entry.id,
-      checkout: entry.path, repo_key, github: '' });
+    configHome = realpathSync(repoHarnessHome(env));
+    homeIdentity = pathIdentity(configHome);
+  } catch { return { configHome: null, homeIdentity: null, checkouts: new Map() }; }
+  const clean = repoCheckoutProbeEnv(env);
+  const selected = [...new Set(home.repositories.map(card => card.operator_repository_id))];
+  const rows = await Promise.all(selected.map(async id => {
+    const entry = id === null ? undefined : entries.get(id);
+    if (!entry || entry.accessMode !== 'read_write') return null;
+    try {
+      const identity = rootIdentity(entry);
+      const lines = await withGitSlot(() => gitExecFile(['rev-parse', '--git-dir', '--git-common-dir'], {
+        cwd: entry.path, env: clean, signal, timeout: 2_000,
+      }), signal);
+      const paths = lines.trim().split(/\r?\n/u);
+      if (paths.length !== 2) return null;
+      const directory = realpathSync(resolve(entry.path, paths[0]!));
+      const common = realpathSync(resolve(entry.path, paths[1]!));
+      // Registered primary checkouts may have a separate Git directory, but
+      // a linked worktree is not the primary checkout and must not borrow its PM.
+      if (directory !== common || rootIdentity(entry) !== identity) return null;
+      // A primary common directory has no commondir indirection. If one appears during
+      // the probe, the topology is changing and must be re-observed next cycle.
+      if (hasCommonPointer(common)) return null;
+      return [entry.id, { entry, rootIdentity: identity, common, commonIdentity: pathIdentity(common) }] as const;
+    } catch { return null; }
+  }));
+  signal.throwIfAborted();
+  return { configHome, homeIdentity, checkouts: new Map(rows.flatMap(row => row === null ? [] : [row])) };
+}
+
+/** Read the latest PM only after the current BBS verification, and fail closed on a rebind. */
+function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number], current: RepoHarnessRegisteredRepo | undefined,
+  proof: FactoryPmCheckouts, configHome: string | null, at: string): FactoryPmV1 {
+  try {
+    const observed = card.operator_repository_id === null ? undefined : proof.checkouts.get(card.operator_repository_id);
+    if (!observed || !configHome || !current || current.accessMode !== 'read_write' || current.path !== observed.entry.path
+      || current.registeredAt !== observed.entry.registeredAt || rootIdentity(current) !== observed.rootIdentity
+      || realpathSync(observed.common) !== observed.common || pathIdentity(observed.common) !== observed.commonIdentity
+      || hasCommonPointer(observed.common)) return UNOBSERVED_PM;
+    const repo_key = hostConfigRepositoryKey(observed.common);
+    const doc = readPmDocument({ config_home: configHome, registration_id: current.id, checkout: current.path, repo_key, github: '' });
     if (doc.pm === null || String(doc.pm.repository_database_id) !== card.repository_id) return UNOBSERVED_PM;
     return { state: store.readFactoryPmState({ repository_id: card.repository_id, pm_id: doc.pm.pm_id,
       repo_key, config_revision: doc.config_revision }), observed_at: at };
@@ -69,12 +134,18 @@ function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number],
 }
 
 export function projectFactoryHome(store: MailboxStore, home: BbsHomeV1, source: FactoryTerminalObservation | null,
-  env: NodeJS.ProcessEnv, observed_at = new Date().toISOString()): FactoryLiveV1 {
+  env: NodeJS.ProcessEnv, proof: FactoryPmCheckouts, observed_at = new Date().toISOString()): FactoryLiveV1 {
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
+  const entries = new Map(registry.repos.map(entry => [entry.id, entry]));
+  let configHome: string | null = null;
+  try {
+    if (proof.configHome !== null && realpathSync(repoHarnessHome(env)) === proof.configHome
+      && pathIdentity(proof.configHome) === proof.homeIdentity) configHome = proof.configHome;
+  } catch { /* No PM observation can cross an account home change. */ }
   return { observed_at, repositories: home.repositories.map(card => {
     const bindings = store.listFactoryWorkerBindings(card.repository_id);
     return { repository_id: card.repository_id, operator_repository_id: card.operator_repository_id,
-      pm: pmState(store, card, registry, env, observed_at),
+      pm: pmState(store, card, card.operator_repository_id === null ? undefined : entries.get(card.operator_repository_id), proof, configHome, observed_at),
       workers: projectFactoryWorkers(bindings, source), workers_observed_at: source?.observed_at ?? null };
   }) };
 }
