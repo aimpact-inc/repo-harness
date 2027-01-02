@@ -3,6 +3,9 @@ import { TOOL_TABS, type ToolTab } from "../../api/location";
 import type { ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import type { SetupSnapshotV4 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
+import { ToolGroup } from "../../components/ToolGroup";
+import { CommandLine } from "../../components/CommandLine";
+import cargoPin from "@rh/core/tools/huacnlee-cargo.json";
 import { PageHeader } from "../../components/PageHeader";
 import { Badge, Card, SegmentedControl, Tabs, TabsList, TabsTrigger } from "../../ui";
 import { readySetup, SetupFreshness, SetupNotice } from "../setup/SetupSections";
@@ -46,6 +49,32 @@ function ProjectPluginDeclarations(props: { readonly title:OperatorMessageKey; r
   </View>;
 }
 
+function RecommendedClis(props: { readonly snapshot: SetupSnapshotV4 | null }) {
+  const cargo = () => props.snapshot?.huacnlee_cargo;
+  const status = () => {
+    const state = cargo();
+    if (!state) return t("setup.nativeTools.unknown");
+    return state.status === "present"
+      ? t("tools.cargo.present", { version: state.version })
+      : t(`tools.cargo.${state.status}`);
+  };
+  const action = (): "tools.cargo.upgrade" | "tools.cargo.install" | null => {
+    const state = cargo();
+    if (state?.status === "present" && state.upgrade) return "tools.cargo.upgrade";
+    if (state?.status === "missing" || state?.status === "other") return "tools.cargo.install";
+    return null;
+  };
+  return <View class="gap-3">
+    <ToolGroup kind="cli" />
+    <Card size="sm" testID="cargo-recommendation">
+      <Text class="text-sm font-semibold text-strong">huacnlee/cargo</Text>
+      <Text class="text-sm text-muted-foreground">{status()}</Text>
+      <If when={action()}>{(label) => <CommandLine command="rh run install-huacnlee-cargo" copyLabel={t(label(), { version: cargoPin.version })} />}</If>
+      <CommandLine command="rh run check-agent-tooling --check-updates" copyLabel={t("tools.cargo.check")} />
+    </Card>
+  </View>;
+}
+
 export function ToolsPage(props:{
   readonly snapshot:SetupSnapshotV4|null;
   readonly loading:boolean;
@@ -72,22 +101,23 @@ export function ToolsPage(props:{
                 ))}
               </TabsList>
             </Tabs>
-            <SegmentedControl
+            <If when={props.tab !== "cli"}><SegmentedControl
               options={(["machine", "project"] as const).map((value) => ({
                 value, label: t(`tools.scope.${value}`), testID: `tools-scope-${value}`,
               }))}
               value={scope()}
               onPick={(next) => scope.set(next)}
-            />
+            /></If>
           </View>
         </PageHeader>
-        <If when={scope() === "machine"}><SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} /></If>
+        <If when={scope() === "machine" || props.tab === "cli"}><SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} /></If>
       </View>
       <Scroll class="flex-1 min-h-0" contentClass="px-8 pt-2 pb-12 gap-4">
         <If when={props.tab === "connectors"}>
           <Text class="text-sm text-muted-foreground">{t("tools.connectors.unavailable")}</Text>
         </If>
-        <If when={scope() === "machine"}>
+        <If when={props.tab === "cli"}><RecommendedClis snapshot={props.snapshot} /></If>
+        <If when={scope() === "machine" && props.tab !== "cli"}>
           <SetupNotice snapshot={props.snapshot} loading={props.loading} failedReason={props.failedReason} icon="sparkles" />
           <If when={props.tab === "skills"}><SkillsSection setup={readySetup(props.snapshot)} /></If>
           <If when={readySetup(props.snapshot)}>
@@ -97,7 +127,7 @@ export function ToolsPage(props:{
             </>}
           </If>
         </If>
-        <If when={scope() === "project"}>
+        <If when={scope() === "project" && props.tab !== "cli"}>
           <If when={props.repository} else={<Text class="text-sm text-muted-foreground">{t("tools.project.none")}</Text>}>
             {(repository) => <Card size="sm" testID="project-tool-declarations">
               <Text class="text-sm font-semibold text-strong">{t("tools.project.title", { project: repository().label })}</Text>

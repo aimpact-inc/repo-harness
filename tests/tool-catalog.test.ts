@@ -30,6 +30,7 @@ describe("tool catalog decode", () => {
       ["herdr-skill", "skill", "herdr_skill"],
       ["gemini-notebook-mcp-cli", "cli", null],
       ["cua-driver", "cli", null],
+      ["huacnlee-cargo", "cli", "huacnlee_cargo"],
       ["lemo-opuscar", "skill", null],
       ["shaders", "resource", null],
       ["awesome-design-md", "resource", null],
@@ -136,7 +137,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "na", "herdr-skill": "unknown", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", "lemo-opuscar": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "na", "herdr-skill": "unknown", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", "huacnlee-cargo": "unknown", "lemo-opuscar": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });

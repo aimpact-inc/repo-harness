@@ -88,6 +88,27 @@
       "docs_anchor": "#cua-driver"
     },
     {
+      "id": "huacnlee-cargo",
+      "name": "huacnlee/cargo",
+      "kind": "cli",
+      "category": "build",
+      "url": "https://github.com/huacnlee/cargo",
+      "author": "huacnlee",
+      "license": "MIT OR Apache-2.0",
+      "tags": [
+        "rust",
+        "cargo",
+        "worktrees"
+      ],
+      "owner": null,
+      "summary": {
+        "en": "Share Rust build artifacts across worktrees and limit disk use. Install this optional Cargo fork per user.",
+        "zh": "在多个 worktree 之间共享 Rust 构建产物并限制磁盘占用。可按用户安装此 Cargo 分支。"
+      },
+      "detector": "huacnlee_cargo",
+      "docs_anchor": "#huacnlee-cargo"
+    },
+    {
       "id": "lemo-opuscar",
       "name": "Lemo-Opuscar",
       "kind": "skill",

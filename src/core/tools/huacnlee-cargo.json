@@ -1,0 +1,7 @@
+{
+  "version": "0.103.0-6",
+  "installer_sha256": {
+    "install.sh": "1b8700293c65226c2cc101db5ac926780b8a010b251f0718beff88340c579c4c",
+    "install.ps1": "639aa3dc7539d883588419838c19d284f1fbd9f099b61e9676bf52dc3d42358e"
+  }
+}

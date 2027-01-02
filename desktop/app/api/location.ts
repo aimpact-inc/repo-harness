@@ -29,7 +29,7 @@ export interface WorkspaceLocation {
   readonly item: string | null;
 }
 
-export const TOOL_TABS = ["skills", "mcp", "connectors"] as const;
+export const TOOL_TABS = ["skills", "mcp", "connectors", "cli"] as const;
 export type ToolTab = (typeof TOOL_TABS)[number];
 export const isToolTab = (value: string | null | undefined): value is ToolTab =>
   TOOL_TABS.some(tab => tab === value);
