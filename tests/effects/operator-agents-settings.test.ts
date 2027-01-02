@@ -18,6 +18,8 @@ import { ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, currentSeatsConfig, newWorkerSeat
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { repositoryCreateWriteRoute } from '../../src/effects/operator/repository-open-route';
+import { OPERATOR_PROJECT_CREATE_PATH, validLocalProjectName } from '../../src/core/operator/project-create';
 import { readSeatOverridesSettings, readSeatsSettings, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { readAgyInstallation } from '../../src/effects/board/host-catalog-reader';
@@ -164,6 +166,63 @@ describe('open repository route', () => {
     const damaged = await open(h, { path: folder(h, 'existing', true) });
     expect([damaged.status, damaged.body.error.code]).toEqual([503, 'registry_unavailable']);
     expect(readFileSync(registry, 'utf8')).toBe('{ damaged');
+  });
+});
+
+describe('local project create route', () => {
+  const create = async (h: Harness, body: object, requestId = randomUUID(), authenticated = true) => {
+    const response = await fetch(`${h.server.url}${OPERATOR_PROJECT_CREATE_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(authenticated ? { 'X-Repo-Harness-Write-Token': h.writeToken } : {}) },
+      body: JSON.stringify({ request_id: requestId, ...body }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  test('creates a new local main Git root, adopts/registers it and replays the same receipt without recreating', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), name = 'new-app', root = join(parent, name);
+    const requestId = randomUUID();
+    const response = await create(h, { parent, name }, requestId);
+    const id = repoHarnessRepoIdFor(root);
+    expect(response).toEqual({ status: 200, body: { path: root, repository_id: id } });
+    expect(execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()).toBe('refs/heads/main');
+    expect(execFileSync('git', ['remote'], { cwd: root, encoding: 'utf8' })).toBe('');
+    expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
+    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name, access_mode: 'read_only' }]);
+    writeFileSync(join(root, 'mine.txt'), 'keep');
+    expect(await create(h, { parent, name }, requestId)).toEqual(response);
+    expect((await create(h, { parent, name })).body.error.code).toBe('repository_create_exists');
+    expect(readFileSync(join(root, 'mine.txt'), 'utf8')).toBe('keep');
+  });
+  test('rejects unsafe names, unauthenticated writes, file or directory collisions and missing parents before modifying them', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), existing = join(parent, 'existing');
+    mkdirSync(existing);
+    writeFileSync(join(existing, 'mine.txt'), 'keep');
+    writeFileSync(join(parent, 'file'), 'keep');
+    for (const name of ['', '..', '../escape', 'sub/dir', 'sub\\dir', 'con', 'nul.txt', 'project.', 'a'.repeat(81)]) {
+      expect(validLocalProjectName(name)).toBe(false);
+      expect((await create(h, { parent, name })).status).toBe(400);
+    }
+    expect((await create(h, { parent, name: 'unauth' }, randomUUID(), false)).status).toBe(403);
+    expect(existsSync(join(parent, 'unauth'))).toBe(false);
+    for (const name of ['existing', 'file']) expect((await create(h, { parent, name })).body.error.code).toBe('repository_create_exists');
+    expect((await create(h, { parent: join(parent, 'missing'), name: 'child' })).body.error.code).toBe('repository_create_parent');
+    expect(readdirSync(existing)).toEqual(['mine.txt']);
+    expect(readFileSync(join(parent, 'file'), 'utf8')).toBe('keep');
+    expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
+  });
+  test('a failed Git initialization keeps the new folder and does not pretend registration succeeded', async () => {
+    const h = await startHarness();
+    const parent = canonicalRepoPath(h.home), name = 'incomplete', root = join(parent, name);
+    const route = repositoryCreateWriteRoute({ HOME: h.home, REPO_HARNESS_HOME: h.harnessHome,
+      REPO_HARNESS_GIT_BIN: join(parent, 'missing-git-executable') }, () => { throw new Error('unexpected registration'); });
+    const result = await route.decode({ parent, name }, []).execute(randomUUID());
+    expect(result).toMatchObject({ status: 422, body: { error: { code: 'repository_create_incomplete' } } });
+    expect(readdirSync(root)).toEqual([]);
+    expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
+    await expect(route.decode({ parent, name }, []).execute(randomUUID())).rejects.toMatchObject({ code: 'repository_create_exists' });
+    expect(existsSync(root)).toBe(true);
   });
 });
 

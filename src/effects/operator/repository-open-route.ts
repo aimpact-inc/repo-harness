@@ -1,11 +1,15 @@
-import { isAbsolute } from 'node:path';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validLocalProjectName } from '../../core/operator/project-create';
+import { runGit } from '../git/run-git';
 import type { JsonValue } from '../../core/evidence/types';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import {
   backfillRepoHarnessRegistry,
   canonicalRepoPath,
   repoHarnessCheckoutRejection,
+  readRepoHarnessRegistryStrictSnapshot,
   RepoHarnessRegistryStrictError,
   type RepoHarnessBackfillRejectionReason,
 } from '../repo-registry';
@@ -15,6 +19,7 @@ import type { OperatorWriteRoute } from './write-channel';
 import { operatorWriteError, OperatorWriteRefusal } from './write-run';
 
 export const OPERATOR_REPOSITORY_OPEN_ROUTE = /^\/api\/v1\/repositories\/open$/u;
+export const OPERATOR_REPOSITORY_CREATE_ROUTE = /^\/api\/v1\/repositories\/create$/u;
 export const OPERATOR_REPOSITORY_SETUP_ROUTE = /^\/api\/v1\/repositories\/setup$/u;
 
 const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
@@ -89,26 +94,90 @@ export function repositorySetupWriteRoute(env: NodeJS.ProcessEnv | undefined, re
       return {
         operation: 'repository_setup', target: 'repository_registry', input: { path },
         execute: async () => {
-          // It refuses a damaged registry and an invalid folder before the setup. A folder with a policy file still
-          // runs the setup: an earlier attempt can have failed after it wrote that file, and `rh init` can run again.
-          register(path, env);
-          const root = canonicalRepoPath(path);
-          // The registry refuses a linked worktree only after the setup, so this check must come before any write.
-          const rejection = repoHarnessCheckoutRejection(root, env);
-          if (rejection) refuseFolder(rejection.reason, rejection.message);
-          const result = await runSetupProcess([RH_CLI_ENTRY, 'init', '--repo', root, '--json'], {
-            cwd: root, env: executionChildEnvironment({ ...process.env, ...env }), timeout_ms: SETUP_TIMEOUT_MS,
-            signal: new AbortController().signal, service: 'repository-setup', capture_stderr: true,
-          });
-          if (!result.ok && result.code !== 'failed') throw new Error(`rh init ended with ${result.code}`);
-          if (!result.ok) {
-            return { status: 422, body: operatorWriteError('repository_setup_failed', setupFailure(result.stdout, result.stderr),
-              'Correct the cause, then set up the folder again.') as unknown as JsonValue };
+          return setupRepository(path, env, registered);
+        },
+      };
+    },
+  };
+}
+
+/** The existing setup flow is also used after creating a new local Git root. */
+async function setupRepository(path: string, env: NodeJS.ProcessEnv | undefined, registered: (repositoryId: string) => void) {
+  // It refuses a damaged registry and an invalid folder before the setup. A folder with a policy file still
+  // runs the setup: an earlier attempt can have failed after it wrote that file, and `rh init` can run again.
+  register(path, env);
+  const root = canonicalRepoPath(path);
+  // The registry refuses a linked worktree only after the setup, so this check must come before any write.
+  const rejection = repoHarnessCheckoutRejection(root, env);
+  if (rejection) refuseFolder(rejection.reason, rejection.message);
+  const result = await runSetupProcess([RH_CLI_ENTRY, 'init', '--repo', root, '--json'], {
+    cwd: root, env: executionChildEnvironment({ ...process.env, ...env }), timeout_ms: SETUP_TIMEOUT_MS,
+    signal: new AbortController().signal, service: 'repository-setup', capture_stderr: true,
+  });
+  if (!result.ok && result.code !== 'failed') throw new Error(`rh init ended with ${result.code}`);
+  if (!result.ok) {
+    return { status: 422, body: operatorWriteError('repository_setup_failed', setupFailure(result.stdout, result.stderr),
+      'Correct the cause, then set up the folder again.') as unknown as JsonValue };
+  }
+  const id = register(root, env);
+  if (id === null) throw new Error('rh init succeeded without a repository policy');
+  registered(id);
+  return { status: 200, body: { repository_id: id } };
+}
+
+/** The user authorizes exactly one new child directory; existing targets are never adopted by this action. */
+export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, registered: (repositoryId: string) => void): OperatorWriteRoute {
+  return {
+    id: 'repository_create', path: OPERATOR_REPOSITORY_CREATE_ROUTE,
+    decode(fields) {
+      const { parent, name } = fields;
+      if (Object.keys(fields).length !== 2 || typeof parent !== 'string' || !isAbsolute(parent)
+        || typeof name !== 'string' || !validLocalProjectName(name)) throw new Error('Expected an absolute parent directory and a safe project name.');
+      return {
+        operation: 'repository_create', target: 'repository_registry', input: { parent, name },
+        execute: async () => {
+          // Check the same registry authority before making any local change.
+          try { readRepoHarnessRegistryStrictSnapshot({ env }); }
+          catch (error) {
+            if (!(error instanceof RepoHarnessRegistryStrictError)) throw error;
+            throw new OperatorWriteRefusal(503, 'registry_unavailable', 'The repository registry is unreadable.', OPERATOR_REGISTRY_ACTION);
           }
-          const id = register(root, env);
-          if (id === null) throw new Error('rh init succeeded without a repository policy');
-          registered(id);
-          return { status: 200, body: { repository_id: id } };
+          let directory: string;
+          try {
+            directory = realpathSync(parent);
+            if (!statSync(directory).isDirectory()) throw new Error('not a directory');
+          } catch {
+            throw new OperatorWriteRefusal(409, 'repository_create_parent', 'The chosen parent is not a readable directory.', 'Choose an existing parent folder.');
+          }
+          const root = join(directory, name);
+          try {
+            // No recursive mkdir and no existence-check race: EEXIST never modifies the existing child.
+            mkdirSync(root);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              throw new OperatorWriteRefusal(409, 'repository_create_exists', 'A folder or file already exists with this name.', 'Choose another name or explicitly open the existing folder.');
+            }
+            throw new OperatorWriteRefusal(409, 'repository_create_parent', 'The project folder could not be created.', 'Check parent folder permissions and choose again.');
+          }
+          const incomplete = (message: string) => ({ status: 422, body: operatorWriteError(
+            'repository_create_incomplete', message,
+            'The new folder was retained. Open that folder to check its setup; repair Git first if initialization failed. Do not retry Create.',
+          ) as unknown as JsonValue });
+          try {
+            // Use a local git init only, with no external template, remote, or selecting Git environment.
+            const childEnv = Object.fromEntries(Object.entries(executionChildEnvironment({ ...process.env, ...env }))
+              .filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+            const git = runGit(['init', '--quiet', '--initial-branch=main', '--template='], {
+              cwd: root, env: childEnv, inheritEnv: false, timeoutMs: 3_000,
+            });
+            if (!git.ok) return incomplete('The project folder was created, but Git initialization did not complete.');
+            const setup = await setupRepository(root, env, registered);
+            if (setup.status !== 200) return incomplete('The new local Git repository was created, but Repo Harness setup did not complete.');
+            return { status: 200, body: { ...setup.body as { repository_id: string }, path: root } };
+          } catch {
+            // A partial write is not a refusal/no-op. Never remove the child or blindly replay it.
+            return incomplete('The project folder was created, but its Git or Repo Harness setup could not be confirmed.');
+          }
         },
       };
     },

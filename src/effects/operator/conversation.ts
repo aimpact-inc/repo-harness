@@ -1,3 +1,6 @@
+import { isAbsolute } from 'node:path';
+import type { RepositoryOnboardingToolAction } from '../../core/operator/repository-onboarding';
+import { onboardingToolCommand } from '../setup/repository-onboarding';
 import { mailboxThreadRef } from '../../core/board/mailbox';
 import { randomUUID } from 'node:crypto';
 import { repository } from '../../core/board/bbs/contract';
@@ -511,7 +514,7 @@ export function createOperatorConversation(options: {
   /** Once submitted, the end of the view must not stop `hc`: a shell could then run that nobody was told about. */
   const submitted = (view: View) => ({ ...herdr(view), signal: undefined });
 
-  function prepareShellOpen(id: string): () => Promise<{ readonly thread_id: string }> {
+  function prepareShellOpen(id: string, action?:RepositoryOnboardingToolAction): () => Promise<{ readonly thread_id: string }> {
     const view = writableView(id);
     return () => track((async () => {
       check(view);
@@ -520,7 +523,12 @@ export function createOperatorConversation(options: {
         throw new OperatorWriteRefusal(409, 'conversation_shell_limit', `A project can have ${CONVERSATION_MAX_SHELLS} shells.`, 'End a shell, then try again.');
       }
       check(view);
-      const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: view.registration.root }, submitted(view));
+      const argv=action===undefined?undefined:onboardingToolCommand(action,env);
+      if(argv===null)throw new OperatorWriteRefusal(409,'onboarding_tool_unavailable','The official installer or CLI is unavailable on this machine.','Use the native installation guide.');
+      // No arbitrary shell command. Native Herdr runs the selected fixed executable directly.
+      const home=env.HOME??env.USERPROFILE;
+      if(argv&&(!home||!isAbsolute(home)))throw new OperatorWriteRefusal(409,'onboarding_home_unavailable','The native home directory is unavailable.','Use the native installation guide.');
+      const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: argv?home!:view.registration.root, ...(argv?{argv}: {}) }, submitted(view));
       return { thread_id: conversationShell(id, shellRegistration(view), address).thread_id };
     })());
   }
@@ -535,10 +543,22 @@ export function createOperatorConversation(options: {
       try { terminal = await ports.terminal(address, herdr(view)); }
       catch { throw shellUnavailable(); }
       if (!isShell(view, address, terminal)) throw shellUnavailable();
-      // hc removes this terminal as soon as it ends, so a kill that worked can answer that the terminal is not there.
+      // The write is submitted once. A lost ACK is not a reason to repeat the kill.
       check(view);
-      try { await ports.endShell(address, submitted(view)); }
-      catch (error) { if (!(error instanceof HerdrCoreError && error.kind === 'not_found')) throw error; }
+      const sameScope=submitted(view);
+      try { await ports.endShell(address, sameScope); }
+      catch { /* Reconcile the exact terminal's actual state, even if the write receipt was lost. */ }
+      try {
+        const observed=await ports.terminal(address,sameScope);
+        if(observed.address!==address||observed.state!=='finished'
+          ||!Object.entries(codeShellLabels(id)).every(([label,value])=>observed.labels[label]===value)){
+          throw new Error('conversation_shell_end_unverified');
+        }
+      }catch(error){
+        // --rm removes a terminal after exit; --keep retains the finished terminal.
+        // Other failures/remaining live state are unknown and the audit will not replay.
+        if(!(error instanceof HerdrCoreError&&error.kind==='not_found'))throw error;
+      }
     })());
   }
 

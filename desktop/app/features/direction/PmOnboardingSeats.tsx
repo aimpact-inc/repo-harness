@@ -1,11 +1,12 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { SEAT_RUNTIMES, ROUTING_CLASSES, WORKER_TOOLS, seatHostId, agySeatTools, allSeatIds, getSeatConfig, isCurrentRoleSeatId, seatRequiresEnabledHost, type CurrentRoleSeatId, type SeatConfigV1, type SeatRuntime, type RoutingClass } from "@rh/core/board/seats-settings";
+import { SEAT_RUNTIMES, ROUTING_CLASSES, seatHostId, allSeatIds, getSeatConfig, isCurrentRoleSeatId, seatRequiresEnabledHost, type CurrentRoleSeatId, type SeatRuntime, type RoutingClass } from "@rh/core/board/seats-settings";
 import { workerSeatId } from "@rh/core/board/worker-seat-id";
 import type { PmBrainChoice } from "@rh/core/operator/pm-configuration";
-import { createSeatsSettingsForm, setOptionalSeat, setPriority, setSeatModel, setSeatRuntime } from "../board/seats-api";
+import { addWorker, createSeatsSettingsForm, setPriority, setSeatModel, setSeatRuntime } from "../board/seats-api";
 import { createAgentsSettingsForm, formLocked, runtimeRowOf, setEnabled } from "../settings/settings-api";
 import { t } from "../../i18n";
 import { Button } from "../../ui";
+import { routeLine, seatName } from "../board/seat-words";
 
 /** Optional local seat preferences; use the real settings form, its CAS and audit receipt. */
 export function PmOnboardingSeats(props:{readonly origin:string;readonly choices:readonly PmBrainChoice[];readonly onDone:()=>void}) {
@@ -60,14 +61,13 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
       if(selected!==null&&getSeatConfig(draft,selected)!==null){
         return setSeatModel(setSeatRuntime(draft,selected,choice.harness,ranges),selected,choice.model,ranges.agy_models);
       }
-      const config:SeatConfigV1={runtime:choice.harness,model:choice.model,advisor_model:null,effort:null,tools:WORKER_TOOLS};
+      const config={runtime:choice.harness,model:choice.model,effort:null};
       const id=workerSeatId(config);
       const existing=getSeatConfig(draft,id);
       // A derived ID can group model versions; never silently replace an existing model.
       if(existing&& (existing.runtime!==config.runtime||existing.model!==config.model))return draft;
-      const next=existing?draft:setOptionalSeat(draft,id,{...config,tools:choice.harness==="agy"?agySeatTools(id):WORKER_TOOLS});
-      if(next.routing[tier()].some(entry=>entry.seat===id))return next;
-      return setPriority(next,tier(),id,Math.max(0,...next.routing[tier()].map(entry=>entry.priority))+1);
+      if(draft.routing[tier()].some(entry=>entry.seat===id))return draft;
+      return addWorker(draft,tier(),config,Math.max(0,...draft.routing[tier()].map(entry=>entry.priority))+1);
     });
   };
   effect(()=>{if(submitted()&&form.save().kind==="saved")props.onDone();});
@@ -76,10 +76,10 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     <If when={settings()} else={<Text class="text-xs text-muted-foreground">{t(form.view().kind==="unavailable"?"settings.failed.title":"ui.loading")}</Text>}>
       <View class="flex-row flex-wrap gap-1">
         <Button testID="pm-onboard-seat-workers" size="xs" variant={role()===null?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(null)}>{t("pm.onboard.workers")}</Button>
-        <Each of={roles()} key={id=>id}>{id=><Button testID={`pm-onboard-role-${id()}`} size="xs" variant={role()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(id())}>{id()}</Button>}</Each>
+        <Each of={roles()} key={id=>id}>{id=><Button testID={`pm-onboard-role-${id()}`} size="xs" variant={role()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(id())}>{seatName(id(),getSeatConfig(form.draft()!,id()))}</Button>}</Each>
       </View>
       <Each of={blockedSeats()} key={id=>id}>{id=><View class="flex-row items-center gap-1" testID={`pm-onboard-blocked-${id()}`}>
-        <Text class="flex-1 text-xs text-warning-text">{t("pm.onboard.seatNeedsChoice",{seat:id(),runtime:getSeatConfig(form.draft()!,id())!.runtime})}</Text>
+        <Text class="flex-1 text-xs text-warning-text">{t("pm.onboard.seatNeedsChoice",{seat:seatName(id(),getSeatConfig(form.draft()!,id())),runtime:t(`seats.runtime.${getSeatConfig(form.draft()!,id())!.runtime}`)})}</Text>
         <If when={isCurrentRoleSeatId(id())}><Button testID={`pm-onboard-replace-${id()}`} size="xs" variant="outline" disabled={formLocked(form)}
           onPress={()=>{const selected=id();if(isCurrentRoleSeatId(selected))role.set(selected);}}>{t("pm.onboard.chooseSeatReplacement")}</Button></If>
       </View>}</Each>
@@ -107,11 +107,11 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
       </If>
       <Scroll style={{maxHeight:120}}><Each of={choices()} key={choice=>JSON.stringify([choice.harness,choice.model])}>{choice=>
         <Button testID={`pm-onboard-seat-${choice().harness}-${choice().model}`} size="sm" variant="outline" disabled={formLocked(form)||formLocked(agents)}
-          onPress={()=>add(choice())}>{choice().harness}: {choice().model}{recommended(choice())?` · ${t("pm.onboard.recommended")}`:""}</Button>
+          onPress={()=>add(choice())}>{routeLine({runtime:choice().harness,model:choice().model,effort:null})}{recommended(choice())?` · ${t("pm.onboard.recommended")}`:""}</Button>
       }</Each></Scroll>
-      <If when={role()===null} else={<Text class="text-xs text-muted-foreground">{getSeatConfig(form.draft()!,role()!)?.model??t("ui.select")}</Text>}>
+      <If when={role()===null} else={<Text class="text-xs text-muted-foreground">{getSeatConfig(form.draft()!,role()!)?routeLine(getSeatConfig(form.draft()!,role()!)!):t("ui.select")}</Text>}>
         <Each of={form.draft()?.routing[tier()]??[]} key={entry=>entry.seat}>{entry=><View class="flex-row items-center gap-1">
-          <Text class="flex-1 text-xs text-foreground">{entry().priority} · {getSeatConfig(form.draft()!,entry().seat)?.model??entry().seat}</Text>
+          <Text class="flex-1 text-xs text-foreground">{entry().priority} · {getSeatConfig(form.draft()!,entry().seat)?routeLine(getSeatConfig(form.draft()!,entry().seat)!):entry().seat}</Text>
           <Button size="xs" variant="ghost" disabled={formLocked(form)||entry().priority<=1} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,entry().priority-1))}>↑</Button>
           <Button size="xs" variant="ghost" disabled={formLocked(form)} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,entry().priority+1))}>↓</Button>
           <Button size="xs" variant="ghost" disabled={formLocked(form)} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,null))}>×</Button>

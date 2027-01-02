@@ -1,5 +1,7 @@
 import {expect,open,test} from "nsh/test";
 import {pmDefaultBrainRevision} from "@rh/core/operator/pm-default-brain";
+import {workerSeatId} from "@rh/core/board/worker-seat-id";
+import {routeLine} from "../board/seat-words";
 import {currentSeatsConfig, DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, SEAT_RUNTIMES, SEAT_TOOLS} from "@rh/core/board/seats-settings";
 const PATH="/api/v1/pm-default-brain";
 const FIRST="repo_0123456789abcdef";
@@ -70,8 +72,9 @@ test("worker routing preferences use the existing settings write, only after an 
         expect(typeof input.request_id==="string"&&nativeUuid.test(input.request_id)).toBe(true);
         if(path===PATH+"/apply")return ok({revision:pmDefaultBrainRevision(input.brain),brain:input.brain,changed:true});
         expect(path).toBe("/api/v1/settings/seats");expect(input.expected_revision).toBe("absent");
-        expect(Object.values(input.seats.workers).some((worker:any)=>worker.runtime==="claude"&&worker.model==="claude-model")).toBe(true);
-        expect(input.seats.routing.normal[0].priority).toBe(1);
+        const workerId=workerSeatId({runtime:"claude",model:"claude-model",effort:null});
+        expect(input.seats.workers[workerId]).toMatchObject({runtime:"claude",model:"claude-model"});
+        expect(input.seats.routing.normal[0]).toMatchObject({seat:workerId,priority:1});
         expect(input.seats.gatekeeper).toMatchObject({runtime:"claude",model:"claude-model"});
         return ok({config_revision:"sha256:"+"a".repeat(64),changed_keys:["seats.workers","seats.routing"]});
       },
@@ -82,6 +85,7 @@ test("worker routing preferences use the existing settings write, only after an 
   await app.press("id:pm-onboard-brain-claude-claude-model");
   await app.waitFor("id:pm-onboard-seat-claude-claude-model");
   expect(app.texts("id:pm-onboard-seat-codex-codex-model")).toEqual([]);
+  expect(app.texts("id:pm-onboard-seat-claude-claude-model").join(" ")).toContain(routeLine({runtime:"claude",model:"claude-model",effort:null}));
   await app.press("id:pm-onboard-seat-claude-claude-model");
   await app.waitFor("id:pm-onboard-blocked-gatekeeper");
   expect(app.accessibility("id:pm-onboard-seats-save")?.disabled).toBe(true);
@@ -179,4 +183,37 @@ test("a delayed discovery from a replaced host epoch cannot populate choices or 
   release(ok({revision:"absent",brain:null,choices,runtimes:choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]}))}));
   expect(app.texts("id:pm-onboard-brain-claude-claude-model")).toEqual([]);
   expect(writes).toBe(0);
+});
+
+
+test("create local project chooses a parent, performs exactly one typed create, verifies registry and reaches brain even without developer tools",async()=>{
+  const created="repo_1234567890abcdef";
+  const calls:{path:string;body:Record<string,unknown>}[]=[];
+  const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
+    network:{
+      "http://127.0.0.1:43123/api/v1/repositories":{body:JSON.stringify({protocol:1,kind:"operator_repositories",repositories:[{repository_id:created,display_name:"my-app",access_mode:"read_write"}],stale_registrations:0})},
+      [`http://127.0.0.1:43123/api/v1/repositories/${created}/onboarding-facts`]:{body:JSON.stringify({protocol:1,kind:"repository_onboarding_facts",repository_id:created,github:"local_only",tools:{gh:"missing",cf:"missing"},github_auth:"unknown",cf_auth:"unknown",actions:[]})}
+    },
+    modules:{"repo-harness-native":{
+      "OperatorHost.chooseRepository":()=>({ok:true,cancelled:false,value:"/tmp/project-parent"}),
+      "OperatorHost.postWrite":(path:string,body:string)=>{
+        const input=JSON.parse(body);calls.push({path,body:input});
+        if(path==="/api/v1/repositories/create"){
+          expect(input).toMatchObject({parent:"/tmp/project-parent",name:"my-app"});
+          expect(nativeUuid.test(input.request_id)).toBe(true);
+          return ok({repository_id:created,path:"/tmp/project-parent/my-app"});
+        }
+        expect(path).toBe(PATH+"/read");
+        return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:[]});
+      }
+    }}});
+  await app.waitFor("id:pm-onboard-create-project");
+  await app.press("id:pm-onboard-create-project");
+  await app.waitFor("id:new-project-create-local");
+  expect(app.shows("id:new-project-plans")).toBe(false);
+  await app.press("id:new-project-create-local");
+  await app.waitFor("id:pm-onboard-brain-claude-claude-model");
+  expect(calls.filter(call=>call.path==="/api/v1/repositories/create").length).toBe(1);
+  expect(calls.filter(call=>call.path===PATH+"/read"&&call.body.discover_brains===true).length).toBe(1);
+  expect(calls.filter(call=>call.path.includes("shell-open")).length).toBe(0);
 });

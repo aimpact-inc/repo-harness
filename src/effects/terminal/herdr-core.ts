@@ -367,8 +367,8 @@ export function hcRun(input: {
 }
 
 /** The login shell of this machine in a new terminal without a parent. hc removes the terminal when the shell ends. */
-export async function hcOpenShellAsync(input: { readonly labels: HcLabels; readonly cwd: string }, options: HerdrCoreOptions = {}): Promise<HcTerminalSummary> {
-  return terminalSummary(await invokeAsync('hc', ['run', '--json', '--bg', '--no-parent', '--rm', ...labelArgs(input.labels), '--cwd', input.cwd], options));
+export async function hcOpenShellAsync(input: { readonly labels: HcLabels; readonly cwd: string; readonly argv?:readonly [string,...string[]] }, options: HerdrCoreOptions = {}): Promise<HcTerminalSummary> {
+  return terminalSummary(await invokeAsync('hc', ['run', '--json', '--bg', '--no-parent', input.argv?'--keep':'--rm', ...labelArgs(input.labels), '--cwd', input.cwd,...(input.argv?['--',...input.argv]:[])], options));
 }
 
 export interface HcListOptions extends HerdrCoreOptions {

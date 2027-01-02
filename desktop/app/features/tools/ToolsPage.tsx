@@ -1,4 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
+import { DeveloperConnections } from "./DeveloperConnections";
+import type { RepositoryOnboardingToolAction } from "@rh/core/operator/repository-onboarding";
 import { TOOL_TABS, type ToolTab } from "../../api/location";
 import type { ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import type { SetupSnapshotV4 } from "@rh/core/setup/types";
@@ -82,6 +84,10 @@ export function ToolsPage(props:{
   readonly failedReason:string|null;
   readonly refreshFailed:boolean;
   readonly repository?: { readonly id: string; readonly label: string } | null;
+  readonly origin?: string | null;
+  readonly active?: boolean;
+  readonly refreshTick?: number;
+  readonly launchDeveloperAction?: (repositoryId:string, action:RepositoryOnboardingToolAction)=>Promise<boolean>;
   readonly projectDeclarations?: ProjectToolsV1 | null;
   readonly projectLoading?: boolean;
   readonly tab: ToolTab;
@@ -117,6 +123,10 @@ export function ToolsPage(props:{
       </View>
       <Scroll class="flex-1 min-h-0" contentClass="px-8 pt-2 pb-12 gap-4">
         <If when={props.tab === "connectors"}>
+          <If when={props.repository} else={<Text class="text-sm text-muted-foreground">{t("tools.project.none")}</Text>}>
+            {repo=><Each of={[repo().id]} key={id=>id}>{id=><DeveloperConnections repositoryId={id()} origin={props.origin??null}
+              active={props.active!==false} refreshTick={props.refreshTick} launch={props.launchDeveloperAction===undefined?undefined:action=>props.launchDeveloperAction!(id(),action)}/>}</Each>}
+          </If>
           <Text class="text-sm text-muted-foreground">{t("tools.connectors.unavailable")}</Text>
         </If>
         <If when={props.tab === "cli"}><RecommendedClis snapshot={props.snapshot} /></If>

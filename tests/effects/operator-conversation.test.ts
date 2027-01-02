@@ -55,9 +55,10 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
-function fixture(maxConcurrency = 2, timeoutMs = 3000) {
+function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'd1-operator-')));
   const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  if(fixtureTools){const bin=join(home,'bin');mkdirSync(bin);for(const name of ['node','npm'])writeFileSync(join(bin,name),'#!/bin/sh\nexit 0\n',{mode:0o700});env.PATH=bin;}
   activateFreshAuditFixture(env);
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
@@ -68,6 +69,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
     /** The live shells of hc, with the labels and the directory of each. */
     shells: new Map<string, { labels: HcLabels; cwd: string }>(),
+    endedShells:new Set<string>(),
     focus: [] as (readonly string[])[],
     /** Newest first, as the service returns them. */
     reports: [] as { message_id: string; thread_id: string; created_at: string }[],
@@ -106,6 +108,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     },
     terminal: async address => {
       state.terminalReads++;
+      if(state.endedShells.has(address))throw new herdr.HerdrCoreError('hc','failed',3,'not_found');
       const shell = state.shells.get(address);
       if (shell) {
         return { address, name: null, state: 'live', labels: shell.labels, turn: 0, pid: 70, reason: null, status: null,
@@ -125,7 +128,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       return { address, name: null, state: 'live' };
     },
     // hc removes a shell when it ends, and its kill then finds no terminal.
-    endShell: async address => { state.shells.delete(address); throw new herdr.HerdrCoreError('hc', 'failed', 3, 'not_found'); },
+    endShell: async address => { state.shells.delete(address); state.endedShells.add(address); throw new herdr.HerdrCoreError('hc', 'failed', 3, 'not_found'); },
   };
   const route = createOperatorConversationRoute({ env, token, ports, max_concurrency: maxConcurrency, timeout_ms: timeoutMs });
   cleanup.push(async () => { await route.close(); rmSync(home, { recursive: true, force: true }); });
@@ -1064,6 +1067,57 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   expect([...state.shells.keys()]).toEqual(['t80']);
   expect(decodeOperatorConversation((await post('read', refreshRead)).data).shells).toEqual([]);
   expect(JSON.stringify(audit())).not.toContain(address);
+});
+
+test.skipIf(process.platform==='win32')('tool launch uses fixed argv, rejects arbitrary command strings and X detach leaves the independent terminal',async()=>{
+  const {state,post}=fixture(2,3000,true);
+  state.targets=[];
+  const open=(tool_action:string)=>post('shell-open',{...selected,tool_action,request_id:randomUUID()});
+  expect((await open('install_cf')).status).toBe(403);
+  state.registration={...state.registration!,writable:true};
+  await post('read',openRead);
+  expect((await open('rm -rf /')).status).toBe(400);
+  expect(state.shells.size).toBe(0);
+  const launched=await open('install_cf');
+  expect(launched.status).toBe(200);
+  expect([...state.shells.values()][0]).toMatchObject({cwd:expect.stringMatching(/d1-operator-/),argv:[expect.stringMatching(/[/\\]bin[/\\]npm$/u),'install','--global','cf@latest']});
+  await post('close');
+  expect(state.shells.size).toBe(1);
+});
+
+test('shell close needs fresh exact ended/gone readback; a live ACK is not success and cannot be replayed',async()=>{
+  const {state,ports,post}=fixture();
+  state.targets=[];state.registration={...state.registration!,writable:true};
+  state.shells.set('t90',{labels:codeShellLabels(repo),cwd:state.registration.root});
+  const {shells}=decodeOperatorConversation((await post('read',openRead)).data);
+  const terminal=ports.terminal;
+  let kills=0,reads=0;
+  Object.assign(ports,{
+    terminal:async(...args:Parameters<ConversationPorts['terminal']>)=>{reads++;return terminal(...args);},
+    endShell:async(address:string)=>{kills++;return {...await terminal(address),state:'finished' as const};},
+  });
+  const input={...selected,binding:shells[0]!.binding,request_id:randomUUID()};
+  const stopped=await post('shell-end',input);
+  expect(stopped.status).toBe(409);expect(stopped.data.error.code).toBe('reconcile_required');
+  expect(kills).toBe(1);expect(reads).toBe(2);expect(state.shells.has('t90')).toBe(true);
+  expect((await post('shell-end',input)).data.error.code).toBe('reconcile_required');
+  expect(kills).toBe(1);
+});
+test('shell close succeeds after post-stop native finished readback even when kill ACK is lost',async()=>{
+  const {state,ports,post}=fixture();
+  state.targets=[];state.registration={...state.registration!,writable:true};
+  state.shells.set('t90',{labels:codeShellLabels(repo),cwd:state.registration.root});
+  const {shells}=decodeOperatorConversation((await post('read',openRead)).data);
+  const terminal=ports.terminal;let finished=false,kills=0;
+  Object.assign(ports,{
+    terminal:async(address:string)=>{const result=await terminal(address);return finished?{...result,state:'finished' as const}:result;},
+    endShell:async()=>{kills++;finished=true;throw new Error('lost native receipt');},
+  });
+  const input={...selected,binding:shells[0]!.binding,request_id:randomUUID()};
+  expect((await post('shell-end',input)).data).toEqual({status:'ended'});
+  expect(kills).toBe(1);
+  expect((await post('shell-end',input)).data).toEqual({status:'ended'});
+  expect(kills).toBe(1);
 });
 
 
