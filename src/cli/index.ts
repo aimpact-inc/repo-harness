@@ -149,7 +149,6 @@ export function buildProgram(): Command {
   const { buildSeatsCommand } = require('./commands/seats') as typeof import('./commands/seats');
   const { buildCatchUpCommand } = require('./commands/catch-up') as typeof import('./commands/catch-up');
   const { buildQuotaCommand } = require('./commands/quota') as typeof import('./commands/quota');
-  const { buildCapacityCommand } = require('./commands/capacity') as typeof import('./commands/capacity');
   const { buildRulesCommand } = require('./commands/rules') as typeof import('./commands/rules');
   const { buildArchCommand } = require('./commands/arch') as typeof import('./commands/arch');
   const { buildArchitectureDebtCommand } = require('./commands/architecture-debt') as typeof import('./commands/architecture-debt');
@@ -185,6 +184,7 @@ export function buildProgram(): Command {
     .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}). By default, enable runnable hard-dependency plugins`)
     .option('--no-plugins', 'Enable core only')
     .option('--profile <profile>', `Host profile: ${INSTALL_PROFILES.join('|')}. cloud: --target claude, plugins ${CLOUD_PROFILE_PLUGINS.join(',')}, no Herdr. Default: the recorded profile, else local`)
+    .option('--clean-reinstall', 'Archive obsolete pre-0.46 ownership metadata and reinstall the current runtime')
     .option('--dry-run', 'Print the install/keep/remove plugin plan without writing')
     .option('--state', 'Print the effective install state without writing')
     .option('--rollback', 'Restore the previous install state')
@@ -196,10 +196,11 @@ export function buildProgram(): Command {
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
     .option('--json', 'Output JSON instead of human-readable text')
-    .action(async (rawOpts: GlobalRuntimeCommandOptions & { location?: string; state?: boolean; rollback?: boolean }, cmd: Command) => {
+    .action(async (rawOpts: GlobalRuntimeCommandOptions & { location?: string; state?: boolean; rollback?: boolean; cleanReinstall?: boolean }, cmd: Command) => {
       const target = assertAdapterTarget(rawOpts.target, 'install');
       const location = rawOpts.location === undefined ? undefined : assertLocation(rawOpts.location, 'install');
       const env = process.env;
+      if (rawOpts.cleanReinstall && (location !== undefined || target === 'antigravity' || rawOpts.state || rawOpts.rollback)) throw new Error('--clean-reinstall requires a full install');
       // Adapter-only installs validate the install-state protocol under the runtime lock.
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
         withHostStateLock(env, runtimeLock => {
@@ -271,6 +272,17 @@ export function buildProgram(): Command {
           if (restored) console.log(`[plugins] restored=${enabledPlugins(restored).join(',') || '(core only)'}`);
         }
         process.exit(result.exitCode);
+      }
+      if (rawOpts.cleanReinstall === true) {
+        const { cleanReinstall, planCleanReinstall } = require('./installer/clean-reinstall') as typeof import('./installer/clean-reinstall');
+        if (rawOpts.dryRun) {
+          const paths = planCleanReinstall(env);
+          if (rawOpts.json) console.log(JSON.stringify({ retire: paths, preserves_user_data: true }, null, 2));
+          else for (const path of paths) console.log(`[setup] would archive ${path}`);
+          process.exit(0);
+        }
+        const result = cleanReinstall(env);
+        if (!result.archived && readInstallState(env)) throw new Error('No obsolete installation found; update the current installation instead.');
       }
       if (location === undefined) {
         await runGlobalRuntimeBootstrap(rawOpts, cmd);
@@ -601,7 +613,6 @@ export function buildProgram(): Command {
   program.addCommand(worktrees);
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
-  program.addCommand(buildCapacityCommand());
   const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
   program.addCommand(buildRulesCommand(loadTierCheckAuthority));
   const arch = buildArchCommand();

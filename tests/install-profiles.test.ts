@@ -26,6 +26,7 @@ import {
   prepareInParentTransaction,
   planSkillSync,
   retirePluginSkills,
+  retireAgentFleet,
   prepareInstallSelectionSwitch,
   readInstallState,
   resolveRecordedSelection,
@@ -54,7 +55,6 @@ import { installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-packa
 import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../src/effects/host-skill-roots';
-import { MANAGED_AGENTS } from '../src/effects/terminal/task-role-profiles';
 import { assertDirectUpgrade } from '../src/cli/installer/host-state';
 import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordInstallOwnership, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords } from './helpers/install-ownership';
 import { hashManagedTree } from '../src/effects/managed-tree';
@@ -238,7 +238,6 @@ function writeManagedHostSurfaces(
     for (const facade of [...CORE_FACADES, 'repo-harness-cloud-bridge']) markedFacade(join(home, '.claude', 'skills', facade));
   }
   for (const skill of EXTERNAL_SKILLS) writePath(join(home, '.codex', 'skills', skill, 'SKILL.md'), '# external\n');
-  for (const agent of MANAGED_AGENTS) writePath(join(home, '.codex', 'agents', `${agent}.toml`), '# managed\n');
   for (const id of plugins) {
     // Provider skills sync without an owner marker; facades carry one.
     for (const [host, skill] of PLUGIN_SKILLS[id] ?? []) {
@@ -259,7 +258,6 @@ function writeManagedHostSurfaces(
   // Each fixture names the paths that its synthetic gate-backed writers created.
   const paths = [canonical, ...CORE_FACADES.map(name => join(home, '.codex/skills', name)),
     ...EXTERNAL_SKILLS.map(name => join(home, '.codex/skills', name)),
-    ...MANAGED_AGENTS.map(agent => join(home, '.codex/agents', agent + '.toml')),
     ...plugins.flatMap(id => (PLUGIN_SKILLS[id] ?? []).map(([host, skill]) => join(home, '.' + host, 'skills', skill)))];
   const routers = paths.filter(path => dirname(path).endsWith('/skills')).map(path => join(dirname(path), 'repo-harness'));
   recordFixturePaths([...new Set([...paths, ...routers])], env);
@@ -336,16 +334,16 @@ describe('install selection', () => {
 
   test('refresh retains a markerless owned directory record under its owner and writes the records in key order', () => withHome((env) => {
     const path = join(env.HOME!, '.codex/skills/repo-harness-cross-review');
-    const fleet = join(env.HOME!, '.codex/agents/explorer.toml');
+    const current = join(env.HOME!, '.codex/hooks.json');
     writeTree(path, { 'SKILL.md': '# Older release\n' });
-    writePath(fleet, '# managed\n');
+    writePath(current, '{"hooks":{}}\n');
     const previousHash = hashManagedTree(path);
-    recordInstallOwnership([path, fleet], env);
+    recordInstallOwnership([path, current], env);
     const written = [installProfileStatePath(env), hostConfigPaths(env).ledger];
     const before = written.map(file => readFileSync(file));
     // A refresh that changes nothing rewrites no bytes.
     openHostConfigGate({ env }).writePaths([{ path, owner: 'cross-review', entry: { type: 'directory', source: path } },
-      { path: fleet, owner: 'core', entry: { type: 'file', bytes: readFileSync(fleet) } }]);
+      { path: current, owner: 'core', entry: { type: 'file', bytes: readFileSync(current) } }]);
     expect(written.map(file => readFileSync(file))).toEqual(before);
 
     const seedDir = join(env.HOME!, 'seed-cross-review');
@@ -357,7 +355,7 @@ describe('install selection', () => {
     expect(receipt.committed).toEqual({ type: 'directory', sha256: hashManagedTree(path) });
     expect(hashManagedTree(path)).not.toBe(previousHash);
     expect(receipt.kind).toBe('created');
-    expect(Object.keys(readPathRecords(env))).toEqual([fleet, path].map(entry => pathRecordKey(env, entry)));
+    expect(Object.keys(readPathRecords(env))).toEqual([current, path].map(entry => pathRecordKey(env, entry)));
   }));
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
@@ -407,6 +405,79 @@ describe('install selection', () => {
     expect(update.status).not.toBe(0);
     for (const command of FLOOR_COMMANDS) expect(update.stdout + update.stderr).toContain(command);
     expect(files()).toEqual(before);
+  }), 60_000);
+
+  test('trusted clean reinstall archives obsolete private metadata, installs current core and keeps user material', () => withHome((base) => {
+    const home = base.HOME!;
+    const bin = join(home, 'tool-bin');
+    writeFakeHc(bin);
+    writePath(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\n');
+    const env = { ...base, XDG_CONFIG_HOME: join(home, '.config'), REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+    PRE_FLOOR_HOSTS['a protocol 4 ledger']!(env);
+    PRE_FLOOR_HOSTS['a protocol 4 repository ledger']!(env);
+    PRE_FLOOR_HOSTS['an active configuration receipt']!(env);
+    PRE_FLOOR_HOSTS['a protocol 5 install state of 0.45.0']!(env);
+    const harness = join(home, '.repo-harness');
+    const oldFiles = ['install-state.json', 'config/ledger.json', `config/repos/${'a'.repeat(64)}/ledger.json`, 'configuration-restore.json'];
+    const oldBytes = oldFiles.map(path => readFileSync(join(harness, path), 'utf8'));
+    const kept = ['.codex/agents/my-agent.toml', '.codex/agents/explorer.toml', '.claude/settings.json', '.repo-harness/custom.txt', 'project/docs/adr/0001.md', 'project/source.ts'];
+    for (const path of kept) writePath(join(home, path), path.endsWith('.json') ? '{ "user": true }\n' : 'mine\n');
+    const keptBytes = kept.map(path => readFileSync(join(home, path), 'utf8'));
+    // Actual retired managed edit route from a released hook writer; the user's
+    // separate hook in the same event must survive without manual deletion.
+    const hooks = buildManagedHooks('claude', env);
+    const retiredEdit = structuredClone(hooks.SessionStart![0]!);
+    retiredEdit.matcher = 'Edit|Write';
+    retiredEdit.hooks[0]!.command = retiredEdit.hooks[0]!.command.replace(' SessionStart --route default', ' PreToolUse --route edit');
+    const userEdit = { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo user' }] };
+    writePath(join(home, '.claude/settings.json'), JSON.stringify({ user: true, hooks: { PreToolUse: [retiredEdit, userEdit] } }));
+    const args = ['install', '--clean-reinstall', '--no-plugins', '--target', 'both', '--no-cli', '--no-external-skills', '--json'];
+    const rh = (...opts: string[]) => spawnSync(process.execPath, [CLI, ...opts], { cwd: home, env, encoding: 'utf-8' });
+    const preview = rh(...args, '--dry-run');
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).retire.length).toBe(oldFiles.length);
+    expect(oldFiles.map(path => readFileSync(join(harness, path), 'utf8'))).toEqual(oldBytes);
+    const result = rh(...args);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).installed_state.core.version).toBe(versions([]).core.version);
+    const archiveRoot = join(harness, 'retired-installations');
+    const entries = readdirSync(archiveRoot);
+    expect(entries.length).toBe(1);
+    expect(oldFiles.map(path => readFileSync(join(archiveRoot, entries[0]!, path), 'utf8'))).toEqual(oldBytes);
+    for (const [i, path] of kept.entries()) {
+      if (path.endsWith('settings.json')) expect(JSON.parse(readFileSync(join(home, path), 'utf8')).user).toBe(true);
+      else expect(readFileSync(join(home, path), 'utf8')).toBe(keptBytes[i]!);
+    }
+    const settings = JSON.parse(readFileSync(join(home, '.claude/settings.json'), 'utf8'));
+    expect(settings.hooks.PreToolUse).toContainEqual(userEdit);
+    expect(settings.hooks.PreToolUse).not.toContainEqual(retiredEdit);
+    expect(assertDirectUpgrade(env)).toBeUndefined();
+    expect(rh(...args, '--dry-run').status).toBe(0);
+    expect(readdirSync(archiveRoot)).toEqual(entries);
+  }), 120_000);
+
+  test('clean reinstall preserves an unknown or current state and refuses linked old metadata', () => withHome((env) => {
+    const harness = join(env.HOME!, '.repo-harness');
+    const rh = (...args: string[]) => spawnSync(process.execPath, [CLI, 'install', '--clean-reinstall', ...args], { cwd: env.HOME, env, encoding: 'utf-8' });
+    recordPluginSelection(env, ['architecture']);
+    const statePath = installStateFixturePath(env);
+    const current = readFileSync(statePath, 'utf8');
+    expect(rh('--dry-run', '--json').status).toBe(0);
+    expect(rh('--json').status).not.toBe(0);
+    expect(readFileSync(statePath, 'utf8')).toBe(current);
+    writeFileSync(statePath, '{"protocol":999}');
+    expect(rh('--dry-run', '--json').status).not.toBe(0);
+    expect(readFileSync(statePath, 'utf8')).toBe('{"protocol":999}');
+    expect(existsSync(join(harness, 'retired-installations'))).toBe(false);
+    if (process.platform !== 'win32') {
+      rmSync(statePath);
+      const exterior = join(env.HOME!, 'old-state.json');
+      writeFileSync(exterior, '{"protocol":4}');
+      symlinkSync(exterior, statePath);
+      expect(rh('--json').status).not.toBe(0);
+      expect(readFileSync(exterior, 'utf8')).toBe('{"protocol":4}');
+      expect(lstatSync(statePath).isSymbolicLink()).toBe(true);
+    }
   }), 60_000);
 
   test('every retired protocol refuses rather than invoking a historical bridge', () => {
@@ -1599,7 +1670,8 @@ describe('install selection', () => {
     const fail = () => prepareInParentTransaction(env, () => { adopt(); throw new Error('preparation stopped'); });
     expect(fail).toThrow('preparation stopped');
     expect(existsSync(ledger)).toBe(false);
-    openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex', 'agents', 'explorer.toml'), owner: 'core', entry: { type: 'file', bytes: Buffer.from('rh') } }]);
+    writePath(join(env.HOME!, '.codex/hooks.json'), '{"hooks":{}}');
+    recordInstallOwnership([join(env.HOME!, '.codex/hooks.json')], env);
     const before = readFileSync(ledger);
     expect(fail).toThrow('preparation stopped');
     expect(readFileSync(ledger)).toEqual(before);
@@ -1631,63 +1703,29 @@ describe('install selection', () => {
     expect(existsSync(installProfileStatePath(env))).toBe(false);
   }));
 
-  test('a verified fleet run adopts pristine agents so a fleet projection change upgrades past a user-managed agent', () => withHome((env) => {
-    const home = env.HOME!;
-    writeManagedHostSurfaces(env, ALL_PLUGINS);
-    rmSync(join(home, '.codex', 'agents'), { recursive: true, force: true });
-    const packageRoot = join(home, 'fleet-package');
-    const script = join(packageRoot, 'scripts', 'install-agent-fleet.sh');
-    mkdirSync(join(packageRoot, 'scripts'), { recursive: true });
-    cpSync(join(ROOT, 'scripts', 'install-agent-fleet.sh'), script);
-    cpSync(join(ROOT, 'agents', 'fleet'), join(packageRoot, 'agents', 'fleet'), { recursive: true });
-    symlinkSync(join(ROOT, 'src'), join(packageRoot, 'src'), 'dir');
-    const runFleet = (...args: string[]) => spawnSync('bash', [script, ...args], { cwd: ROOT, encoding: 'utf-8', env });
-    expect(runFleet().status).toBe(0);
-
-    const custom = join(home, '.codex', 'agents', 'explorer.toml');
-    const customContent = readFileSync(custom, 'utf-8').replace('model = "gpt-6.3-astra"', 'model = "gpt-6.1-sol"');
-    writeFileSync(custom, customContent);
-    expect(runFleet('--accept-user-managed').status).toBe(0);
-
-    const pristine = join(home, '.codex', 'agents', 'deep-reasoner.toml');
-    applyInstallSelection('all', ALL_PLUGINS, env);
-    // The fleet records its own writes through the gate.
-    expect(ownedPath(env, pristine)?.kind).toBe('created');
-    expect(ownedPath(env, custom)?.kind).toBe('user_managed');
-
-    // Update paths record into the existing records without re-applying the selection.
-    expect(runFleet().status).toBe(0);
-    const recorded = readInstallState(env)!;
-    const created = () => records(env).filter(({ kind }) => kind === 'created').map(({ path }) => path).sort();
-    const recordedPaths = created();
-    expect(recordedPaths).toContain(pathRecordKey(env, pristine));
-    expect(recordedPaths).toContain(pathRecordKey(env, join(home, '.claude', 'agents', 'explorer.md')));
-    expect(recordedPaths).not.toContain(pathRecordKey(env, custom));
-    expect(ownedPath(env, custom)?.kind).toBe('user_managed');
-    expect(installStateStatus(recorded, env).drift.status).toBe('consistent');
-
-    // A selection commit cannot grant ownership to fleet files that have no record.
-    const beforeBootstrap = readPathRecords(env);
-    rmSync(installStateFixturePath(env));
-    seedPathRecords(env, Object.fromEntries(Object.entries(beforeBootstrap).filter(([key, record]) => !key.includes('/agents/') || record.kind === 'user_managed')));
-    applyInstallSelection('all', ALL_PLUGINS, env);
-    expect(ownedPath(env, pristine)).toBeNull();
-    expect(runFleet().status).toBe(0);
-    expect(ownedPath(env, pristine)).toBeNull();
-    seedPathRecords(env, beforeBootstrap);
-    expect(ownedPath(env, custom)?.kind).toBe('user_managed');
-
-    for (const agent of MANAGED_AGENTS) {
-      const source = join(packageRoot, 'agents', 'fleet', `${agent}.md`);
-      writeFileSync(source, `${readFileSync(source, 'utf-8')}\nUpdated role instruction.\n`);
-    }
-    const upgraded = runFleet();
-    expect(upgraded.status).toBe(0);
-    expect(upgraded.stdout).toContain('[fleet] codex/deep-reasoner.toml: installed');
-    expect(upgraded.stdout).toContain('[fleet] codex/explorer.toml: user-managed');
-    expect(readFileSync(pristine, 'utf-8')).toContain('Updated role instruction.');
-    expect(readFileSync(custom, 'utf-8')).toBe(customContent);
-  }), 60_000);
+  test('retirement removes only exact unchanged owned Fleet roles, preserves edited, opted-out and unrecorded agents, and is repeatable', () => withHome(env => {
+    const owned = join(env.HOME!, '.codex/agents/explorer.toml');
+    const edited = join(env.HOME!, '.claude/agents/deep-reasoner.md');
+    const optedOut = join(env.HOME!, '.codex/agents/harness-evaluator.toml');
+    const unrecorded = join(env.HOME!, '.claude/agents/explorer.md');
+    const unrelated = join(env.HOME!, '.claude/agents/my-agent.md');
+    for (const file of [owned, edited, optedOut, unrecorded, unrelated]) writePath(file, '# historical persona\n');
+    recordInstallOwnership([owned, edited, optedOut], env);
+    openHostConfigGate({ env }).keepUserPaths('core', [optedOut], [optedOut]);
+    writeFileSync(edited, '# user edit\n');
+    const keep = [edited, optedOut, unrecorded, unrelated];
+    const before = keep.map(file => [readFileSync(file), observeEntryIdentity(file)]);
+    expect(ownerForInstallPath(owned, env)).toBeNull();
+    expect(ownerForInstallPath(unrecorded, env)).toBeNull();
+    const retire = () => withHostConfigTransaction(env, undefined, transaction => retireAgentFleet(env, transaction));
+    const result = retire();
+    expect(result.map(entry => entry.action).sort()).toEqual(['kept_edited', 'released', 'removed']);
+    expect(existsSync(owned)).toBe(false);
+    expect(keep.map(file => [readFileSync(file), observeEntryIdentity(file)])).toEqual(before);
+    expect([owned, edited, optedOut, unrecorded, unrelated].map(file => ownedPath(env, file))).toEqual([null,null,null,null,null]);
+    expect(retire()).toEqual([]);
+    expect(keep.map(file => [readFileSync(file), observeEntryIdentity(file)])).toEqual(before);
+  }));
 
   test('dropping a plugin preserves a user-owned staging skill registry when only host links are transaction-owned', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
@@ -1908,7 +1946,7 @@ describe('install selection', () => {
     expect(all.plan.install).toEqual([...ALL_PLUGINS]);
     expect(all.plan.remove).toEqual([]);
     expect(installStateStatus(all.state, env).drift.status).toBe('consistent');
-    expect(existsSync(join(env.HOME!, '.codex', 'agents', 'explorer.toml'))).toBe(true);
+    expect(existsSync(join(env.HOME!, '.codex', 'agents', 'explorer.toml'))).toBe(false);
     // The prior core projection is untouched by the upgrade.
     expect(readFileSync(join(env.HOME!, '.codex', 'skills', 'repo-harness', 'src/core/workflow/profile.ts'), 'utf-8')).toBe(canonicalSkillBefore);
     expect(rollbackInstallSelection(env).selection).toEqual([]);

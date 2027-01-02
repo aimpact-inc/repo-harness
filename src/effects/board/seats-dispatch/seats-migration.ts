@@ -5,7 +5,7 @@ import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { mutateGlobalConfiguration } from '../../configuration/global-configuration';
 import type { RuntimeTransactionContext } from '../../locking/runtime-transaction-lock';
-import { checkSeatRoutingModels, liveSeatTerminals } from './seats-configuration';
+import { liveSeatTerminals } from './seats-configuration';
 
 /** The board reads a worker by its seat label, so a rename under a live terminal would hide that worker. */
 function assertNoLiveRenamedWorker(renames: readonly WorkerSeatRename[], live: (id: string) => readonly string[]): void {
@@ -46,7 +46,6 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
       return { value: false };
     }
     const { seats } = decodeEffectiveSeats(next, true);
-    checkSeatRoutingModels(seats.routing);
     assertWorkerRoutesMove(stored, seats.workers, renames);
     assertNoLiveRenamedWorker(renames, live);
     for (const { from, to } of renames) onReplace(`Worker seat ${from} is now ${to}, also in its routes.`);

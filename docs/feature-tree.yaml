@@ -158,7 +158,7 @@ needs:
     journey:
       - id: step-1
         step: "核对机器、大脑和账户的可见事实"
-        features: [shared-capacity-facts, four-harnesses, quota-view, cloud-quota]
+        features: [shared-capacity-facts, four-harnesses, quota-view]
       - id: step-2
         step: "按任务难度和授权选择资源"
         features: [model-routing, shared-resource-allocation]
@@ -188,6 +188,10 @@ needs:
         name: "看各家模型还剩多少额度"
       - id: cloud-quota
         name: "云端看得到本机额度"
+        cancelled:
+          reason: "负责人明确不再需要断连云端查看本机额度；旧私有 GitHub issue 快照传输退休，实际本地额度、Herdr 机器状态和资源路由保留。"
+          disposition: out_of_scope
+          source: https://github.com/aimpact-inc/repo-harness/issues/4760
       - id: four-harnesses
         name: "可选接入 OAR 支持并验证合格的大脑"
       - id: model-routing

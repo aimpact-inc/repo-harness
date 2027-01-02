@@ -1,18 +1,12 @@
 import { getJson } from "../../api/client";
-import {
-  evaluateBoardAttention,
-  type BoardAttentionV1,
-  type BoardFindingV1,
-} from "@rh/core/board/attention";
 import { decodeBoard } from "@rh/core/board/board-snapshot/board";
-import { type BoardItemV1, type BoardPullRequestV1, type BoardTerminalV1, type BoardV1 } from "@rh/core/board/board-contract";
+import { type BoardPullRequestV1, type BoardV1 } from "@rh/core/board/board-contract";
 import {
   decodeBoardParents,
   decodeBoardSeats,
   type BoardParentsV1,
   type BoardSeatsV1,
 } from "@rh/core/board/board-snapshot/parents";
-import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import {
   BOARD_PARENTS_READ_FAILURES,
   BOARD_READ_FAILURES,
@@ -155,52 +149,7 @@ export async function fetchBoardSeats(
   }
 }
 
-export type BoardStage = "building" | "verifying" | "ready" | "closed";
-export const BOARD_STAGES: readonly Exclude<BoardStage, "closed">[] = [
-  "building",
-  "verifying",
-  "ready",
-];
-
-export function itemStage(board: BoardV1, item: BoardItemV1): BoardStage {
-  if (item.state === "closed") return "closed";
-  const pr = primaryPullRequest(board, item);
-  if (pr?.state === "open" && pr.merge_readiness?.ready === true) return "ready";
-  if (pr?.state === "open" && !pr.is_draft) return "verifying";
-  return "building";
-}
-
-export function itemTerminals(
-  board: BoardV1,
-  item: BoardItemV1,
-): readonly Extract<BoardTerminalV1, { readonly seat_status: "observed" }>[] {
-  if (board.execution.status !== "observed") return [];
-  return board.execution.terminals.flatMap((terminal) =>
-    terminal.seat_status === "observed" &&
-    (terminal.issue === item.number ||
-      (terminal.pr !== null && item.pull_requests.includes(terminal.pr)))
-      ? [terminal]
-      : [],
-  );
-}
-
-export function findingItem(board: BoardV1, finding: BoardFindingV1): BoardItemV1 | null {
-  return board.items.find((item) => finding.issues.includes(item.number)) ?? null;
-}
-
-export function itemFindings(
-  board: BoardV1,
-  attention: BoardAttentionV1,
-  item: BoardItemV1,
-): readonly BoardFindingV1[] {
-  const terminals = new Set(itemTerminals(board, item).map((t) => t.address));
-  return attention.findings.filter(
-    (finding) =>
-      finding.issues.includes(item.number) ||
-      finding.pull_requests.some((pr) => item.pull_requests.includes(pr)) ||
-      finding.terminals.some((address) => terminals.has(address)),
-  );
-}
+export { BOARD_STAGES, itemStage, itemTerminals, itemHoldState, itemSeatUnknown, type BoardStage } from "./board-facts";
 
 export function shippedToday(board: BoardV1, now: number): readonly BoardPullRequestV1[] {
   const midnight = new Date(now);
@@ -210,5 +159,3 @@ export function shippedToday(board: BoardV1, now: number): readonly BoardPullReq
     .slice()
     .sort((left, right) => Date.parse(right.merged_at!) - Date.parse(left.merged_at!));
 }
-
-export { evaluateBoardAttention };

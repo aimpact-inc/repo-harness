@@ -14,7 +14,7 @@ import {
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
+  hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
 import { createMachinesReader } from '../../src/effects/operator/machines';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
@@ -237,17 +237,6 @@ posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separatel
   const observed = boardHostPorts({ env: host.env }).seatTerminals('1186405141');
   expect(observed.status === 'observed' && observed.terminals.map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd })))
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
-});
-
-posixTest('capacity keeps the terminal and repository for local workers only', () => {
-  const labels = { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '42' };
-  const terminals = ['t4', 'mini/t4'].map(address => ({ ...TERMINAL, address, labels }));
-  const { env } = fake('ok', { jsonrpc: '2.0', id: 1, result: { terminals } });
-  const observation = hcReadCapacityObservation({ env }, ['mini'], () => new Map());
-  expect(observation?.workers[0]).toMatchObject({ machine: null, address: 't4', repository_id: '42' });
-  expect(observation?.workers[1]).toMatchObject({ machine: 'mini', status: 'idle' });
-  expect(observation?.workers[1]).not.toHaveProperty('address');
-  expect(observation?.workers[1]).not.toHaveProperty('repository_id');
 });
 
 posixTest('hcListTerminals batches full terminals over hc connect, filters remotes, strips secrets, and fails closed', () => {
@@ -2019,7 +2008,7 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     expect(boardHostPorts({ env }).liveChildParents([parentKeep, parentFree]))
       .toEqual({ status: 'observed', parents: new Set([parentKeep]) });
 
-    // Also verify real `hc connect` batch listing for seats, watchers, and capacity inventory on the same isolated core.
+    // Also verify real `hc connect` batch listing for seats and watchers on the same isolated core.
     const seatAddr = hcRunRaw([
       '--no-parent',
       '--label', 'repo-harness.repository=1186405141',
@@ -2039,9 +2028,6 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     const seats = boardHostPorts({ env }).seatTerminals('1186405141');
     expect(seats.status === 'observed' && seats.terminals.map(row => [row.address, row.labels.seat, row.labels.issue]))
       .toEqual([[seatAddr, 'worker-opus-high', '4051']]);
-    const capacity = hcReadCapacityObservation({ env }, [], () => new Map());
-    expect(capacity?.local_inventory_complete).toBe(true);
-    expect(capacity?.workers).toMatchObject([{ machine: null, issue: '4051' }]);
   } finally {
     spawnSync('hc', ['server', 'stop'], { env, encoding: 'utf8' });
   }

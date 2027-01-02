@@ -39,10 +39,6 @@ export const RUN_HELP_GROUPS = [
       'check-skill-version',
     ],
   },
-  {
-    label: 'Host',
-    helpers: ['install-agent-fleet'],
-  },
 ] as const;
 
 // Retired helper ids fail with their replacement command. They never run it.

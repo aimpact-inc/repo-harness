@@ -51,12 +51,10 @@ export function decodePmConfigurationDiscovery(raw: unknown, registrationId: str
   return { settings, choices };
 }
 
-/** Keep an existing PM. Prefer the configured Codex model when multiple hosts have defaults. */
+/** Never replace the owner's existing PM automatically; choose only an unambiguous native default. */
 export function automaticPmBrain(discovery: PmConfigurationDiscovery): PmBrainChoice | undefined {
   if (discovery.settings.pm !== null) return undefined;
   if (discovery.choices.length === 1) return discovery.choices[0];
   const preferred = discovery.choices.filter(choice => choice.preferred);
-  if (preferred.length === 1) return preferred[0];
-  const codex = preferred.filter(choice => choice.harness === 'codex');
-  return codex.length === 1 ? codex[0] : undefined;
+  return preferred.length === 1 ? preferred[0] : undefined;
 }

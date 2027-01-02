@@ -72,7 +72,11 @@ export function PmConnectCard(props: { readonly auto: boolean; readonly reposito
       const brain = automaticPmBrain(discovery);
       if (brain) await apply(discovery, brain);
       else if (discovery.choices.length === 0) status.set("pm.connect.noBrains");
-      else { found.set(discovery); status.set("pm.connect.choose"); }
+      else {
+        const defaults = discovery.choices.filter(choice => choice.preferred);
+        found.set(defaults.length ? { ...discovery, choices: defaults } : discovery);
+        status.set("pm.connect.choose");
+      }
     } catch { if (!ended) status.set("pm.connect.failed"); }
     finally { if (!ended) busy.set(false); }
   };

@@ -58,7 +58,7 @@ for (const state of ['fresh', 'core-only', 'old-selection', 'cloud', 'retired', 
         let repair: { id: string; status: string; detail: string } | undefined;
         for (let i = 0; i < 100 && !repair; i++) {
           const setup = await (await get('/api/v1/setup')).json() as { status: string; checks: { id: string; status: string; detail: string }[] };
-          repair = setup.checks.find(check => check.id === 'doctor.install-profile');
+          repair = setup.checks.find(check => check.id === (state === 'retired' ? 'doctor.install-profile-retired' : 'doctor.install-profile'));
           if (repair) {
             expect(setup.status).toBe('ready');
             expect(setup.checks).toContainEqual(expect.objectContaining({ id: 'status.adapter.codex', status: 'warn' }));
@@ -67,6 +67,8 @@ for (const state of ['fresh', 'core-only', 'old-selection', 'cloud', 'retired', 
         }
         expect(repair).toMatchObject({ status: 'fail' });
         expect(repair?.detail).toContain('install state');
+        // A healthy console and the typed repair CTA are distinct from startup failure.
+        expect(state === 'retired' ? repair?.id : null).toBe(state === 'retired' ? 'doctor.install-profile-retired' : null);
       }
       // Opening the host does not grant unauthenticated write access.
       const denied = await fetch(`${handshake.url}/api/v1/repositories/open`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });

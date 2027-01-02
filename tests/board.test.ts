@@ -4,8 +4,8 @@ import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
 import { FIXED_SEATS, workerSeats } from './helpers/seat-config-fixture';
-import { A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardRuleId } from '../src/core/board/attention';
-import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-constants';
+import { itemHoldState, itemSeatUnknown, itemStage } from '../desktop/app/features/board/board-facts';
+import { STALLED_WORKING_MS } from '../src/core/board/attention-constants';
 import { supervisorObservationWindowMs } from '../src/effects/board/supervisor-loop';
 import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
@@ -289,10 +289,6 @@ function replayInput(options: Replay): BoardCollectInput {
   };
 }
 
-function rules(board: BoardV1): BoardRuleId[] {
-  return evaluateBoardAttention(board).findings.map(finding => finding.rule);
-}
-
 test.each([
   ['inline code', '`Refs #19`', []],
   ['multiple backticks', '``Refs #19 `example` ``', []],
@@ -478,7 +474,7 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
   ]).toEqual(['medium', 'medium', 'medium']);
 });
 
-test('High acceptance: PASS rows of the head from two distinct claims and seats; second_review and A10 project the same rule', async () => {
+test('High acceptance: PASS rows of the head from two distinct claims and seats', async () => {
   const claim = (model: string, branch: string) => comment(`repo-harness issue claim\nStatus: active\nRole: writer\nBranch: ${branch}\nRuntime: pi${model === '' ? '' : `\nModel: ${model}`}`, '2026-11-02T10:00:00Z');
   // The claim and the record are the `review publish` wire format. Claim n is an `acceptance claim` comment whose id comes from its time.
   const defaultFailFindings: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run a.', evidence: 'Broken a.', fix: 'Fix a.' }];
@@ -516,17 +512,8 @@ test('High acceptance: PASS rows of the head from two distinct claims and seats;
   expect(board.pull_requests.map(pr => [pr.number, pr.tier, pr.dual_review, pr.second_review, pr.acceptance.status])).toEqual([
     [1491, 'high', true, 'pending', 'not_accepted'], [1494, null, false, 'not_required', 'accepted'], [1499, 'high', false, 'not_required', 'accepted'],
   ]);
-  // A Claude writer claim no longer skips the second review: A10 reads the open, non-draft #1491, whose gatekeeper passed the head.
-  expect(evaluateBoardAttention(board).findings.filter(finding => finding.rule === 'A10').map(finding => finding.pull_requests)).toEqual([[1491]]);
   // The gatekeeper verdict reads the rows of the head that are not the reviewer's: #1491 and #1494 each hold a Pi Codex PASS row, and #1499 holds only its Claude reviewer row.
   expect(board.pull_requests.map(pr => [pr.number, pr.gatekeeper_review])).toEqual([[1491, 'pass'], [1494, 'pass'], [1499, 'none']]);
-  // A10 waits for the gatekeeper PASS (#2910): a pending second review of a head that no other seat reviewed, or that another seat failed, is no finding yet.
-  const relay = (gatekeeper_review: BoardPullRequestV1['gatekeeper_review']) => evaluateBoardAttention({
-    ...board,
-    pull_requests: board.pull_requests.map(pr => pr.number === 1491 ? { ...pr, second_review: 'pending', gatekeeper_review } : pr),
-  } as BoardV1).findings.filter(finding => finding.rule === 'A10').map(finding => finding.pull_requests);
-  const verdicts: BoardPullRequestV1['gatekeeper_review'][] = ['pass', 'none', 'fail', 'unknown'];
-  expect(verdicts.map(relay)).toEqual([[[1491]], [], [], []]);
   // A row: reviewer, optional URL override, relation (null drops the line), verdict, subject (default head), round, model, seat, and optional mutator.
   type Row = readonly [harness: 'claude' | 'codex' | 'pi', urlOverride?: string, relation?: ModelRelation | null, verdict?: 'PASS' | 'FAIL', sha?: string, round?: number, model?: string, seat?: 'gatekeeper' | 'reviewer', mutate?: (body: string) => string];
   const OLD = 'e'.repeat(40);
@@ -598,13 +585,11 @@ test('High acceptance: PASS rows of the head from two distinct claims and seats;
     unconfinedCompare,
   ));
   expect([unconfinedWithR2Pass.acceptance.status, unconfinedWithR2Pass.carried_fix_confined]).toEqual(['not_accepted', false]);
-  expect(evaluateBoardAttention(projected[2]!).findings.filter(finding => finding.rule === 'A10')).toEqual([]);
   // Explicit Seat: header attributes a non-Anthropic reviewer without reading local seats config.
   const reviewed = await head([gatekeeper, ['pi', claimUrl(2), 'different-family', 'PASS', undefined, 1, 'magpie/cursor/deepseek-v41-flash-1017', 'reviewer']]);
   expect([pr1491(reviewed).acceptance.status, pr1491(reviewed).second_review]).toEqual(['accepted', 'recorded']);
   const waiting = await head([gatekeeper]);
   expect(pr1491(waiting).second_review).toBe('pending');
-  expect(evaluateBoardAttention(waiting).findings.find(finding => finding.rule === 'A10')?.message).toContain('no review of that head from the reviewer seat; start the reviewer seat');
   // Medium needs one claimed PASS row; the model relation is provenance, but an unclaimed one still does not accept.
   expect(await Promise.all(([[gatekeeper], [['claude', claimUrl(1), 'same-family']], [['pi', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]]] as const).map(async rows => pr1491(await head(rows, 'tier:medium')).acceptance.status))).toEqual(['accepted', 'accepted', 'not_accepted']);
   // The writer claim bound to the head branch gives the family that the Medium review seat differs from; #1494 links an issue outside the board.
@@ -631,7 +616,7 @@ test('High acceptance: PASS rows of the head from two distinct claims and seats;
   ]).toEqual([null, 'deepseek', null, 'anthropic', 'anthropic', null]);
 });
 
-test('replay: the recorded #1474 reads project to a board, and its findings come from the recorded state', async () => {
+test('replay: the recorded #1474 reads project to a board', async () => {
   const board = await replay();
   expect(decodeBoard(JSON.parse(JSON.stringify(board)))).toEqual(board);
   expect(board.items.map(item => [item.number, item.pull_requests])).toEqual([
@@ -660,36 +645,34 @@ test('replay: the recorded #1474 reads project to a board, and its findings come
   // No terminal carries both labels: the seats are not labelled, which is not "no stuck seats".
   expect((await replay({ parent: (data) => { data.repository.databaseId = 1; } })).execution).toEqual({ status: 'unavailable', reason: 'no_seat_terminals' });
 
-  const attention = evaluateBoardAttention(board);
-  expect(attention.findings.map(finding => [finding.rule, finding.route, finding.pull_requests, finding.terminals])).toEqual([
-    ['A3', 'orchestrator', [], ['t1']],
-    ['A7', 'orchestrator', [], []],
-    // #1491 links an issue without a tier label: the Medium rule takes one review, so A10 has no second review to start (#3885).
-    // #1475 and #1479 hold boundary questions whose `Re:` answer is in another thread or missing.
-    ['A16', 'orchestrator', [], []],
-    ['A16', 'orchestrator', [], []],
-    ['A16', 'orchestrator', [], []],
-    // The recorded seats carry no Herdr.app `where` label, so no pane shows them.
-    ['A21', 'orchestrator', [1499], ['t1']],
-    ['A21', 'orchestrator', [1491], ['t2']],
-    ['A21', 'orchestrator', [], ['t3']],
-    ['R2', 'orchestrator', [1494, 1499], []],
-  ]);
-  // t4 has no seat label: the board does not guess its seat. The plan comment has no block, so R1 and R4 wait.
-  // #1494 and #1499 change `.github/` and their items carry no tier label, so R3 waits.
-  // No open pull request changes a path on the High list, so R5 has no entry.
-  expect(attention.unevaluated.map(entry => [entry.rule, entry.reason, entry.subject])).toEqual([
-    ['A3', 'seat_label_missing', 't4'],
-    ['A4', 'seat_label_missing', 't4'],
-    ['A13', 'seat_label_missing', 't4'],
-    ['A19', 'seat_label_missing', 't4'],
-    ['R1', 'plan_unavailable', 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-6588782468'],
-    ['R3', 'tier_label_missing', '#1494 #1479'],
-    ['R3', 'tier_label_missing', '#1499 #1476'],
-    ['R4', 'plan_unavailable', null],
-    ['R7', 'plan_unavailable', null],
-    ['R8', 'plan_unavailable', null],
-  ]);
+
+});
+
+test('Desktop board facts show actual merge holds, incomplete observations, and current PR readiness', async () => {
+  const recorded = await replay();
+  const item = recorded.items.find(entry => entry.number === 1475)!;
+  const ready: BoardV1 = {
+    ...recorded, plan: { status: 'absent', truncated: false }, merge_hold: { status: 'none' },
+    items: recorded.items.map(entry => ({ ...entry, merge_hold: { status: 'none' } })),
+    pull_requests: recorded.pull_requests.map(pr => pr.number === 1491 ? {
+      ...pr, is_draft: false, merge_hold: { status: 'none' }, merge_readiness: { ...pr.merge_readiness!, ready: true },
+    } : pr),
+  };
+  const selected = ready.items.find(entry => entry.number === item.number)!;
+  expect(itemHoldState(ready, selected)).toBe('none');
+  expect(itemStage(ready, selected)).toBe('ready');
+  const hold = { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: null }] } as const;
+  expect(itemHoldState({ ...ready, merge_hold: hold }, selected)).toBe('held');
+  expect(itemStage({ ...ready, merge_hold: hold }, selected)).toBe('verifying');
+  const scoped = { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: [{ repository: ready.repository, number: 1476 }] }] } as const;
+  expect(itemHoldState({ ...ready, merge_hold: scoped }, selected)).toBe('none');
+  expect(itemHoldState({ ...ready, merge_hold: { status: 'unknown', reason: 'comments_truncated' } }, selected)).toBe('unknown');
+  expect(itemHoldState(ready, { ...selected, merge_hold: hold })).toBe('held');
+  expect(itemHoldState({ ...ready, plan: { status: 'absent', truncated: true } }, selected)).toBe('unknown');
+  expect(itemHoldState({ ...ready, pull_requests: ready.pull_requests.map(pr => pr.number === 1491 ? { ...pr, merge_hold: hold } : pr) }, selected)).toBe('held');
+  expect(itemSeatUnknown(recorded)).toBe(true); // t4 has no seat label.
+  expect(itemSeatUnknown({ ...ready, execution: { status: 'unavailable', reason: 'no_seat_terminals' } })).toBe(true);
+  expect(itemSeatUnknown({ ...ready, execution: { status: 'observed', terminals: [] } })).toBe(false);
 });
 
 /**
@@ -1278,17 +1261,15 @@ test('the board decoder refuses protocol 4 and a readiness read time that does n
   for (const invalid of [withTime(null), withTime('not a time'), withTime(REPLAY_NOW.toISOString(), false)]) expect(() => decodeBoard(invalid)).toThrow('invalid board merge_readiness_observed_at on PR #1491');
 });
 
-test('attention rules use worker seats and delivery windows also count review seats', async () => {
+test('delivery observation windows count worker and review seats', async () => {
   const board = await replay();
   if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const [blocked, done] = board.execution.terminals;
   for (const seat of ['worker-astra-medium', 'worker-astra-xhigh', 'worker-opus-xhigh', 'worker-neon-high', 'worker-neon-xhigh', 'worker-helium-xhigh', 'worker-custom', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker_invalid']) {
     const terminals = [{ ...blocked!, seat }, { ...done!, seat }] as BoardTerminalV1[];
     const candidate: BoardV1 = { ...board, items: board.items.map(item => item.number === 1475 ? { ...item, claim_status: { status_kind: 'none' } } : item), execution: { status: 'observed', terminals } };
-    const attention = evaluateBoardAttention(candidate);
     const worker = seat.startsWith('worker') && seat !== 'worker_invalid';
     const review = ['gatekeeper', 'gatekeeper-fallback', 'reviewer'].includes(seat);
-    expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : review ? ['A3'] : []);
     expect(supervisorObservationWindowMs(candidate)).toBe(worker || review ? 15 * 60_000 : 60 * 60_000);
   }
 });
@@ -1298,10 +1279,10 @@ test('worker briefs batch read-only probes across runtimes', () => {
   const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
   const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
   for (const brief of [
-    buildSeatLaunch('worker-opus-high', workers['worker-opus-high']!, 'defaults', []).brief,
-    buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-opus-high', workers['worker-opus-high']!, 'defaults').brief,
+    buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults').brief,
     agySeatBrief('worker-neon-high', workers['worker-neon-high']!),
-    buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults').brief,
   ]) expect(brief).toContain(instructions);
 });
 
@@ -1609,10 +1590,8 @@ async function mergeReason(edit: Parameters<typeof mergeReplay>[0] = {}, options
   return decision.eligible ? 'eligible' : decision.reason;
 }
 
-test('board merge: an accepted, green, ready PR first in plan order is eligible, A11 wakes the orchestrator, and the merge pins its head and base', async () => {
+test('board merge: an accepted, green, ready PR first in plan order is eligible, and the merge pins its head and base', async () => {
   const board = await replay(mergeReplay());
-  expect(evaluateBoardAttention(board).findings.filter(finding => finding.rule === 'A11').map(finding => [finding.pull_requests, finding.message]))
-    .toEqual([[[1491], 'eligible: run rh board merge --parent 1474 --pr 1491']]);
   const pr = board.pull_requests.find(entry => entry.number === 1491)!;
   const calls: Json[] = [];
   const merge = (input: Json) => { calls.push(input); return { exit_code: 0, document: { ok: true } } as never; };
@@ -2541,7 +2520,7 @@ const restComment = ({ url, createdAt, authorAssociation, body }: Json) => ({
   html_url: url, created_at: createdAt, author_association: authorAssociation, body,
 });
 
-test('round 1 completes truncated holds for both merge order and attention', async () => {
+test('round 1 completes truncated holds for merge order', async () => {
   const at = '2026-11-02T21:00:00Z';
   const park = comment(PARK, at);
   const hold = comment('repo-harness merge hold\nReason: waiting on a decision', at);
@@ -2573,9 +2552,9 @@ test('round 1 completes truncated holds for both merge order and attention', asy
   expect(seen.sort()).toEqual([1479, 1494]);
   expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject({ pr: 1491, eligible: false, reason: 'merge_order' });
   expect(board.pull_requests.find(entry => entry.number === 1494)?.merge_hold.status).toBe('held');
-  const failed: BoardV1 = { ...board, pull_requests: board.pull_requests.map(pr => pr.number === 1494
-    ? { ...pr, required_check: { status: 'failure', completed_at: at, contexts: [] } } : pr) };
-  expect(evaluateBoardAttention(failed).findings.some(finding => finding.rule === 'A14' && finding.pull_requests.includes(1494))).toBe(false);
+  const held = boardMergeDecisions(board).find(entry => entry.pr === 1494);
+  expect(held?.eligible).toBe(false);
+
 });
 
 test('round 3 a large hold history uses bounded requests and leaves the unrelated PR eligible', async () => {
@@ -2633,21 +2612,6 @@ test('round 3 auto-pilot off keeps the standard tier for parking-only paths; the
 test('round 1 a parent park applies as a batch hold', async () => {
   const edit = { parent: (data: Json) => { data.repository.issue.comments.nodes.push(comment(PARK, '2026-11-02T21:00:00Z')); }, pulls: secondPass };
   expect(await mergeReason(edit)).toBe('held');
-});
-
-test.each(['A1', 'A14', 'A15', 'A20'] as const)('a comment hold silences %s on the linked pull request', async (rule) => {
-  const board = await replay(mergeReplay({}, { now: new Date('2026-11-05T02:00:00Z') }));
-  const at = '2026-11-02T21:00:00Z';
-  const patch: Partial<BoardPullRequestV1> = rule === 'A14' ? { required_check: { status: 'failure', completed_at: at, contexts: [] } }
-    : rule === 'A15' ? { review_fail: { url: 'https://github.com/review', recorded_at: at } }
-    : rule === 'A20' ? { required_check: { status: 'pending', contexts: [] } } : {};
-  const observed = { ...board, pull_requests: board.pull_requests.map(pr => pr.number === 1491 ? { ...pr, ...patch } : pr) };
-  const notices = (snapshot: BoardV1) => evaluateBoardAttention(snapshot).findings.filter(finding => finding.rule === rule && finding.pull_requests.includes(1491));
-  expect(notices(observed)).toHaveLength(1);
-  const held: BoardV1 = { ...observed, items: observed.items.map(item => item.number === 1475 ? {
-    ...item, merge_hold: { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: null }] },
-  } : item) };
-  expect(notices(held)).toEqual([]);
 });
 
 test('board read keeps large pull request bodies in separate REST responses', async () => {
@@ -2713,27 +2677,6 @@ test('board read: an optional readiness read over the gh stdout limit fails the 
   // Every other error of that optional read keeps its current result: the read continues without annotations.
   expect((await readWith({ status: 2, stdout: '', stderr: 'gh: Bad Gateway (HTTP 502)' })).pull_requests[0]!.merge_readiness)
     .toMatchObject({ ready: false, blockers: [{ code: 'checks_failed' }] });
-});
-
-test('each attention finding names its priority', async () => {
-  // The merge fixture: #1491 is accepted, ready and unmerged (A1, P2), t1 is blocked for 11 min (A3, P0) and #1491 is eligible (A11, P2).
-  const board = await replay(mergeReplay());
-  const attention = evaluateBoardAttention(board);
-  expect(attention.protocol).toBe(2);
-  // The priority has one source, and the record names every rule of the protocol.
-  expect(BOARD_RULE_PRIORITY).toEqual({
-    A1: 'P2', A3: 'P0', A4: 'P1', A5: 'P1', A6: 'P1', A7: 'P2', A8: 'P3', A9: 'P3', A10: 'P2', A11: 'P2',
-    A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1', A23: 'P1',
-    R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2', R9: 'P2',
-  });
-  expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A3', 'P0']);
-  expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A11', 'P2']);
-  expect(attention.findings.map(finding => finding.priority)).toEqual(attention.findings.map(finding => BOARD_RULE_PRIORITY[finding.rule]));
-
-  const lines = renderAttentionText(attention).split('\n').filter(Boolean);
-  for (const line of lines.slice(0, attention.findings.length)) expect(line).toMatch(/^P[0-3] [AR][0-9]+ orchestrator: /u);
-  // The unevaluated rules keep their own line: an unread rule has no priority.
-  for (const line of lines.slice(attention.findings.length)) expect(line).toMatch(/^[AR][0-9]+ not evaluated: /u);
 });
 
 test('board read observes every REST parent page and refuses an incomplete parent source', async () => {
@@ -3385,7 +3328,6 @@ test('acceptance: round-4 records with bare SHAs, an unparsed record, and a Low 
   expect(board.pull_requests.map(pr => [pr.number, pr.acceptance.status, 'via' in pr.acceptance ? pr.acceptance.via : 'reason' in pr.acceptance ? pr.acceptance.reason : null])).toEqual([
     [1491, 'unknown', 'acceptance_record_unparsed'], [1494, 'not_accepted', null], [1499, 'not_accepted', null],
   ]);
-  expect(evaluateBoardAttention(board).unevaluated.filter(entry => entry.subject === '#1491').map(entry => entry.rule)).toEqual(['A1', 'A15']);
 });
 
 // One round is one subject SHA: both reviews of a High round are rows of round 1 on one head (#1538).
@@ -3410,53 +3352,7 @@ test('acceptance: every record on the head counts, and one FAIL withholds accept
   ]);
 });
 
-test('one hit for each rule that the recorded state does not trigger', async () => {
-  const later = new Date('2026-11-03T02:00:00Z');
-  const plan = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476], holds: [], seat_limits: { worker: 3 } };
-  const hook = 'src/cli/installer/uninstall.ts';
-  const board = await replay({
-    now: later,
-    hcVersion: '0.1.15',
-    owners: (results) => { results.push({ path: hook, matched: false, ambiguous: false, owningCapabilityId: null }); },
-    parent: (data) => {
-      data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`\n`, '2026-11-02T23:00:00Z'));
-      issueNode(data, 1475).comments.nodes.push(comment('repo-harness issue claim status\nClaim: x\nStatus: done\nPR: #1491 head 20e2cbd2\n', '2026-11-02T21:50:00Z'));
-      issueNode(data, 1477).comments.nodes.push(comment('repo-harness issue claim status\nClaim: x\nStatus: done\nPR: #1460 head 0123abcd\n', '2026-11-02T21:50:00Z'));
-      issueNode(data, 1477).blockedBy.nodes.push({ number: 1490, state: 'CLOSED' });
-      issueNode(data, 1478).blockedBy.nodes.push({ number: 1480, state: 'OPEN' });
-      issueNode(data, 1480).blockedBy.nodes.push({ number: 1478, state: 'OPEN' });
-      issueNode(data, 1476).labels.nodes.push({ name: 'tier:low' });
-      issueNode(data, 1479).labels.nodes.push({ name: 'tier:medium' });
-    },
-    pulls: (data) => {
-      const pr1499 = data.repository.pr1499;
-      pr1499.baseRefName = 'main';
-      pr1499.isDraft = false;
-      pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/task-session.ts', additions: 10, deletions: 2 }] };
-      // The recorded FAIL rows of an older head would keep #1499 on its review rule; R4 reads it as a Low PR accepted by tier.
-      pr1499.comments.nodes = [];
-      pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } });
-      // #1494 (tier:medium #1479) changes a deletion path: R5.
-      data.repository.pr1494.files.nodes.push({ path: hook });
-      data.repository.pr1494.files.totalCount += 1;
-      // A newer commit than the claim status on #1475, while its worker t13 reports done.
-      data.repository.pr1491.commits.nodes[0].commit.committedDate = '2026-11-02T22:00:00Z';
-    },
-  });
-  const hits = rules(board);
-  for (const rule of ['A4', 'A5', 'A6', 'A8', 'R1', 'R3', 'R4', 'R5'] as const) expect(hits).toContain(rule);
-  const findings = evaluateBoardAttention(board).findings;
-  expect(findings.find(finding => finding.rule === 'A8')?.message).toBe(`hc client 0.1.15 is below the repo-harness floor ${HC_MIN_VERSION}; run hc update --version ${HC_MIN_VERSION}`);
-  expect(findings.filter(finding => finding.rule === 'A6').map(finding => finding.issues)).toEqual([[1477, 1490], [1478, 1480]]);
-  expect(findings.find(finding => finding.rule === 'R1')?.issues).toEqual([1477, 1478, 1479, 1480, 1481, 1482, 1483]);
-  // R3: #1494 changes `.github/` for tier:medium #1479. #1499 (tier:low #1476) changes no hazard path. A tier:high item is no hit.
-  expect(findings.filter(finding => finding.rule === 'R3').map(finding => [finding.pull_requests, finding.issues])).toEqual([[[1494], [1479]]]);
-  const high = { ...board, items: board.items.map(item => (item.number === 1479 ? { ...item, tier: 'high' as const } : item)) };
-  expect(rules(high)).not.toContain('R3');
-  // A pull request without a complete file list is unevaluated, never a miss.
-  const partial = evaluateBoardAttention({ ...board, pull_requests: board.pull_requests.map(pr => (pr.number === 1494 ? { ...pr, files: null } : pr)) });
-  expect(partial.findings.map(finding => finding.rule)).not.toContain('R3');
-  expect(partial.unevaluated.filter(entry => entry.rule === 'R3').map(entry => [entry.reason, entry.subject])).toEqual([['files_incomplete', '#1494']]);
+test('review hazards decode and workflow edits narrow only their own allowed fields', () => {
   // A malformed hazard list fails at decode.
   const row = { id: 'ci-config', text: 'Changes CI.', path_visible: true, paths: ['.github/**'] };
   const allowed = { hazard: 'ci-config', paths: ['.github/workflows/*.yml'], keys: ['jobs.*.timeout-minutes'] };
@@ -3489,29 +3385,15 @@ test('one hit for each rule that the recorded state does not trigger', async () 
   expect(workflowEditAllowed('.github/workflows/ci.yml', workflow({}), workflow({ steps: [{ run: 'echo' }, { run: 'bun test' }] }))).toBe(false);
   expect(workflowEditAllowed('.github/actions/a/action.yml', workflow({}), workflow({}))).toBe(false);
 
-  // A rule that cannot read its input lists the subject: no status time, no issue label, an issue or a claim PR off the board.
-  const [blocked, done] = board.execution.status === 'observed' ? board.execution.terminals : [];
-  const terminals = [{ ...blocked!, status_ms: null }, { ...done!, issue: 1460 }, { ...done!, address: 't9', issue: null }] as BoardTerminalV1[];
-  expect(evaluateBoardAttention({ ...board, execution: { status: 'observed', terminals } }).unevaluated
-    .filter(entry => ['A3', 'A4', 'A5'].includes(entry.rule)).map(entry => [entry.rule, entry.reason, entry.subject])).toEqual([
-    ['A3', 'status_time_missing', 't1'], ['A4', 'issue_off_board', 't2'], ['A4', 'issue_label_missing', 't9'], ['A5', 'claim_pr_off_board', '#1477'],
-  ]);
-  // A9: a live seat of a merged pull request is reported; a finished one is not.
-  const merged = evaluateBoardAttention({ ...board, pull_requests: board.pull_requests.map(pr => (pr.number === 1494 ? { ...pr, state: 'merged' as const } : pr)),
-    execution: { status: 'observed', terminals: [{ ...done!, pr: 1494 }, { ...done!, address: 't9', pr: 1494, state: 'finished' }] as BoardTerminalV1[] } });
-  expect(merged.findings.filter(finding => finding.rule === 'A9').map(finding => [finding.terminals, finding.pull_requests])).toEqual([[['t2'], [1494]]]);
+
 });
 
-test('A9 binds an issue-labeled seat to a merged pull request only when its branch or closing link matches', async () => {
+test('seat binding does not pick an earlier merged Refs-only PR on a different branch', async () => {
   const recorded = await replay();
   if (recorded.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const baseSeat = recorded.execution.terminals[0]!;
   const worker = (address: string, patch: Partial<Extract<BoardTerminalV1, { readonly seat_status: 'observed' }>>): BoardTerminalV1 =>
     ({ ...baseSeat, address, seat: 'worker-astra-medium', status: 'working', issue: 1479, pr: null, branch: null, ...patch });
-  const a9Hits = (board: BoardV1) => evaluateBoardAttention(board).findings
-    .filter(finding => finding.rule === 'A9')
-    .map(finding => [finding.terminals, finding.pull_requests]);
-
   const nextBranchWorker = worker('t10', { branch: 'feat/1479-part2' }) as Extract<BoardTerminalV1, { readonly seat_status: 'observed' }>;
   // Open issue #1479 with an earlier merged Refs-only PR #1494 on feat/1479-part1.
   const refsMergedBoard: BoardV1 = {
@@ -3532,7 +3414,6 @@ test('A9 binds an issue-labeled seat to a merged pull request only when its bran
       ],
     },
   };
-  expect(a9Hits(refsMergedBoard)).toEqual([[['t12'], [1494]], [['t13'], [1494]]]);
   expect(seatPullRequest(refsMergedBoard, nextBranchWorker, seatItem(refsMergedBoard, nextBranchWorker))).toBeNull();
 
   // Merged closing PR #1494: fires for matching branch or unreadable branch (null), but not for a different observed branch.
@@ -3550,10 +3431,12 @@ test('A9 binds an issue-labeled seat to a merged pull request only when its bran
       ],
     },
   };
-  expect(a9Hits(closingMergedBoard)).toEqual([[['t15'], [1494]], [['t16'], [1494]]]);
+  const target = closingMergedBoard.execution;
+  if (target.status !== 'observed') throw new Error('fixture must observe terminals');
+  expect(target.terminals.map(terminal => terminal.seat_status === 'observed' ? seatPullRequest(closingMergedBoard, terminal, seatItem(closingMergedBoard, terminal))?.number ?? null : null)).toEqual([null, 1494, 1494]);
 });
 
-test('R5 and the effective tier read the High list: board record-writing code is Medium on one PASS row; a change hazard path is High on one PASS row; an I1/I2 or I3 path or incomplete evidence is High and needs two (#3885)', async () => {
+test('the effective tier reads the High list: board record-writing code is Medium on one PASS row; a change hazard path is High on one PASS row; an I1/I2 or I3 path or incomplete evidence is High and needs two (#3885)', async () => {
   const [hook, boardWriter] = ['src/cli/installer/uninstall.ts', 'src/effects/board/review.ts'];
   const receipt = (subject_sha: string): ReviewPublishReceipt => ({
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null }, verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
@@ -3576,29 +3459,24 @@ test('R5 and the effective tier read the High list: board record-writing code is
   const view = async (files: string[], tier = 'tier:medium', incomplete = false, policy?: GhAnswer, renamed?: Replay['renamed'], contents?: Replay['contents']) => {
     const read = await board(files, tier, incomplete, policy, renamed, contents);
     const pr = read.pull_requests.find(entry => entry.number === 1499)!;
-    const attention = evaluateBoardAttention(read);
-    return [pr.tier, pr.acceptance.status,
-      ...attention.findings.filter(finding => finding.rule === 'R5' && finding.pull_requests.includes(1499)).map(finding => finding.message),
-      ...attention.unevaluated.filter(entry => entry.rule === 'R5' && entry.subject?.startsWith('#1499') === true).map(entry => `${entry.reason}: ${entry.subject}`)];
+    return [pr.tier, pr.acceptance.status];
   };
   expect(await view([boardWriter])).toEqual(['medium', 'accepted']);
-  expect(await view([boardWriter, hook])).toEqual(['high', 'not_accepted', `#1499 changes ${hook} (deletion), a High signal, but #1476 is tier:medium`]);
+  expect(await view([boardWriter, hook])).toEqual(['high', 'not_accepted']);
   expect(await view([hook], 'tier:high')).toEqual(['high', 'not_accepted']);
   // A change hazard path sets the High tier whatever the label, but off I1/I2 paths one different-family PASS accepts it; R3 names the label.
   expect(await view(['.github/workflows/ci.yml'])).toEqual(['high', 'accepted']);
   // A modified workflow whose YAML changes only allowlisted keys has no hazard hit: its labels set the tier and R3 stays quiet. Another key stays High.
   const job = (extra: string) => (_path: string, side: string) => `on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n${side === 'head' ? extra : ''}    steps:\n      - run: bun test\n`;
   expect(await view(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    timeout-minutes: 5\n'))).toEqual(['medium', 'accepted']);
-  expect(rules(await board(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    timeout-minutes: 5\n')))).not.toContain('R3');
   expect((await view(['.github/workflows/x.yml'], 'tier:low', false, undefined, undefined, job('    timeout-minutes: 5\n')))[0]).toBe('medium');
   expect(await view(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    permissions: write-all\n'))).toEqual(['high', 'accepted']);
   // The old side is the merge base: a run change that the base tip shares with a stale head stays High, and R3 names it.
   const stale = (_path: string, side: 'merge_base' | 'base' | 'head') => `on: push\njobs:\n  test:\n${side === 'head' ? '    timeout-minutes: 5\n' : ''}    steps:\n      - run: ${side === 'merge_base' ? 'bun test' : 'bun run test:unit'}\n`;
   const advanced = await board(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, stale, 'c'.repeat(40));
   expect(advanced.pull_requests.find(entry => entry.number === 1499)!.tier).toBe('high');
-  expect(rules(advanced)).toContain('R3');
   // A release path alone is Medium too, and R5 still names the label.
-  expect(await view(['src/core/release/notes.ts'])).toEqual(['medium', 'accepted', '#1499 changes src/core/release/notes.ts (release), a High signal, but #1476 is tier:medium']);
+  expect(await view(['src/core/release/notes.ts'])).toEqual(['medium', 'accepted']);
   // A repository I3 path sets High; a policy that the board cannot read sets High too.
   const i3 = { status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"review":{"i3_paths":["src/effects/board/**"]}}').toString('base64') }) };
   expect(await view([boardWriter], 'tier:medium', false, i3)).toEqual(['high', 'not_accepted']);
@@ -3606,7 +3484,7 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(await view(['src/core/moved.ts'], 'tier:medium', false, i3, path => (path === 'src/core/moved.ts' ? boardWriter : undefined))).toEqual(['high', 'not_accepted']);
   expect(await view([boardWriter], 'tier:medium', false, { status: 1, stdout: 'HTTP 502' })).toEqual(['high', 'not_accepted']);
   // An incomplete file list can hide a High path: High, and R5 lists it as unevaluated.
-  expect(await view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted', 'files_incomplete: #1499']);
+  expect(await view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted']);
 });
 
 test('the helper runner path alone does not trigger dual review', async () => {
@@ -3684,11 +3562,10 @@ test('acceptance disposition: a FAIL row is ignored only when every finding of i
   expect(await status([disposition('R1-1, R1-2')], true)).toBe('not_accepted');
   expect(await status([disposition('R1-1, R1-2', `${base}/pull/1499#issuecomment-7`)])).toBe('not_accepted');
   expect(await status([disposition('R1-1, R1-2', failUrl, 'd'.repeat(40))])).toBe('not_accepted');
-  // review_fail and A15 read the same test: the unresolved FAIL record of 22:00 is 89 min old, and a full disposition clears it.
-  const a15 = (board: BoardV1) => [board.pull_requests.find(entry => entry.number === 1499)!.review_fail?.recorded_at ?? null,
-    evaluateBoardAttention(board).findings.filter(finding => finding.rule === 'A15').map(finding => finding.message.replace(/\(.*\)$/u, ''))];
-  expect(a15(await projected([disposition('R1-1')]))).toEqual([failAt, ['#1499 has a FAIL record on 23627c4f5 for 89 min and no new head ']]);
-  expect(a15(await projected([disposition('R1-1, R1-2')]))).toEqual([null, []]);
+  // The unresolved FAIL record is preserved until every finding has a disposition.
+  const failedAt = (board: BoardV1) => board.pull_requests.find(entry => entry.number === 1499)!.review_fail?.recorded_at ?? null;
+  expect(failedAt(await projected([disposition('R1-1')]))).toBe(failAt);
+  expect(failedAt(await projected([disposition('R1-1, R1-2')]))).toBeNull();
   // The relay (#2910) opens on a real `PASS` row only: a disposition clears a failure, it does not supply the review. The rendered records carry `Seat: gatekeeper`.
   const verdict = (board: BoardV1) => board.pull_requests.find(entry => entry.number === 1499)!.gatekeeper_review;
   expect([verdict(await projected([])), verdict(await projected([disposition('R1-1, R1-2')]))]).toEqual(['fail', 'pass']);
@@ -3750,152 +3627,10 @@ test('a rendered record with multiline finding values parses to its finding IDs'
   }
 });
 
-test('a plan hold removes a PR from A1 and R4', async () => {
-  const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
-  const findings = async (holds: number[]) => evaluateBoardAttention(await replay({
-    now: new Date('2026-11-03T02:00:00Z'),
-    owners: (results) => { results.push(...['a', 'b'].map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
-    parent: (data) => {
-      const plan = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: holds.map(issue => ({ issue, reason: 'held' })), seat_limits: { worker: 3 } };
-      data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`\n`, '2026-11-02T23:00:00Z'));
-      for (const number of [1476, 1479]) issueNode(data, number).labels.nodes.push({ name: 'tier:low' });
-    },
-    pulls: (data) => {
-      for (const [pr, paths] of [[data.repository.pr1491, ['a', 'b']], [data.repository.pr1494, ['a']], [data.repository.pr1499, ['b']]] as const) {
-        pr.files = { totalCount: paths.length, nodes: paths.map(path => ({ path, additions: 1, deletions: 0 })) };
-        if (pr.number === 1491) continue;
-        Object.assign(pr, { baseRefName: 'main', isDraft: false });
-        // Recorded FAIL rows of an older head would keep the PR on its review rule; these Low PRs are accepted by tier.
-        pr.comments.nodes = [];
-        pr.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(green);
-      }
-    },
-  })).findings.filter(finding => ['A1', 'R4'].includes(finding.rule)).map(finding => [finding.rule, finding.pull_requests]);
-  expect(await findings([])).toEqual([['R4', [1494]], ['R4', [1499]]]);
-  expect(await findings([1475, 1479])).toEqual([['R4', [1499]]]);
-});
-
-test('rules A12 to A18 fire past their threshold with their message, not at it, and skip a held pull request or an unread input', async () => {
-  const recorded = await replay();
-  const now = Date.parse(recorded.observed_at);
-  const at = (ms: number) => new Date(now - ms).toISOString();
-  const MIN = 60_000;
-  const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [], holds: [], seat_limits: { worker: 3 } } as const;
-  const plan = { status: 'observed', comment_url: 'https://github.com/plan', created_at: recorded.observed_at, revision: 1, block } as const;
-  // The recorded questions of #1475 and #1479 are cleared, so each case starts from no A12 to A18 finding.
-  const base: BoardV1 = { ...recorded, plan, execution: { status: 'observed', terminals: [] },
-    items: recorded.items.map(entry => ({ ...entry, open_questions: { status: 'observed', questions: [] } })) };
-  const item = (patch: Partial<BoardItemV1>, board = base): BoardV1 => ({ ...board, items: board.items.map(entry => entry.number === 1477 ? { ...entry, ...patch } : entry) });
-  // #1494 closes #1479; the recorded draft is made ready for review, which A14 and A18 read.
-  const pr = (patch: Partial<BoardPullRequestV1>, board = base): BoardV1 => ({ ...board, pull_requests: board.pull_requests.map(entry => entry.number === 1494 ? { ...entry, is_draft: false, ...patch } : entry) });
-  const held = (board: BoardV1): BoardV1 => ({ ...board, plan: { ...plan, block: { ...block, holds: [{ issue: 1479, reason: 'held' }] } } });
-  const rule = /^A1[2-8]$/u;
-  const messages = (board: BoardV1) => evaluateBoardAttention(board).findings.filter(finding => rule.test(finding.rule)).map(finding => `${finding.rule} ${finding.message}`);
-  const skipped = (board: BoardV1) => evaluateBoardAttention(board).unevaluated.filter(entry => rule.test(entry.rule)).map(entry => [entry.rule, entry.reason, entry.subject]);
-  const sha = base.pull_requests.find(entry => entry.number === 1494)!.head_sha.slice(0, 9);
-  const url = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-1';
-  const terminal = (status_ms: number | null) => ({ address: 't1', name: null, agent: null, state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms, turn: 1, branch: null,
-    seat_status: 'observed', seat: 'worker-astra-medium', issue: 1477, pr: null }) as BoardTerminalV1;
-  const readiness = (code: string) => ({ ...base.pull_requests.find(entry => entry.number === 1494)!.merge_readiness!, ready: false, blockers: [{ code, attention_owner: 'agent' }] }) as PullRequestReadinessV2;
-  expect(messages(base)).toEqual([]);
-
-  const cases: readonly [string, (age: number) => BoardV1, number, string][] = [
-    ['A12', age => item({ claim: { status: 'active', url, created_at: at(age), role: 'writer', bundle: null, branch: null } }), A12_NO_PR_MS, `#1477 has a writer claim for 121 min, no PR and no claim status (${url})`],
-    ['A13', age => ({ ...base, execution: { status: 'observed', terminals: [terminal(now - age)] } }), A13_IDLE_MS, 'worker t1 is idle for 11 min and #1477 has no PR'],
-    ['A14', age => pr({ required_check: { status: 'failure', completed_at: at(age), contexts: [] } }), A14_RED_MS, `#1494 has a failed required check on ${sha} for 31 min`],
-    ['A15', age => pr({ review_fail: { url, recorded_at: at(age) } }), A15_FAIL_MS, `#1494 has a FAIL record on ${sha} for 61 min and no new head (${url})`],
-    ['A16', age => item({ open_questions: { status: 'observed', questions: [{ url, created_at: at(age) }] } }), A16_QUESTION_MS, `#1477 has a question to the coordinator with no answer for 16 min (${url})`],
-    ['A17', age => item({ claim_status: { status_kind: 'observed', url, created_at: at(age), status: 'blocked: waits for #1476', pr: null, head_sha: null } }), A17_BLOCKED_MS, `#1477 claim status is blocked for 16 min (${url})`],
-  ];
-  for (const [id, board, threshold, message] of cases) {
-    expect([id, messages(board(threshold + MIN))]).toEqual([id, [`${id} ${message}`]]);
-    expect([id, messages(board(threshold))]).toEqual([id, []]);
-  }
-  // Each question on one thread has its own finding and comment reference; a blocked item has only its subjects.
-  const second = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-2';
-  const asked = item({ open_questions: { status: 'observed', questions: [{ url, created_at: at(A16_QUESTION_MS + MIN) }, { url: second, created_at: at(A16_QUESTION_MS + MIN) }] } });
-  expect(evaluateBoardAttention(asked).findings.filter(finding => finding.rule === 'A16').map(finding => ({ issues: finding.issues, comments: finding.comments })))
-    .toEqual([{ issues: [1477], comments: [url] }, { issues: [1477], comments: [second] }]);
-  const a17 = evaluateBoardAttention(cases[5]![1](A17_BLOCKED_MS + MIN)).findings.find(finding => finding.rule === 'A17')!;
-  expect(a17).toMatchObject({ rule: 'A17', issues: [1477], pull_requests: [], terminals: [], comments: [] });
-  expect(messages(pr({ merge_readiness: readiness('not_mergeable') }))).toEqual(['A18 #1494 does not merge into feat/1475-hc-transport; the head owner merges main into the branch']);
-  expect(messages(pr({ merge_readiness: readiness('checks_failed') }))).toEqual([]);
-
-  // A held pull request gives no A14, A15 or A18; a held item gives no A17.
-  const red = pr({ required_check: { status: 'failure', completed_at: at(A14_RED_MS + MIN), contexts: [] }, review_fail: { url, recorded_at: at(A15_FAIL_MS + MIN) }, merge_readiness: readiness('not_mergeable') });
-  expect(messages(red).map(line => line.slice(0, 3))).toEqual(['A14', 'A15', 'A18']);
-  expect(messages(held(red))).toEqual([]);
-  const blocked = (board: BoardV1) => item({ claim_status: { status_kind: 'observed', url, created_at: at(A17_BLOCKED_MS + MIN), status: 'blocked', pr: null, head_sha: null } }, board);
-  expect(messages(blocked({ ...base, plan: { ...plan, block: { ...block, holds: [{ issue: 1477, reason: 'held' }] } } }))).toEqual([]);
-  // An absent non-truncated plan has no holds so A17 still fires (and R1 skips as plan_absent); truncated or unavailable plans stay unevaluated.
-  expect(messages(blocked({ ...base, plan: { status: 'absent', truncated: false } }))).toEqual([`A17 #1477 claim status is blocked for 16 min (${url})`]);
-  expect(evaluateBoardAttention({ ...base, plan: { status: 'absent', truncated: false } }).unevaluated.filter(entry => entry.rule === 'R1')).toEqual([{ rule: 'R1', reason: 'plan_absent', subject: null }]);
-  expect(skipped(blocked({ ...base, plan: { status: 'absent', truncated: true } }))).toEqual([['A17', 'plan_absent', '#1477']]);
-  expect(skipped(blocked({ ...base, plan: { status: 'unavailable', comment_url: url, reason: 'bad plan' } }))).toEqual([['A17', 'plan_unavailable', '#1477']]);
-  const truncated = item({ claim: { status: 'unknown' }, open_questions: { status: 'unknown' } });
-  expect([messages(truncated), skipped(truncated)]).toEqual([[], [['A12', 'comments_truncated', '#1477'], ['A16', 'comments_truncated', '#1477']]]);
-  expect(skipped({ ...base, execution: { status: 'observed', terminals: [terminal(null)] } })).toEqual([['A13', 'status_time_missing', 't1']]);
-  expect(skipped(pr({ merge_readiness: null, merge_readiness_observed_at: null }))).toEqual([['A18', 'readiness_missing', '#1494']]);
-
-  // A bundle claim of #1477 and #1479: #1494 closes #1479, so A12 and A13 stay silent on #1477, and A4 reads the claim status of either issue.
-  const idle = { ...base, execution: { status: 'observed', terminals: [terminal(now - A13_IDLE_MS - MIN)] } } as const;
-  const bundled = (board: BoardV1) => item({ claim: { status: 'active', url, created_at: at(A12_NO_PR_MS + MIN), role: 'writer', bundle: [1477, 1479], branch: null } }, board);
-  const statusOn1479 = (board: BoardV1, created_at: string): BoardV1 => ({ ...board, items: board.items.map(entry => (entry.number === 1479
-    ? { ...entry, claim_status: { status_kind: 'observed', url, created_at, status: 'done', pr: 1494, head_sha: null } } : entry)) });
-  const a4 = (board: BoardV1) => evaluateBoardAttention(board).findings.filter(finding => finding.rule === 'A4').map(finding => [finding.issues, finding.pull_requests]);
-  const headAt = base.pull_requests.find(entry => entry.number === 1494)!.head_committed_at;
-  expect(messages(bundled(idle))).toEqual([]);
-  expect(a4(statusOn1479(bundled(idle), '2000-01-01T00:00:00Z'))).toEqual([[[1477], [1494]]]);
-  expect(a4(statusOn1479(bundled(idle), new Date(Date.parse(headAt) + MIN).toISOString()))).toEqual([]);
-});
-
-test('A22 flags a seat with unchanged progress fingerprint (including stage seats with active children) and suppresses when fingerprint advances', async () => {
+test('seat liveness observes actual child processes and transcript byte progress', async () => {
   const recorded = await replay();
   const since = Date.parse(recorded.observed_at) - STALLED_WORKING_MS - 60_000;
-  const makeSeat = (address: string, seatName: string, extra: Partial<BoardTerminalV1> = {}) =>
-    ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: since, turn: 3, where: 'repo-harness / 1',
-      branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null, ...extra }) as BoardTerminalV1;
-  const seat = makeSeat('t7', 'worker-astra-medium', { issue: 1477 });
   const screen = (text: string) => seatScreenHash(text);
-  const probe = (patch: Json = {}) => ({
-    address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u280b Working (5m 12s \u00b7 \u2193 2.1k tokens)'),
-    child_pids_digest: childPidsDigest([]), transcript_bytes: null, ...patch,
-  });
-  const board = (probes: Json[], terminals: BoardTerminalV1[] = [seat], observedAt = recorded.observed_at): BoardV1 =>
-    ({ ...recorded, observed_at: observedAt, execution: { status: 'observed', terminals }, seat_liveness: { status: 'observed', probes: probes as never } });
-  const priorAt = new Date(Date.parse(recorded.observed_at) - STALLED_WORKING_MS - 60_000).toISOString();
-  const oneSecondAgo = new Date(Date.parse(recorded.observed_at) - 1_000).toISOString();
-  const prevBoard = (probes: Json[], terminals: BoardTerminalV1[] = [seat], observedAt = priorAt): BoardV1 =>
-    board(probes, terminals, observedAt);
-  const a22 = (current: BoardV1, previous: BoardV1 | null) => {
-    const attention = evaluateBoardAttention(current, previous);
-    return [attention.findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.issues, finding.message]),
-      attention.unevaluated.filter(entry => entry.rule === 'A22').map(entry => [entry.reason, entry.subject])];
-  };
-  // Another spinner frame and elapsed time is the same screen; another token count is progress.
-  const later = probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.1k tokens)') });
-  // Reported-working probes must stay unchanged for > STALLED_WORKING_MS; observations 1s apart do not fire A22.
-  expect(a22(board([probe()]), prevBoard([later], [seat], oneSecondAgo))).toEqual([[], []]);
-  expect(a22(board([probe()]), prevBoard([later]))).toEqual([[['orchestrator', [1477], 'worker-astra-medium t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
-  expect(a22(board([probe()]), prevBoard([probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.3k tokens)') })]))).toEqual([[], []]);
-  expect(a22(board([probe({ children: 1, child_pids_digest: childPidsDigest([9001]) })]), prevBoard([probe()]))).toEqual([[], []]);
-  expect(a22(board([probe()]), prevBoard([probe({ turn: 2 })]))).toEqual([[], []]);
-  expect(a22(board([probe()]), null)).toEqual([[], [['previous_read_missing', 't7']]]);
-  expect(a22(board([probe({ screen_hash: null })]), prevBoard([probe()]))).toEqual([[], [['screen_unavailable', 't7']]]);
-
-  // A stalled orchestrator with probe.children === 1 and unchanged (screen_hash, child_pids_digest, transcript_bytes) routes to the owner.
-  // Advancing transcript_bytes, screen_hash, or child_pids_digest suppresses A22.
-  const orch = makeSeat('t3', 'orchestrator');
-  const orchProbe = (patch: Json = {}) => probe({ address: 't3', children: 1, child_pids_digest: childPidsDigest([5001]), transcript_bytes: 8192, ...patch });
-  expect(a22(board([orchProbe()], [orch]), prevBoard([orchProbe()], [orch], oneSecondAgo))).toEqual([[], []]);
-  expect(a22(board([orchProbe()], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[
-    ['owner', [], 'orchestrator t3 is working for 6 min with 1 unchanged child process and an unchanged screen since the read before; read the pane, it may be a stalled stream'],
-  ], []]);
-  // Negative: advancing transcript_bytes, child_pids_digest, or screen_hash suppresses A22.
-  expect(a22(board([orchProbe({ transcript_bytes: 8500 })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
-  expect(a22(board([orchProbe({ child_pids_digest: childPidsDigest([5002]) })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
-  expect(a22(board([orchProbe({ screen_hash: screen('Progress: 2.3k tokens') })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
-
   // boardHostPorts().childProcessCounts() returns both counts and direct child_pids from one `ps` read.
   const psBin = tmpWorkspace('a22-ps-bin');
   roots.push(psBin);
@@ -3939,236 +3674,13 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   // Appending bytes to the orchestrator transcript advances transcript_bytes and suppresses A22 on the next poll (>5m later), while 1s apart emits no A22.
   writeFileSync(transcriptPath, '{"line":1}\n{"line":2}\n');
   const secondRead = await replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
-  expect(evaluateBoardAttention({ ...secondRead, observed_at: new Date(REPLAY_NOW.getTime() + 1_000).toISOString() }, firstRead).findings.filter(finding => finding.rule === 'A22'))
-    .toEqual([]);
-  expect(evaluateBoardAttention({ ...secondRead, observed_at: new Date(REPLAY_NOW.getTime() + STALLED_WORKING_MS + 60_000).toISOString() }, firstRead).findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.terminals]))
-    .toEqual([['orchestrator', ['t7']]]);
+  expect(secondRead.seat_liveness).toMatchObject({ status: 'observed', probes: [
+    { address: 't7', transcript_bytes: null }, { address: 't3', transcript_bytes: 22 },
+  ] });
+
 });
 
-describe('A22 task seats with unreported status', () => {
-  const minute = 60_000;
-  const now = REPLAY_NOW.getTime();
-  const at = (minutesAgo: number) => new Date(now - minutesAgo * minute).toISOString();
-  const branch = 'feat/a22-replay';
-  const head = 'a'.repeat(40);
-  const oldHead = 'b'.repeat(40);
-  const oldClaim = comment(`repo-harness issue claim\nStatus: active\nRole: writer\nBranch: ${branch}\nIssues: #1477, #1479`, at(30));
-  const currentClaim = comment(oldClaim.body, at(12));
-  const claimStatus = (claim: Json, status: string, pr = 1494, sha = head, minutesAgo = 8) =>
-    comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: ${status}\nPR: #${pr} head ${sha.slice(0, 9)}`, at(minutesAgo));
-  const reviewRecord = (role: string, sha: string) =>
-    comment(`repo-harness acceptance record\nSeat: ${role}\n\n| Round | Role | Subject | Verdict |\n| 1 | ${role} | ${sha} | PASS |`, at(sha === head ? 7 : 8));
-  const setup = async (labels: { seat: string; pr?: string; issue?: string }, options: {
-    historical?: 'same-branch' | 'sibling';
-    mergedAssignment?: boolean;
-    statuses?: readonly Json[];
-    replacement?: boolean;
-    records?: readonly Json[];
-  } = {}): Promise<BoardV1> => {
-    const cwd = tmpWorkspace('a22-seat'); roots.push(cwd);
-    initGitRepo(cwd);
-    expect(run('git', ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], cwd).status).toBe(0);
-    const terminal = { address: 't7', name: null, agent: 'pi', state: 'live', status: null, status_kind: null, status_msg: null,
-      status_ms: null, turn: 1, cwd, where: 'repo-harness / 1', agent_pid: 4242, labels: { parent: '1474', ...labels } } as const;
-    const host: BoardHostPortsV1 = { ...boardHostPorts({ env: { PATH: '/nonexistent' } }),
-      seatTerminals: () => ({ status: 'observed', terminals: [terminal, { ...terminal, address: 't8', agent_pid: 4343, labels: { seat: 'orchestrator' } }] }),
-      childProcessCounts: () => ({ status: 'observed', counts: new Map() }),
-      seatRead: () => ({ status: 'observed', text: 'Waiting for output', complete: true, why: null }),
-    };
-    return await replay({ host, parent: (data) => {
-      // Isolate from any live host `/tmp/repo-harness-seats/1186405141/` session files.
-      data.repository.databaseId = 900_000_001;
-      issueNode(data, 1479).comments.nodes = [oldClaim, ...(options.replacement ? [currentClaim] : []), ...(options.statuses ?? [])];
-    }, pulls: (data) => {
-      const { pr1491, pr1494 } = data.repository;
-      Object.assign(pr1494, { headRefName: branch, headRefOid: head });
-      pr1494.commits.nodes[0].commit.oid = head;
-      pr1494.comments.nodes = options.records ?? [];
-      if (options.mergedAssignment) Object.assign(pr1494, { state: 'MERGED', mergedAt: at(3) });
-      if (options.historical !== undefined) {
-        Object.assign(pr1491, { body: 'Closes #1477', state: 'MERGED', mergedAt: at(45) });
-        if (options.historical === 'same-branch') pr1491.headRefName = branch;
-      }
-    } });
-  };
-  const allFindings = (board: BoardV1, minutesAgo = 6) => evaluateBoardAttention(board, { ...board, observed_at: at(minutesAgo) })
-    .findings.filter(finding => finding.rule === 'A22');
-  const findings = (board: BoardV1, minutesAgo = 6) => allFindings(board, minutesAgo).filter(finding => finding.terminals.includes('t7'));
-
-  test('resolves a branch without letting an older merge hide an open assignment, and monitors orchestrator too', async () => {
-    const worker = { seat: 'worker-astra-medium' };
-    const workerBoard = await setup(worker);
-    expect(findings(workerBoard)).toHaveLength(1);
-    // Unreported orchestrator t8 is also monitored by A22, and the owner gets its finding.
-    expect(allFindings(workerBoard).filter(finding => finding.terminals.includes('t8'))).toMatchObject([{ rule: 'A22', route: 'owner', terminals: ['t8'] }]);
-    const reused = await setup(worker, { historical: 'same-branch' });
-    const probe = (address: string) => ({ address, status_ms: null, turn: 1, children: 0, screen_hash: seatScreenHash('Waiting for output'), child_pids_digest: childPidsDigest([]), transcript_bytes: null });
-    expect(decodeBoard(reused).seat_liveness).toEqual({ status: 'observed', probes: [probe('t7'), probe('t8')] });
-    expect(findings(reused)).toMatchObject([{ pull_requests: [1494], terminals: ['t7'] }]);
-    expect(findings(reused, 5)).toHaveLength(0);
-    const labeled = { seat: 'worker-astra-medium', issue: '1479' };
-    expect(findings(await setup(labeled, { mergedAssignment: true }))).toHaveLength(0);
-    expect(findings(await setup(labeled, { mergedAssignment: true, historical: 'same-branch' }))).toHaveLength(1);
-  });
-
-  test('requires a completion status for the assigned PR, head and current writer claim', async () => {
-    const worker = { seat: 'worker-astra-medium', issue: '1479' };
-    const ready = 'ready for review; claim remains active';
-    expect(findings(await setup(worker, { statuses: [claimStatus(oldClaim, ready)] }))).toHaveLength(0);
-    expect(findings(await setup(worker, { statuses: [claimStatus(oldClaim, 'done')] }))).toHaveLength(0);
-    const cases = [
-      ['status older than the replacement claim', { replacement: true, statuses: [claimStatus(oldClaim, ready, 1494, head, 15)] }],
-      ['status naming the replaced claim', { replacement: true, statuses: [claimStatus(oldClaim, ready)] }],
-      ['earlier head', { statuses: [claimStatus(oldClaim, ready, 1494, oldHead)] }],
-      ['blocked', { statuses: [claimStatus(oldClaim, 'blocked; claim remains active')] }],
-      ['merged sibling', { historical: 'sibling' }],
-      ['sibling status', { statuses: [claimStatus(oldClaim, ready, 1491)] }],
-    ] as const;
-    for (const [name, options] of cases) expect([name, findings(await setup(worker, options)).length]).toEqual([name, 1]);
-    expect(findings(await setup(worker, { replacement: true, statuses: [claimStatus(currentClaim, ready)] }))).toHaveLength(0);
-  });
-
-  test('requires the review seat’s own acceptance record on the current head', async () => {
-    for (const role of ['gatekeeper', 'reviewer']) {
-      const labels = { seat: role, pr: '1494' };
-      const otherRole = role === 'gatekeeper' ? 'reviewer' : 'gatekeeper';
-      expect(findings(await setup(labels, { records: [reviewRecord(role, oldHead), reviewRecord(otherRole, head)] }))).toHaveLength(1);
-      expect(findings(await setup(labels, { records: [reviewRecord(role, head)] }))).toHaveLength(0);
-    }
-  });
-
-  test('preserves first unchanged observation across <5m event-driven polls and resets on fingerprint, turn, or status change', async () => {
-    const base = await setup({ seat: 'worker-astra-medium' });
-    const boardAt = (offsetMinutes: number, patch?: {
-      readonly screen?: string;
-      readonly turn?: number;
-      readonly status?: string | null;
-    }): BoardV1 => {
-      const observedAt = new Date(now + offsetMinutes * minute).toISOString();
-      const execution = base.execution.status === 'observed'
-        ? {
-            status: 'observed' as const,
-            terminals: base.execution.terminals.map(terminal => terminal.address !== 't8'
-              ? terminal
-              : {
-                  ...terminal,
-                  turn: patch?.turn ?? terminal.turn,
-                  status: patch?.status !== undefined ? patch.status : terminal.status,
-                }),
-          }
-        : base.execution;
-      const seat_liveness = base.seat_liveness.status === 'observed'
-        ? {
-            status: 'observed' as const,
-            probes: base.seat_liveness.probes.map(probe => probe.address !== 't8'
-              ? probe
-              : {
-                  ...probe,
-                  turn: patch?.turn ?? probe.turn,
-                  screen_hash: patch?.screen === undefined ? probe.screen_hash : seatScreenHash(patch.screen),
-                }),
-          }
-        : base.seat_liveness;
-      return { ...base, observed_at: observedAt, execution, seat_liveness };
-    };
-
-  const b0 = boardAt(0);
-    const b3 = boardAt(3);
-    const b6 = boardAt(6);
-    const b9 = boardAt(9);
-    expect(evaluateBoardAttention(b3, b0).findings.some(finding => finding.rule === 'A22' && finding.terminals.includes('t8'))).toBe(false);
-    expect(evaluateBoardAttention(b6, b0).findings.some(finding => finding.rule === 'A22' && finding.terminals.includes('t8'))).toBe(true);
-    expect(evaluateBoardAttention(b9, b0).findings.some(finding => finding.rule === 'A22' && finding.terminals.includes('t8'))).toBe(true);
-    let obs = advanceA22ProbeObservations(new Map(), b0);
-    obs = advanceA22ProbeObservations(obs, b3);
-    expect(obs.get('t8')?.first_observed_ms).toBe(now);
-    const turnReset = advanceA22ProbeObservations(obs, boardAt(6, { turn: 2 }));
-    expect(turnReset.get('t8')?.first_observed_ms).toBe(now + 6 * minute);
-    const statusReset = advanceA22ProbeObservations(obs, boardAt(6, { status: 'working' }));
-    expect(statusReset.get('t8')?.first_observed_ms).toBe(now + 6 * minute);
-  });
-});
-
-test('A19 fires for a done review seat whose pull request has no record of that seat after the seat status time', async () => {
-  const recorded = await replay();
-  const now = Date.parse(recorded.observed_at);
-  const MIN = 60_000;
-  const done = now - A13_IDLE_MS - MIN;
-  const iso = (ms: number) => new Date(ms).toISOString();
-  const seat = (patch: Json = {}) => ({ address: 't9', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: done, turn: 1, branch: null,
-    seat_status: 'observed', seat: 'gatekeeper', issue: null, pr: 1494, ...patch }) as BoardTerminalV1;
-  const none = { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } } as const;
-  const board = (terminal: BoardTerminalV1, review_records: BoardPullRequestV1['review_records'] = none): BoardV1 => ({ ...recorded, execution: { status: 'observed', terminals: [terminal] },
-    pull_requests: recorded.pull_requests.map(entry => (entry.number === 1494 ? { ...entry, review_records } : entry)) });
-  const a19 = (value: BoardV1) => {
-    const attention = evaluateBoardAttention(value);
-    return [attention.findings.filter(finding => finding.rule === 'A19').map(finding => [finding.message, finding.pull_requests, finding.terminals]),
-      attention.unevaluated.filter(entry => entry.rule === 'A19').map(entry => [entry.reason, entry.subject])];
-  };
-  const fired = [['review seat t9 is done for 11 min and #1494 has no record from it; read the pane and publish', [1494], ['t9']]];
-  expect(a19(board(seat()))).toEqual([fired, []]);
-  // A record of the seat after its status time stops the finding; an older one, or a newer one of the other seat, does not.
-  expect(a19(board(seat(), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([[], []]);
-  expect(a19(board(seat(), { ...none, gatekeeper: iso(done - MIN) }))).toEqual([fired, []]);
-  expect(a19(board(seat(), { ...none, reviewer: iso(done + MIN) }))).toEqual([fired, []]);
-  expect(a19(board(seat({ seat: 'reviewer', agent: 'claude-code' }), { ...none, reviewer: iso(done + MIN) }))).toEqual([[], []]);
-  // A Pi gatekeeper and a Pi reviewer are the same harness: each publication order leaves the other seat's finding open.
-  const pi = (seatId: string) => seat({ seat: seatId, agent: 'pi' });
-  expect(a19(board(pi('reviewer'), { ...none, gatekeeper: iso(done + MIN) }))[0]).toEqual([[expect.stringContaining('no record from it'), [1494], ['t9']]]);
-  expect(a19(board(pi('gatekeeper'), { ...none, reviewer: iso(done + MIN) }))[0]).toEqual([[expect.stringContaining('no record from it'), [1494], ['t9']]]);
-  expect(a19(board(pi('reviewer'), { ...none, gatekeeper: iso(done - MIN), reviewer: iso(done + MIN) }))).toEqual([[], []]);
-  // A working seat, or a seat at the threshold, does not fire.
-  expect(a19(board(seat({ status: 'working' })))).toEqual([[], []]);
-  expect(a19(board(seat({ status_ms: now - A13_IDLE_MS })))).toEqual([[], []]);
-  // An unread input is listed as unevaluated and never fires.
-  expect(a19(board(seat({ pr: null })))).toEqual([[], [['pr_label_missing', 't9']]]);
-  expect(a19(board(seat({ pr: 9999 })))).toEqual([[], [['pr_off_board', 't9']]]);
-  expect(a19(board(seat({ status_ms: null })))).toEqual([[], [['status_time_missing', 't9']]]);
-  expect(a19(board(seat(), { status: 'unknown', reason: 'comments_truncated' }))).toEqual([[], [['comments_truncated', '#1494']]]);
-
-  const seat_quota_resets_at = new Map([['gatekeeper', iso(now)]]);
-  const a23 = (value: BoardV1) => evaluateBoardAttention(value, null, { seat_quota_resets_at }).findings.filter(finding => finding.rule === 'A23');
-  expect(a23(board(seat()))).toMatchObject([{ rule: 'A23', priority: 'P1', route: 'orchestrator', terminals: ['t9'], comments: [iso(now)] }]);
-  expect(a23(board(seat(), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([]);
-
-  // A3 also fires (P0) when a review seat stays in error/blocked past A3_STUCK_MS, and clears after a newer review record.
-  const a3 = (value: BoardV1) => evaluateBoardAttention(value).findings.filter(finding => finding.rule === 'A3');
-  expect(a3(board(seat({ status: 'error' })))).toMatchObject([{
-    rule: 'A3', priority: 'P0', route: 'orchestrator', pull_requests: [1494], terminals: ['t9'],
-    message: 'gatekeeper t9 is error for 11 min',
-  }]);
-  expect(a3(board(seat({ status: 'error' }), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([]);
-});
-
-test('A20 fires for a required check that is pending or missing past the threshold after the head commit', async () => {
-  const recorded = await replay();
-  const MIN = 60_000;
-  const at = (age: number) => new Date(Date.parse(recorded.observed_at) - age).toISOString();
-  const contexts = [{ name: 'Required / CI', status: 'pending' }, { name: 'lint', status: 'success' }, { name: 'build', status: 'missing' }] as const;
-  const board = (patch: Partial<BoardPullRequestV1>, held = false): BoardV1 => ({ ...recorded,
-    plan: held ? { status: 'observed', comment_url: 'https://github.com/plan', created_at: recorded.observed_at, revision: 1,
-      block: { protocol: 3, kind: 'repo-harness.plan', merge_order: [], holds: [{ issue: 1479, reason: 'held' }], seat_limits: { worker: 3 } } } : recorded.plan,
-    pull_requests: recorded.pull_requests.map(entry => (entry.number === 1494 ? { ...entry, is_draft: false, ...patch } : entry)) });
-  const a20 = (value: BoardV1) => {
-    const attention = evaluateBoardAttention(value);
-    return [attention.findings.filter(finding => finding.rule === 'A20').map(finding => [finding.message, finding.pull_requests, finding.priority, finding.route]),
-      attention.unevaluated.filter(entry => entry.rule === 'A20').map(entry => [entry.reason, entry.subject])];
-  };
-  for (const status of ['pending', 'missing'] as const) {
-    const check = { status, contexts } as const;
-    const fired = [[`#1494 required check is ${status} for 61 min after its head commit: Required / CI, build`, [1494], 'P2', 'orchestrator']];
-    expect(a20(board({ required_check: check, head_committed_at: at(A20_STUCK_MS + MIN) }))).toEqual([fired, []]);
-    expect(a20(board({ required_check: check, head_committed_at: at(A20_STUCK_MS) }))).toEqual([[], []]);
-    // A draft and a held pull request do not fire.
-    expect(a20(board({ required_check: check, head_committed_at: at(A20_STUCK_MS + MIN), is_draft: true }))).toEqual([[], []]);
-    expect(a20(board({ required_check: check, head_committed_at: at(A20_STUCK_MS + MIN) }, true))).toEqual([[], []]);
-  }
-  expect(a20(board({ required_check: { status: 'success', completed_at: at(MIN), contexts }, head_committed_at: at(A20_STUCK_MS + MIN) }))).toEqual([[], []]);
-  expect(a20(board({ required_check: { status: 'unavailable', reason: 'protection_unreadable' }, head_committed_at: at(A20_STUCK_MS + MIN) })))
-    .toEqual([[], [['protection_unreadable', '#1494']]]);
-});
-
-test('A21 fires for a live seat that no Herdr.app pane shows: the host read maps the where label, and a bound seat does not fire', async () => {
+test('the host read maps the Herdr.app where label and leaves an unbound seat null', async () => {
   const labels = { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474' };
   const hc = watchHc({ FAKE_LS: ['t1', 't2'].map(address => ({ address, state: 'live' })), FAKE_TERMINALS: {
     t1: { labels: { ...labels, 'repo-harness.issue': '1476', 'herdr.space': 'sp1', where: 'repo-harness / #1474' } },
@@ -4176,23 +3688,7 @@ test('A21 fires for a live seat that no Herdr.app pane shows: the host read maps
   } });
   const read = boardHostPorts(hc.options).seatTerminals('1186405141');
   expect(read.status === 'observed' && read.terminals.map(terminal => [terminal.address, terminal.where])).toEqual([['t1', 'repo-harness / #1474'], ['t2', null]]);
-  const attention = evaluateBoardAttention(await replay({ host: boardHostPorts(hc.options) }));
-  expect(attention.findings.filter(finding => finding.rule === 'A21').map(finding => [finding.message, finding.issues, finding.terminals, finding.priority, finding.route]))
-    .toEqual([[`worker-astra-medium t2 of #1477 has no Herdr.app pane: give it one with herdr-app do terminal.keep '{"terminal":"t2"}'`, [1477], ['t2'], 'P1', 'orchestrator']]);
-});
 
-test('R2 counts every shared file, the changelog fragments included', async () => {
-  const r2 = async (first: string[], second: string[]) => evaluateBoardAttention(await replay({
-    owners: (results) => { results.push(...[...first, ...second].map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
-    pulls: (data) => {
-      for (const [pr, paths] of [[data.repository.pr1494, first], [data.repository.pr1499, second]] as const) pr.files = { totalCount: paths.length, nodes: paths.map(path => ({ path })) };
-    },
-  })).findings.filter(finding => finding.rule === 'R2').map(finding => finding.message);
-  // Each PR writes its own fragment path, so one shared fragment path means two PRs for one issue.
-  expect(await r2(['docs/changelog.d/2660.changed.md'], ['docs/changelog.d/2660.changed.md']))
-    .toEqual(['#1494 and #1499 both change docs/changelog.d/2660.changed.md with no dependency edge']);
-  expect(await r2(['docs/changelog.d/2660.changed.md', 'src/a.ts'], ['docs/changelog.d/2660.changed.md', 'src/a.ts']))
-    .toEqual(['#1494 and #1499 both change docs/changelog.d/2660.changed.md, src/a.ts with no dependency edge']);
 });
 
 // A fake hc for the watcher: every call is logged; `get` answers from FAKE_TERMINALS, `wait` from FAKE_WAITS by address.
@@ -4559,157 +4055,6 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   const lost = await closeout(31);
   expect([lost.panes, lost.worktree]).toEqual([[pane('t28', 'reviewer', null)], state(withdrawn, 'removed', null)]);
   expect(closed).toEqual(['t1', 't2', 't12', 't29', 't4', 't8', 't34', 't35', 't42', 't9', 't11', 't17', 't18', 't20', 't23', 't28']);
-});
-
-describe('rule R7', async () => {
-  const recorded = await replay();
-  const at = recorded.observed_at;
-  const plan = (order: number[], holds: number[] = [], worker = 3) => ({ status: 'observed', comment_url: 'https://github.com/plan', created_at: at, revision: 1,
-    block: { protocol: 3, kind: 'repo-harness.plan', merge_order: order, holds: holds.map(issue => ({ issue, reason: 'held' })), seat_limits: { worker } } }) as const;
-  const skipped = (board: BoardV1, id: BoardRuleId) => evaluateBoardAttention(board).unevaluated.filter(entry => entry.rule === id).map(entry => [entry.reason, entry.subject]);
-
-  test('R7 fires on an accepted pull request behind a held entry, not behind an open entry that is not held', () => {
-    const accepted = { status: 'accepted', via: 'record', accepted_at: at, evidence_url: 'https://github.com/acceptance' } as const;
-    const board = (holds: number[]): BoardV1 => ({ ...recorded, acceptance_merge: 'on', plan: plan([1477, 1479], holds),
-      pull_requests: recorded.pull_requests.map(pr => (pr.number === 1494 ? { ...pr, is_draft: false, acceptance: accepted } : pr)) });
-    const r7 = (value: BoardV1) => evaluateBoardAttention(value).findings.filter(finding => finding.rule === 'R7').map(finding => finding.message);
-    expect(r7(board([1477]))).toEqual(['#1494 is accepted and waits behind held #1477 in merge_order; move #1477 to the tail']);
-    expect(r7(board([]))).toEqual([]);
-    const off = { ...board([]), items: recorded.items.filter(item => item.number !== 1477) };
-    expect(skipped(off, 'R7')).toEqual([['item_off_board', '#1477']]);
-    expect(r7({ ...off, plan: plan([1477, 1479], [1477]) })).toEqual([]);
-    const itemHold = { ...board([]), items: recorded.items.map(item => (item.number === 1477 ? { ...item, merge_hold: { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: null }] } as const } : item)) };
-    expect(r7(itemHold)).toEqual(['#1494 is accepted and waits behind held #1477 in merge_order; move #1477 to the tail']);
-    // A closed issue that the pull request refs in a later unit does not move it behind the held unit.
-    const refsClosed: BoardV1 = { ...board([1477]), plan: plan([1475, 1479, 1477, 1476], [1477]),
-      items: recorded.items.map(item => (item.number === 1476 ? { ...item, state: 'closed' as const } : item)),
-      pull_requests: board([1477]).pull_requests.map(pr => (pr.number === 1494 ? { ...pr, refs: [...pr.refs, 1476] } : pr)) };
-    expect(boardMergeDecisions(refsClosed).find(decision => decision.pr === 1494)).toMatchObject({ reason: 'merge_order', detail: 'earlier in merge_order and not closed: #1475' });
-    expect(r7(refsClosed)).toEqual([]);
-  });
-
-  test('R8 fires for >= 2 unblocked unclaimed single-issue units sharing module and tier bucket', () => {
-    const baseItem = recorded.items.find(item => item.number === 1477)!;
-    const item = (number: number, labels: readonly string[], overrides: Partial<BoardItemV1> = {}): BoardItemV1 => ({
-      ...baseItem,
-      number,
-      state: 'open',
-      labels,
-      tier: labels.includes('tier:high') ? 'high' : labels.includes('tier:low') ? 'low' : 'medium',
-      claim: { status: 'none' },
-      blocked_by: [],
-      merge_hold: { status: 'none' },
-      ...overrides,
-    });
-    const r8Board: BoardV1 = {
-      ...recorded,
-      plan: {
-        status: 'observed',
-        comment_url: 'https://github.com/plan',
-        created_at: at,
-        revision: 1,
-        block: { protocol: 3, kind: 'repo-harness.plan', merge_order: [1477, 1478, [1481, 1482], 1483, 1475, 1476], holds: [], seat_limits: { worker: 3 } },
-      },
-      items: [
-        item(1477, ['module:organization/board', 'tier:low']),
-        item(1478, ['module:organization/board', 'tier:medium']),
-        item(1481, ['module:organization/board', 'tier:medium']),
-        item(1482, ['module:organization/board', 'tier:medium']),
-        // Claimed, externally blocked, and high-tier singletons must stay excluded from the standard bundle finding.
-        item(1483, ['module:organization/board', 'tier:medium'], { claim: { status: 'active', url: 'u', created_at: at, role: 'writer', bundle: null, branch: null } }),
-        item(1475, ['module:organization/board', 'tier:medium'], { blocked_by: [{ number: 999, state: 'open' }] }),
-        item(1476, ['module:organization/board', 'tier:high']),
-      ],
-    };
-    const r8Findings = evaluateBoardAttention(r8Board).findings.filter(finding => finding.rule === 'R8');
-    expect(r8Findings).toHaveLength(1);
-    expect(r8Findings[0]).toMatchObject({ rule: 'R8', priority: 'P2', route: 'orchestrator', issues: [1477, 1478] });
-  });
-
-  test('R9 emits for >= 2 accepted, check-passing, disjoint same-base PRs without holds; excludes overlaps and skips files_unavailable', () => {
-    const basePr = recorded.pull_requests.find(pr => pr.number === 1491)!;
-    const readyPr = (number: number, files: readonly string[] | null, overrides: Partial<BoardPullRequestV1> = {}): BoardPullRequestV1 => ({
-      ...basePr,
-      number,
-      state: 'open',
-      is_draft: false,
-      base_ref: 'main',
-      closes: [1475],
-      refs: [],
-      files,
-      required_check: { status: 'success', completed_at: at, contexts: [{ name: 'Required / CI', status: 'success' }] },
-      acceptance: { status: 'accepted', via: 'record', accepted_at: at, evidence_url: 'https://github.com/acceptance' },
-      merge_hold: { status: 'none' },
-      ...overrides,
-    });
-    const boardWith = (pull_requests: BoardPullRequestV1[]): BoardV1 => ({ ...recorded, pull_requests });
-
-    // >= 2 disjoint accepted same-base PRs emit R9 directing sequential direct merge with no batch/* branch.
-    const disjoint = evaluateBoardAttention(boardWith([
-      readyPr(2001, ['src/a.ts'], { closes: [1475] }),
-      readyPr(2002, ['src/b.ts'], { closes: [1476] }),
-      readyPr(2003, ['src/a.ts', 'src/c.ts'], { closes: [1477] }), // overlaps #2001 -> deterministically excluded
-      readyPr(2004, null, { closes: [1478] }), // files_unavailable -> skipped and excluded
-      readyPr(2005, ['src/d.ts'], { is_draft: true }),
-      readyPr(2006, ['src/e.ts'], { required_check: { status: 'failure', completed_at: at, contexts: [{ name: 'Required / CI', status: 'failure' }] } }),
-      readyPr(2007, ['src/f.ts'], { merge_hold: { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: null }] } }),
-      readyPr(2008, ['src/g.ts'], { base_ref: 'release/1.0' }),
-      readyPr(2009, [], { closes: [1479] }),
-    ]));
-    const r9Findings = disjoint.findings.filter(finding => finding.rule === 'R9');
-    expect(r9Findings).toHaveLength(1);
-    expect(r9Findings[0]).toMatchObject({ rule: 'R9', priority: 'P2', route: 'orchestrator', pull_requests: [2001, 2002], issues: [1475, 1476] });
-    expect(r9Findings[0]!.message).toContain('merge sequentially in plan merge order');
-    expect(r9Findings[0]!.message).toContain('rh board merge');
-    expect(r9Findings[0]!.message).toContain('rh publication merge');
-    expect(r9Findings[0]!.message).toContain('no integration branch, no new PR, and no new CI run');
-    expect(r9Findings[0]!.message).not.toContain('batch/*');
-    expect(disjoint.unevaluated.filter(entry => entry.rule === 'R9').map(entry => [entry.reason, entry.subject])).toEqual([['files_unavailable', '#2004']]);
-
-    // Older overlapping PR {a.ts, b.ts} must not hide a later disjoint pair {a.ts} + {b.ts}, and greedy extension adds {c.ts}.
-    const olderOverlap = evaluateBoardAttention(boardWith([
-      readyPr(2020, ['src/a.ts', 'src/b.ts'], { closes: [1475] }),
-      readyPr(2021, ['src/a.ts'], { closes: [1476] }),
-      readyPr(2022, ['src/b.ts'], { closes: [1477] }),
-    ]));
-    expect(olderOverlap.findings.filter(finding => finding.rule === 'R9'))
-      .toMatchObject([{ rule: 'R9', route: 'orchestrator', pull_requests: [2021, 2022], issues: [1476, 1477] }]);
-
-    const extendedSeed = evaluateBoardAttention(boardWith([
-      readyPr(2030, ['src/a.ts', 'src/b.ts', 'src/c.ts'], { closes: [1475] }),
-      readyPr(2031, ['src/a.ts'], { closes: [1476] }),
-      readyPr(2032, ['src/b.ts'], { closes: [1477] }),
-      readyPr(2033, ['src/c.ts'], { closes: [1478] }),
-    ]));
-    expect(extendedSeed.findings.filter(finding => finding.rule === 'R9'))
-      .toMatchObject([{ rule: 'R9', route: 'orchestrator', pull_requests: [2031, 2032, 2033], issues: [1476, 1477, 1478] }]);
-
-    // Path-component prefix conflict (file vs directory: docs/topic vs docs/topic/chapter.md) is excluded in both seeding and extension,
-    // while sibling prefixes (docs/topic vs docs/topic2/chapter.md) and sibling files (docs/topic/a.md vs docs/topic/b.md) stay disjoint.
-    const prefixConflictPair = evaluateBoardAttention(boardWith([
-      readyPr(2040, ['docs/topic'], { closes: [1475] }),
-      readyPr(2041, ['docs/topic/chapter.md'], { closes: [1476] }),
-    ]));
-    expect(prefixConflictPair.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
-
-    const prefixConflictExtend = evaluateBoardAttention(boardWith([
-      readyPr(2042, ['docs/topic/chapter.md'], { closes: [1475] }),
-      readyPr(2043, ['src/independent.ts'], { closes: [1476] }),
-      readyPr(2044, ['docs/topic'], { closes: [1477] }), // prefix conflict with #2042 -> excluded on extension
-      readyPr(2045, ['docs/topic2/chapter.md'], { closes: [1478] }), // sibling prefix -> allowed
-      readyPr(2046, ['docs/topic/other.md'], { closes: [1479] }), // sibling file in same dir -> allowed
-    ]));
-    expect(prefixConflictExtend.findings.filter(finding => finding.rule === 'R9'))
-      .toMatchObject([{ rule: 'R9', route: 'orchestrator', pull_requests: [2042, 2043, 2045, 2046], issues: [1475, 1476, 1478, 1479] }]);
-
-    // Negative: pairwise-overlapping PRs alone do not combine into R9.
-    const overlapOnly = evaluateBoardAttention(boardWith([
-      readyPr(2010, ['src/shared.ts']),
-      readyPr(2011, ['src/shared.ts', 'src/other.ts']),
-      readyPr(2012, ['src/shared.ts', 'src/other.ts']),
-    ]));
-    expect(overlapOnly.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
-  });
 });
 
 describe('board required check on an unprotected base', () => {

@@ -477,7 +477,12 @@ describe("rh commands", () => {
   });
 
   test("localOnlyCommandPaths collapses uniform local subtrees from the live command tree", () => {
-    const localOnly = localOnlyCommandPaths(buildProgram());
+    const program = buildProgram();
+    const names = program.commands.map(command => command.name());
+    expect(names).not.toContain("capacity");
+    expect(names).toContain("quota");
+    expect(names).toContain("herdr");
+    const localOnly = localOnlyCommandPaths(program);
     expect(localOnly).toEqual([
       "ask",
       "board closeout",
@@ -487,7 +492,6 @@ describe("rh commands", () => {
       "board review",
       "board seats",
       "board supervisor",
-      "capacity publish",
       "events",
       "herdr",
     "mail",

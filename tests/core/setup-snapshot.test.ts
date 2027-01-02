@@ -5,7 +5,7 @@ import { ROUTES } from '../../src/cli/hook/route-registry';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import { summarizeHookUsage } from '../../src/core/setup/hook-usage';
 import { projectSetupSnapshot, type SetupProjectionInput } from '../../src/core/setup/projection';
-import { SETUP_HOSTS, type SetupSnapshotV3 } from '../../src/core/setup/types';
+import { SETUP_HOSTS, type SetupSnapshotV4 } from '../../src/core/setup/types';
 
 const FAKE_SECRETS = ['sk-proj-FAKEFAKEFAKEFAKEFAKEFAKE0001', 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE0002', 'hunter2-fake-password'];
 
@@ -55,7 +55,6 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
       { id: 'tooling.herdr', title: 'External tooling: herdr', status: 'warn', detail: `password=${FAKE_SECRETS[2]} in /Users/alice/.config/herdr` },
       { id: 'doctor.codex-trust-state', title: 'Codex trust', status: 'warn', detail: `api_key=${FAKE_SECRETS[0]} found` },
       { id: 'global-rules.codex', title: 'Codex user-level Global Working Rules', status: 'needs_agent', detail: 'file missing: /Users/alice/.codex/AGENTS.md' },
-      { id: 'tooling.agent_fleet', title: 'External tooling: agent fleet', status: 'ok', detail: 'present' },
       { id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' },
     ],
     check_commands: new Map([
@@ -89,34 +88,27 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
     native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null },
     install_selection: ['architecture', 'product'],
     routes: ROUTES,
-    fleet_roles: [
-      { name: 'explorer', description: 'Read-only explorer.', model: 'sonnet', effort: 'medium' },
-      { name: 'gatekeeper', description: undefined, model: 'opus', effort: undefined },
-      { name: undefined, description: 'nameless', model: undefined, effort: undefined },
-    ],
-    fleet_hosts: { claude: { installed_agents: ['explorer'], missing_agents: ['gatekeeper'] }, codex: { installed_agents: ['explorer', 'gatekeeper'], missing_agents: [] } },
     hook_usage: usage(),
     ...overrides,
   };
 }
 
 describe('setup snapshot projection', () => {
-  test('emits setup v2 and rejects a v1 snapshot', () => {
+  test('emits setup v4 and rejects former v3 snapshots or retained fleet fields', () => {
     const snapshot = projectSetupSnapshot(input());
-    expect(snapshot.projection_version).toBe('repo-harness.setup.v3');
-    expect(() => decodeSetupSnapshot({ ...snapshot, projection_version: 'repo-harness.setup.v1' })).toThrow();
+    expect(snapshot.projection_version).toBe('repo-harness.setup.v4');
+    expect(() => decodeSetupSnapshot({ ...snapshot, projection_version: 'repo-harness.setup.v3' })).toThrow();
+    expect(() => decodeSetupSnapshot({ ...snapshot, fleet: [] })).toThrow();
   });
-  test('Pi has version and detection facts with no adapter or fleet authority', () => {
+  test('Pi has version and detection facts with no adapter authority', () => {
     const snapshot = decodeSetupSnapshot(projectSetupSnapshot(input({
       checks: [{ id: 'doctor.pi-path', title: 'Pi', status: 'ok', detail: 'on PATH' },
         { id: 'doctor.pi-package', title: 'Pi package', status: 'warn', detail: 'missing' }],
       cli_versions: { pi: '1.4.0' },
       skill_rows: [{ host: 'pi', name: 'repo-harness', state: 'ok link', ok: true }],
-      fleet_hosts: { pi: { installed_agents: ['explorer'], missing_agents: [] } },
     })));
     expect(snapshot.hosts[2]).toEqual({ host: 'pi', reported: true, adapter_check: null, detected: true, adapter: null, cli_version: '1.4.0', package_check: 'warn' });
     expect(snapshot.skills[0]?.hosts.pi).toEqual({ state: 'ok link', ok: true });
-    expect(snapshot.fleet.every(role => role.hosts.pi === null)).toBe(true);
   });
   test('projects Antigravity adapter and CLI facts into the host row', () => {
     const snapshot = decodeSetupSnapshot(projectSetupSnapshot(input({
@@ -162,10 +154,6 @@ describe('setup snapshot projection', () => {
       .toEqual(ROUTES.map(route => `${route.event}.${route.routeId}`));
     expect(snapshot.hooks.map(event => event.event)).not.toContain('SubagentStop');
     expect(snapshot.hooks.find(event => event.event === 'Stop')?.routes[0]?.hosts).toEqual([...SETUP_HOSTS]);
-    expect(snapshot.fleet).toEqual([
-      { name: 'explorer', description: 'Read-only explorer.', model: 'sonnet', effort: 'medium', hosts: { claude: 'installed', codex: 'installed', pi: null, antigravity: null } },
-      { name: 'gatekeeper', description: null, model: 'opus', effort: null, hosts: { claude: 'missing', codex: 'installed', pi: null, antigravity: null } },
-    ]);
   });
 
   test('redacts every path and credential from the fake-credential fixture', () => {
@@ -187,18 +175,16 @@ describe('setup snapshot projection', () => {
     expect(snapshot.checks.find(check => check.id === 'tooling.herdr')?.detail).toBe('[configured]');
   });
 
-  test('reports nothing for a host or role the authority does not cover', () => {
+  test('reports nothing for a host the authority does not cover', () => {
     const snapshot = decodeSetupSnapshot(projectSetupSnapshot(input({
       adapters: [{ id: 'claude', installed: false, alreadyConfigured: false, managedEntryCount: 0, expectedEntryCount: 9 }],
       skill_rows: [],
-      fleet_hosts: { claude: { installed_agents: 'explorer' } },
       cli_versions: {},
     })));
     expect(snapshot.hosts[0]).toEqual({ host: 'claude', reported: true, adapter_check: 'ok', detected: false, adapter: null, cli_version: null });
     expect(snapshot.hosts[1]).toMatchObject({ host: 'codex', reported: false, adapter: null });
     expect(snapshot.skills).toEqual([]);
     expect(decodeSetupSnapshot(projectSetupSnapshot(input({ skill_catalog: null }))).skill_roots).toEqual([]);
-    expect(snapshot.fleet.every(role => SETUP_HOSTS.every(host => role.hosts[host] === null))).toBe(true);
   });
 });
 
@@ -245,7 +231,7 @@ describe('hook usage summary', () => {
 });
 
 describe('setup snapshot decoder', () => {
-  const ready = (): SetupSnapshotV3 => projectSetupSnapshot(input());
+  const ready = (): SetupSnapshotV4 => projectSetupSnapshot(input());
   const rejects = (mutate: (snapshot: any) => void) => {
     const snapshot = structuredClone(ready()) as any;
     mutate(snapshot);
@@ -263,10 +249,8 @@ describe('setup snapshot decoder', () => {
     rejects(s => { s.hosts[1].adapter.projection_error = '/Users/alice/private'; });
     rejects(s => { s.checks[0].detail = 'config at /Users/alice/.codex/hooks.json'; });
     rejects(s => { s.checks[0].command = `export GH_TOKEN=${FAKE_SECRETS[1]}`; });
-    rejects(s => { s.fleet[0].description = 'C:\\Users\\alice'; });
     rejects(s => { s.skills[0].summary = 'Reads /Users/alice/.codex/skills'; });
     rejects(s => { s.skills[0].summary = 'two\nlines'; });
-    rejects(s => { s.fleet[0].model = 'opus at high'; });
     rejects(s => { s.extra = true; });
     rejects(s => { s.native_tools.codex_mcp = [{ id: 'docs', hostname: 'https://docs.example.com/mcp' }]; });
     rejects(s => { s.native_tools.claude_mcp = [{ id: 'docs', hostname: 'https://docs.example.com/mcp' }]; });

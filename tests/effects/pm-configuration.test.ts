@@ -285,8 +285,6 @@ test.skipIf(process.platform === 'win32')('connect discovery observes the exact 
     const decoded = decodePmConfigurationDiscovery({settings: discovery.settings, choices: discovery.observation}, f.registration);
     expect(decoded.choices).toEqual(available);
     expect(automaticPmBrain(decoded)).toEqual(available[0]);
-    const codex = { harness: 'codex', model: 'configured', preferred: true };
-    expect(automaticPmBrain({ ...decoded, choices: [...available, codex] })).toEqual(codex);
     expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:true}]})).toBeUndefined();
     expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:false}]})).toEqual(available[0]);
     expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: [...available,...available]}, f.registration)).toThrow();

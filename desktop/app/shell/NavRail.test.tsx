@@ -2,6 +2,8 @@ import { describe, expect, open, test, type App, type OpenOptions } from "nsh/te
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from "@rh/core/board/seats-dispatch/quota";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
+import type { ArchitectureContractDriftViewV1, PublicArchitectureDriftFindingV1 } from "@rh/core/operator/architecture-steward";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import { sha256Hex } from "@rh/core/evidence/sha256";
@@ -631,6 +633,44 @@ describe("Sidebar", () => {
     expect(grantCalls).toEqual([]);
     expect(writes.filter(row=>row.path.endsWith("/messages"))).toEqual([{path:`/api/v1/repositories/${FIRST}/pm-chat/messages`,
       body:{request_id:"00000000-0000-4000-8000-000000000001",text:"Draft A",quotes:[]}}]);
+  });
+
+  test("architecture drift drafts for the same project without replacing or sending a message", async () => {
+    const capability = "capability.runtime.operator";
+    const finding: PublicArchitectureDriftFindingV1 = { id:"drift_1234567890abcdef",kind:"intent-forbidden-runtime-import",visual_lens:"topology",affected_nodes:[capability],
+      diff_attribution:{file:"src/core/operator/example.ts",added_lines:[1],offending_specifier:"node:fs"},
+      blast_radius:{upstream_callers:[],downstream_targets:[]},human_summary:"Boundary finding",agent_repair_directive:{why:"Unexpected import",how_to_fix:"Use effect port",verify_command:"rh arch checkpoint --verify-green --json"},profile_id:"local-first-desktop",invariant_id:"no-io",severity:"error" };
+    const digest=`sha256:${"1".repeat(64)}`, commit="a".repeat(40);
+    const packet: ArchitectureContractDriftViewV1={protocol:2,kind:"architecture_contract_drift",repository_id:FIRST,base_sha:commit,head_sha:commit,measurement:"evaluated",light:"red",auto_extinguish_ready:false,
+      active_intents:[{id:"local-first-desktop",title:"Local first"}],blockers:[finding],advisories:[],provenance:{comparison_scope:"head-to-worktree",projection_fresh:true,files_evaluated:1,hunks_evaluated:1},packet_digest:digest};
+    const map: ArchitectureMapV1={schema_version:"repo-harness.architecture-map.v8",repository_id:FIRST,commit,head_ref:"main",archctx_version:"0.25.0",collected_at:"2026-12-27T09:00:00.000Z",
+      nodes:[{id:capability,kind:"capability",name:"Operator",status:"active",layer:"core",parent:null,summary:"Operator",domain:"runtime",namespace:null,mount:null}],relations:[],flows:[],flow_evidence:[],sizes:{state:"unavailable",reason:"git_read_failed"},dependencies:{state:"ok",edges:[]},layer_order:{state:"ok",layers:["core"]},layers:{
+        changes:{state:"unavailable",reason:"history_starts_today"},violations:{debt:{state:"ok",items:[]},flows:{state:"ok",selectors:0,proven:0,unproven:0,used_unproven:0,evidence:[],unprovable:[]},anchors:{state:"ok",citations:0,nodes:[]},dependencies:{state:"ok",edges:[]},layer_direction:{state:"ok",imports:0,edges:[]}},
+        worktree_constraints:{measurement:{state:"unavailable",reason:"constraints_pending"},baseline:null,findings:[],other_violations:0},pull_requests:{state:"ok",observed_at:"2026-12-27T09:00:00.000Z",pull_requests:[]},tests:{state:"unavailable",reason:"no_daily_run"},decisions:{state:"ok",items:[]}}};
+    const writes: string[]=[], oldRepairWrites:string[]=[];
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,replies:{[`repositories/${FIRST}/architecture/map`]:map,[`repositories/${FIRST}/architecture/drift`]:packet},nativeWrite:(path)=>{
+      if(path.includes("/architecture/repairs")) oldRepairWrites.push(path);
+      if(!path.includes("/pm-chat/"))return null;
+      writes.push(path);
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}},approvals:[]})};
+      return {status:503,body:"{}"};
+    }});
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","Existing draft");
+    await app.press("id:nav-item-architecture");
+    await app.waitFor(`id:arch-drift-ask-pm-${finding.id}`);
+    await app.press(`id:arch-drift-ask-pm-${finding.id}`);
+    await app.waitFor("id:architecture-pm-draft-pending");
+    expect(app.value("id:pm-input")).toBe("Existing draft");
+    expect(writes.filter(path=>path.endsWith("/messages"))).toHaveLength(0);
+    await app.clear("id:pm-input");
+    await app.press(`text:${zh("architecture.steward.useDraft")}`);
+    expect(app.value("id:pm-input")).toContain(finding.id);
+    expect(app.value("id:pm-input")).toContain(digest);
+    expect(writes.filter(path=>path.endsWith("/messages"))).toHaveLength(0);
+    expect(writes.every(path=>path.includes(FIRST))).toBe(true);
+    expect(oldRepairWrites).toEqual([]);
   });
 
 });

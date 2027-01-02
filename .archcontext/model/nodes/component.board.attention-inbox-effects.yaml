@@ -1,7 +1,7 @@
 schemaVersion: archcontext.node/v2
 id: component.board.attention-inbox-effects
 kind: component
-name: Attention and Inbox (effects)
+name: Owner Questions (effects)
 status: active
 parent: capability.organization.board
 layer: effects

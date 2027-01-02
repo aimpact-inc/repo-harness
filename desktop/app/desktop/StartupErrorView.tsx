@@ -7,6 +7,7 @@ import { BrandMark } from "../components/BrandMark";
 export interface StartupErrorViewProps {
   readonly status: HostStatus;
   readonly onRetry: () => void;
+  readonly onRepair?: () => void;
 }
 
 export function formatDiagnosticsText(status: HostStatus): string {
@@ -20,6 +21,8 @@ export function formatDiagnosticsText(status: HostStatus): string {
 }
 
 export function StartupErrorView(props: StartupErrorViewProps) {
+  const canRepair = () => props.onRepair !== undefined && props.status.phase === "error" &&
+    (props.status.errorCode === "install_state_protocol_retired" || props.status.errorCode === "clean_install_failed");
   const copied = signal(false);
   const retrying = signal(false);
 
@@ -55,7 +58,7 @@ export function StartupErrorView(props: StartupErrorViewProps) {
         <CardContent>
           <Card variant="muted" size="xs">
             <Text class="text-sm font-medium text-strong">{t("desktop.nextActionLabel")}</Text>
-            <Text class="text-sm text-foreground">{props.status.nextAction ?? ""}</Text>
+            <Text class="text-sm text-foreground">{canRepair() ? t(props.status.errorCode === "clean_install_failed" ? "desktop.repairFailed" : "desktop.repairBody") : props.status.nextAction ?? ""}</Text>
           </Card>
 
           <If when={props.status.detail}>
@@ -72,12 +75,18 @@ export function StartupErrorView(props: StartupErrorViewProps) {
             <Icon name={copied() ? "check" : "copy"} />
             {copied() ? t("desktop.copied") : t("desktop.copyDiagnostics")}
           </Button>
+          <If when={canRepair()} else={
           <Button testID="startup-retry" size="sm" loading={retrying()} onPress={handleRetry}>
             <If when={!retrying()}>
               <Icon name="refresh-cw" />
             </If>
             {t("desktop.retry")}
-          </Button>
+          </Button>}>
+            <Button testID="startup-repair-installation" size="sm" onPress={() => props.onRepair?.()}>
+              <Icon name="refresh-cw" />
+              {t("desktop.repairInstallation")}
+            </Button>
+          </If>
         </CardFooter>
       </Card>
     </View>

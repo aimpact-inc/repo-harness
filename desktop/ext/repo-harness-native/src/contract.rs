@@ -38,7 +38,7 @@ fn bundled_cli(exe: &Path) -> io::Result<(PathBuf, PathBuf)> {
     Ok((bun, entry))
 }
 
-pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+fn bundled_command(env: &RhEnvironment, installer: bool) -> io::Result<Command> {
     #[cfg(not(debug_assertions))]
     let (bun, entry) = bundled_cli(&std::env::current_exe()?)?;
     #[cfg(debug_assertions)]
@@ -58,7 +58,28 @@ pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
         cmd.env("PATH", std::env::join_paths(paths).map_err(io::Error::other)?);
     }
     cmd.args(["--smol", "--no-env-file", "--no-install", if cfg!(windows) { "--config=NUL" } else { "--config=/dev/null" }]);
-    cmd.arg(entry);
+    let script = if installer {
+        entry.parent().and_then(Path::parent).ok_or(io::ErrorKind::NotFound)?.join("src/cli/index.ts")
+    } else { entry };
+    if !script.is_file() { return Err(io::ErrorKind::NotFound.into()); }
+    cmd.arg(script);
+    Ok(cmd)
+}
+
+pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+    bundled_command(env, false)
+}
+
+/// Exactly the bundled installer, never an executable or argument supplied by TSX.
+pub fn clean_install_command(env: &RhEnvironment) -> io::Result<Command> {
+    let mut cmd = bundled_command(env, true)?;
+    cmd.args(["install", "--clean-reinstall", "--no-external-skills", "--json"]);
+    #[cfg(unix)]
+    let home = env.get("HOME").map(PathBuf::from);
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = home.filter(|path| path.is_absolute()).ok_or(io::ErrorKind::NotFound)?;
+    cmd.current_dir(home);
     Ok(cmd)
 }
 
@@ -367,6 +388,21 @@ mod tests {
 
         let bad = format!("{marker}BROKEN_ENTRY\0{marker}");
         assert_eq!(parse_login_shell_output(&bad, marker), LoginShellParse::Invalid("login_shell_output_invalid"));
+    }
+
+    #[cfg(all(unix, debug_assertions))]
+    #[test]
+    fn clean_repair_command_uses_only_the_bundled_installer_and_fixed_arguments() {
+        let env = RhEnvironment::from([("HOME".to_owned(), "/fixture-home".to_owned())]);
+        let command = clean_install_command(&env).unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        let tail = &args[args.len()-5..];
+        assert!(Path::new(tail[0]).ends_with("src/cli/index.ts"));
+        assert_eq!(tail[1].to_str(), Some("install"));
+        assert_eq!(tail[2].to_str(), Some("--clean-reinstall"));
+        assert_eq!(tail[3].to_str(), Some("--no-external-skills"));
+        assert_eq!(tail[4].to_str(), Some("--json"));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/fixture-home")));
     }
 
     #[test]

@@ -204,7 +204,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(install()).toMatchObject({ status: 0 });
     expect(rh()).toBe("0.46.0");
     expect(realpathSync(link)).toBe(realpathSync(join(target, "rh")));
-    expect(calls()).toContain("0.46.0 install --no-external-skills");
+    expect(calls()).toContain("0.46.0 install --clean-reinstall --no-external-skills");
     const first = snapshot();
 
     mkdirSync(join(home, ".repo-harness"));
@@ -217,6 +217,15 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(snapshot()).toEqual(first);
     const saved = /Previous Desktop preserved at (.*)/.exec(second.output)![1]!;
     expect(JSON.parse(readFileSync(join(saved, "rh/package.json"), "utf8")).version).toBe("0.46.0");
+  }, 60_000);
+
+  test("a pre-floor installation invokes the trusted clean reinstall instead of update", () => {
+    mkdirSync(join(home, ".repo-harness"));
+    writeFileSync(join(home, ".repo-harness/install-state.json"), JSON.stringify({ protocol: 5, core: { version: "0.45.0" } }));
+    stageApp("0.47.0");
+    const result = install();
+    expect(result.status, result.output).toBe(0);
+    expect(calls()).toContain("0.47.0 install --clean-reinstall --no-external-skills");
   }, 60_000);
 
   test("refuses an archive that holds another version than the release", () => {
@@ -356,7 +365,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       for (let count = 1; count < LIMIT && !done; count++) {
         writeFileSync(join(home, "fail"), "install");
         const stopped = stopAfter(count);
-        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --no-external-skills`);
+        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --clean-reinstall --no-external-skills`);
         done = stopped.ended;
         if (done) {
           expect(stopped.output).toContain("Desktop CLI failed: install");
@@ -387,7 +396,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         if (part === "rollback") writeFileSync(join(home, "fail"), "install");
         done = stopAfter(count).ended;
         rmSync(join(home, "fail"), { force: true });
-        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --no-external-skills`);
+        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --clean-reinstall --no-external-skills`);
         if (phase() !== null && (part === "installation" || inRollback)) {
           stops += 1;
           const label = `stop ${count} in ${phase()}`;

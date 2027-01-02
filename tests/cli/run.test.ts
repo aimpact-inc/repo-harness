@@ -426,7 +426,7 @@ describe("run command", () => {
 
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("Helpers:");
-    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code A-K from assets\/plan-map\.json/);
+    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code from assets\/plan-map\.json/);
     expect(res.stdout).toContain("Planning & execution:");
     expect(res.stdout).not.toMatch(/new-spec|cutover-closure|decision-trail|evidence-gc/);
     expect(res.stdout).toContain("Verification & maintenance:");

@@ -1,8 +1,6 @@
 import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncReturns } from 'child_process';
 import { createInterface } from 'readline';
 import type { BoardLiveChildParentsResultV1 } from '../../core/board/board-contract';
-import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/seats-dispatch/capacity';
-import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { isRemoteHcAddress } from '../../core/terminal/hc-address';
@@ -715,77 +713,6 @@ export function hcReadLocalLiveTerminals(options: HerdrCoreOptions = {}): HcLoca
     });
   }
   return terminals;
-}
-
-/**
- * Read-only Herdr inventory for the capacity snapshot (#3976). Runs one `hc connect` `terminal.list` RPC first and
- * invokes `readSpaceNames` only after it succeeds so unavailable `hc` returns `null` without calling `herdr-app`.
- */
-export function hcReadCapacityObservation(
-  options: HerdrCoreOptions,
-  allowedMachineAliases: readonly string[],
-  readSpaceNames: () => ReadonlyMap<string, string>,
-): CapacityHerdrObservationInput | null {
-  let list: Record<string, unknown>;
-  try {
-    list = hcConnect('terminal.list', { all: false }, options);
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return null;
-    throw error;
-  }
-
-  const machines: CapacityHerdrMachineInput[] = [];
-  if (Array.isArray(list.machines)) {
-    for (const entry of list.machines) {
-      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
-      machines.push({ name: entry.name, online: entry.state === 'connected' });
-    }
-  }
-
-  const allowedMachines = new Set(allowedMachineAliases);
-  const spaceNamesById = readSpaceNames();
-
-  const workers: CapacityHerdrWorkerInput[] = [];
-  if (!Array.isArray(list.terminals)) return { machines, workers, local_inventory_complete: false };
-  let localInventoryComplete = true;
-  for (const row of list.terminals) {
-    if (!isRecord(row) || !isString(row.address)) {
-      localInventoryComplete = false;
-      continue;
-    }
-    const terminalAddress = row.address;
-    const separator = terminalAddress.indexOf('/');
-    const machine = separator === -1 ? null : terminalAddress.slice(0, separator);
-    if (machine !== null && !allowedMachines.has(machine)) continue;
-    if (!isHcAddress(terminalAddress.slice(separator + 1)) || (row.state !== 'live' && row.state !== 'finished')) {
-      if (machine === null) localInventoryComplete = false;
-      continue;
-    }
-    if (row.state === 'finished') continue;
-    let detail: HcTerminal;
-    try {
-      detail = ownedTerminal(row, value => value === terminalAddress);
-    } catch (error) {
-      if (!(error instanceof HerdrCoreError)) throw error;
-      if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
-      continue;
-    }
-    if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
-    const seat = detail.labels[RH_LABEL.seat];
-    if (seat === undefined || !isWorkerSeat(seat)) continue;
-    const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
-    workers.push({
-      machine,
-      ...(machine === null ? { address: detail.address, repository_id: detail.labels[RH_LABEL.repository] } : {}),
-      space_id: spaceId,
-      space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
-      issue: detail.labels[RH_LABEL.issue] ?? null,
-      status: detail.status?.state ?? null,
-      status_ms: detail.status_ms ?? null,
-    });
-  }
-
-  return { machines, workers, local_inventory_complete: localInventoryComplete };
 }
 
 /** One machine that this core has added, and the live repo-harness seats on it. */
