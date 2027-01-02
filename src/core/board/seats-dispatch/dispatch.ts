@@ -6,7 +6,7 @@ import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
 import { effectiveSeatConfig, namedSeatBlock, seatAccount, selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteOptions } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatConfigV1, type SeatId, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
-import { closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
+import { issueClaim, newestProtocolComment, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
 
 /** Dispatch (#2004): which sub-issues are ready and which seat each one gets. Planning writes nothing. */
 const CLAIM_HEADER = 'repo-harness issue claim';
@@ -87,8 +87,6 @@ export interface DispatchPlanV1 {
   readonly units: readonly (readonly number[])[];
   /** Live worker seats that carry this parent's label before this dispatch. */
   readonly live_workers: number;
-  readonly coordinator: string | null;
-  readonly parent_comments_truncated: boolean;
   readonly decisions: readonly DispatchDecisionV1[];
 }
 
@@ -121,14 +119,6 @@ function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardComm
     if (error instanceof PlanBlockError) throw new DispatchError(error.message);
     throw error;
   }
-}
-
-function claimOrder(a: BoardCommentV1, b: BoardCommentV1): number {
-  const time = a.created_at.localeCompare(b.created_at);
-  if (time !== 0) return time;
-  const aId = commentId(a.url) ?? a.url;
-  const bId = commentId(b.url) ?? b.url;
-  return aId.length - bId.length || aId.localeCompare(bId);
 }
 
 /** Claimed: the newest claim is active, or the comments are cut and a claim cannot be ruled out. */
@@ -244,21 +234,13 @@ function issueTier(labels: readonly string[]): BoardTier | null {
   }
 }
 
-/** The words of the refusal of a dispatch without a coordinator; the PM chat posts its claim on them. */
-export const NO_COORDINATOR_CLAIM = 'has no active coordinator claim';
-
-export function missingDispatchCoordinator(plan: DispatchPlanV1): boolean {
-  return plan.coordinator === null && plan.decisions.some(decision => decision.action === 'dispatch');
-}
-
 export type NextDispatchV1 =
   | { readonly parent: number; readonly unit: readonly number[] }
-  | { readonly parent: number; readonly unit: null; readonly reason: DispatchSkipReason | 'plan_absent' | 'plan_unavailable' | 'no_coordinator' | 'no_eligible_unit' };
+  | { readonly parent: number; readonly unit: null; readonly reason: DispatchSkipReason | 'plan_absent' | 'plan_unavailable' | 'no_eligible_unit' };
 
 /** Only a recorded plan can supply a next unit. Dispatch itself also supports parents without a plan. */
 export function nextDispatchUnit(parent: number, plan: DispatchPlanV1): NextDispatchV1 {
   if (plan.plan_comment_url == null) return { parent, unit: null, reason: 'plan_absent' };
-  if (missingDispatchCoordinator(plan)) return { parent, unit: null, reason: 'no_coordinator' };
   const unit = plan.units[0];
   if (unit !== undefined) return { parent, unit };
   const skipped = plan.decisions.find(entry => entry.action === 'skip' && entry.reason !== 'closed');
@@ -272,12 +254,6 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   const bundle = input.bundle ?? null;
   const earlyStart = input.earlyStart === true && bundle !== null;
   const { comment: planComment, plan } = planCommentOf(parent);
-  const comments = parent.parent.comments;
-  const closed = closedClaimUrls(comments);
-  const claims = protocolComments(comments, CLAIM_HEADER)
-    .filter(comment => field(comment.body, 'Role') === 'coordinator' && field(comment.body, 'Status') === 'active');
-  const coordinator = claims.filter(claim => !closed.has(claim.url) && !claims.some(next =>
-    field(next.body, 'Prior claim') === claim.url && claimOrder(claim, next) < 0)).sort(claimOrder)[0];
   const parentLabel = String(parent.parent.number);
   const counts = parentWorkerCounts(
     input.terminals.map(({ state, status, execution_slot, labels }) => ({ state, status, execution_slot, seat: labels.seat, parent: labels.parent ?? null })),
@@ -416,8 +392,6 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     bundle,
     units: Object.freeze(ready),
     live_workers: counts.live,
-    coordinator: coordinator?.url ?? null,
-    parent_comments_truncated: comments.truncated,
     decisions: Object.freeze(decisions),
   });
 }

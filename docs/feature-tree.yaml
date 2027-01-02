@@ -658,6 +658,26 @@ needs:
         package: repo-harness-desktop
       - id: dispatch-many
         name: "一次派活给多个 agent"
+        story: "负责人让 PM 在已登记项目中并行派遣 Worker 和 Reviewer，终端由 Herdr Core 启动和停止，不必打开外部 Herdr.app；项目内协作仍使用 PM、BBS 和信箱。"
+        scenarios:
+          - id: core-headless-dispatch
+            name: "不打开外部应用也能并行派工"
+            given: "本机 Herdr Core 可用，项目和多个 Worker 或 Reviewer 的工作范围已确认，外部 Herdr.app 没有打开或没有可用分组"
+            when: "PM 或负责人按各自任务派遣这些执行者"
+            then: "Herdr Core 在对应工作目录启动实际终端，派工与已确认启动的事实分开显示；没有外部视图不阻断正常派工"
+          - id: core-start-unknown
+            name: "未知启动不重复派遣"
+            given: "一次启动请求可能已交给 Herdr Core，但没有可核实的启动结果"
+            when: "PM 或负责人查看或尝试继续该任务"
+            then: "明确显示启动结果待核对并保留现有任务认领，不重复启动执行者或切换到第二套启动路径"
+          - id: core-stop-unverified
+            name: "终端停止后仍有实际执行者时保留现场"
+            given: "已通过 Herdr Core 请求停止对应终端，但实际执行进程仍可观察到，或回收结果不可核实"
+            when: "PM 核对这件任务能否收尾"
+            then: "如实显示清理待完成，保留任务归属证据和工作目录，直至证实已回收；不另用 RH 进程控制补杀，也不把停止或视图关闭当作任务完成"
+        excludes:
+          - "另建 Herdr 之外的终端进程控制链或把外部 Herdr.app 当作启动前置条件"
+          - "把项目内 PM、BBS 和信箱协作改走 Herdr Messenger"
       - id: agent-mail
         name: "agent 之间互相发消息"
         story: "同一项目的 agent 可以不经 PM 中转直接交流真实发现，PM 也能查阅同一项目的 BBS。"

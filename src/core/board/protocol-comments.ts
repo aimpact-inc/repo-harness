@@ -145,7 +145,8 @@ function bundleOf(body: string, issue: number | null): readonly number[] | null 
  * A claim whose `Issues:` line does not parse or omits `issue` is `unknown`: no reader can tell which issues it holds. `issue` is null for a parent thread.
  */
 export function issueClaim(page: BoardCommentPageV1, issue: number | null): IssueClaimV1 {
-  const claim = newestProtocolComment(page, CLAIM_HEADER);
+  // A retired parent coordinator record is never a live writer reservation.
+  const claim = newestProtocolComment(page, CLAIM_HEADER, comment => field(comment.body, 'Role') !== 'coordinator');
   if (claim === null) return page.truncated ? { status: 'unknown' } : { status: 'none' };
   if (closedClaimUrls(page).has(claim.url)) return { status: 'none' };
   const bundle = bundleOf(claim.body, issue);

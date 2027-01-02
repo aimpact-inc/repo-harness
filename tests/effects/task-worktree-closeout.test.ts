@@ -4,9 +4,10 @@ import { join } from 'path';
 import { spawn, type ChildProcess } from 'child_process';
 import { mockOfflineHerdr, writeOfflineTaskAgent } from '../helpers/engineer-runtime-fixture';
 import { commitAll, initGitRepo, run, tmpWorkspaceIn } from '../helpers/repo-fixture';
-import { cleanupTaskWorktree } from '../../src/effects/terminal/runtime-closeout';
+import { cancelTaskAgent, cleanupTaskWorktree } from '../../src/effects/terminal/runtime-closeout';
 import { releaseClosedWorktreeMarker, removeExactWorktree } from '../../src/effects/state/coordination-worktree-topology';
 import { writeControlledWorktreeProcessesConfig } from '../helpers/controlled-worktree-processes';
+import { taskSessionDirectory } from '../../src/effects/terminal/task-session-record';
 import { processIdentity } from '../../src/effects/terminal/task-session-io';
 import { HerdrCoreError } from '../../src/effects/terminal/herdr-core';
 
@@ -123,6 +124,28 @@ test.skipIf(process.platform === 'win32')('Core-only closeout reports a stubborn
     // Dispose only the exact synthetic child created by this test.
     if (processIdentity(survivor.pid) === survivor.identity) process.kill(survivor.pid, 'SIGKILL');
   }
+});
+
+test.each(['binding', 'intent', 'provider-created', 'unbound intent'])('retired terminal %s refuses cleanup without touching live ownership or records', async part => {
+  const f = await fixture();
+  const dir = taskSessionDirectory(f.root, f.binding.task, f.binding.role);
+  const name = part === 'unbound intent' ? 'intent' : part;
+  const path = join(dir, name + '.json');
+  const old = { ...JSON.parse(readFileSync(path, 'utf8')), runtime: 'terminal' };
+  writeFileSync(path, JSON.stringify(old));
+  if (part === 'unbound intent') rmSync(join(dir, 'binding.json'));
+  const bytes = readFileSync(path, 'utf8');
+  const marker = join(f.checkout, '.ai/harness/active-worktree');
+  await expect(cancelTaskAgent(f.root, f.binding.task, f.binding.role)).rejects.toThrow('task_agent_terminal_record_retired');
+  await expect(cleanupTaskWorktree(f.root, f.checkout)).rejects.toThrow('task_agent_terminal_record_retired');
+  expect(readFileSync(path, 'utf8')).toBe(bytes);
+  expect(existsSync(join(dir, 'close-intent.json'))).toBe(false);
+  expect(existsSync(join(dir, 'closed.json'))).toBe(false);
+  expect(existsSync(marker)).toBe(true);
+  expect(existsSync(f.checkout)).toBe(true);
+  expect(processIdentity(f.binding.provider.pid)).toBe(f.binding.provider.identity);
+  expect(f.spies.hcKill.mock.calls).toHaveLength(0);
+  expect(f.spies.hcRm.mock.calls).toHaveLength(0);
 });
 
 test('owner closeout retains ignored local data and succeeds after the file is cleared', async () => {

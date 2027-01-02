@@ -47,7 +47,7 @@ Before non-trivial design or edits, complete P1/P2/P3:
 
 - By default, you own the repo's shape and maintenance, unless repo rules or the user say otherwise (e.g., an upstream contribution).
 - Refactor when it makes the code better: remove duplication, replace a structure that blocks the change, and rewrite older model-written code instead of adding to it. Do not copy a duplicate or add a layer on top of messy code.
-- The current Work Intent owns scope and observable behavior. Internal optimization preserves the active public contract; an authorized rebuild replaces the old chain. In multi-seat work, a refactor that reaches files that another seat owns goes through the project coordinator first (one writer per file).
+- The current Work Intent owns scope and observable behavior. Internal optimization preserves the active public contract; an authorized rebuild replaces the old chain. In multi-seat work, a refactor that reaches files that another seat owns goes through the project PM first (one writer per file).
 
 ## No Compatibility Fallbacks in Product Code
 

@@ -52,7 +52,7 @@ async function start() {
     return url;
   };
   const writer=(issue:number,bind=true,bundle?:readonly number[])=>{
-    const url=post(issue,['repo-harness issue claim','Status: active','Role: writer','Branch: fixture', 'Coordinator: fixture',
+    const url=post(issue,['repo-harness issue claim','Status: active','Role: writer','Branch: fixture',
       ...(bundle?[`Issues: ${bundle.map(n=>`#${n}`).join(', ')}`]:[])].join('\n'));
     if(bind)mailbox.registerAssignment({repository_id:'1',thread_id:`issue:${bundle?.[0]??issue}`,role:'worker',assignment_id:randomUUID(),
       session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
@@ -129,8 +129,11 @@ const order = {
   number: 7, work_intent: 'feature' as const, goal: { text: 'Keep a thought for later.', source: `${REPO}/issues/41` }, limits: [{ text: 'P2: only the PM writes.', source }],
   done_when: [{ text: 'A pinned note is on the page after a restart.', source }], modules: ['desktop.direction'],
 };
+const startedReceipt = (h: Awaited<ReturnType<typeof start>>) => ok(JSON.stringify({
+  kind:'repo-harness.dispatch-result',text:'#7 started on worker-a: normal\n',started:[{issue:7,seat:'worker-a',claim_url:h.writer(7,false)}],
+}));
 const dispatched = (h: Awaited<ReturnType<typeof start>>) => {
-  h.world.rh = argv => ok(argv.includes('--dry-run') ? '#7 ready on worker-a: normal\n' : argv[1] === 'dispatch' ? '#7 started on worker-a: normal\n' : '');
+  h.world.rh = argv => argv.includes('--dry-run') ? ok('#7 ready on worker-a: normal\n') : startedReceipt(h);
   return h.use('dispatch_issue', order);
 };
 
@@ -206,9 +209,10 @@ test('verified project leaf labels are created and read back, preserve unrelated
   await h.use('change_issue',{number:7,tier:'medium'});
   expect(h.world.issues.get(7)?.labels).toEqual(['bug','feature:notes','tier:medium']);
   await dispatched(h);
-  expect(h.comments(7).at(-1)).toContain('Keep notes (feature:notes');
-  expect(h.comments(7).at(-1)).toContain('Given A saved note, when I return, then It is visible');
-  expect(h.comments(7).at(-1)).toContain('Out of scope: Release');
+  const brief=h.comments(7).filter(body=>body.startsWith('**Instruction from the PM**')).at(-1);
+  expect(brief).toContain('Keep notes (feature:notes');
+  expect(brief).toContain('Given A saved note, when I return, then It is visible');
+  expect(brief).toContain('Out of scope: Release');
   h.world.omitFeatureOnCreate = true;
   expect(JSON.parse((await h.use('create_issue',{title:'Notes again',body:'Goal.',feature_id:'notes'})).said)).toMatchObject({created:99,incomplete:'The feature label was not confirmed on the new issue.'});
 });
@@ -238,18 +242,25 @@ test('PM reads the actual committed model index and one capability through the e
 
 test('a dispatch goes through rh with one issue number, and the instruction is on the issue and in the conversation', async () => {
   const h = await start();
-  const answers = [no('{"message":"#5 has no active coordinator claim; nothing was started"}'), ok('#7 ready on worker-a: normal\n'), ok('#7 started on worker-a: normal\n')];
-  h.world.rh = () => answers.shift()!;
+  h.world.rh = argv => argv.includes('--dry-run') ? ok('#7 ready on worker-a: normal\n') : startedReceipt(h);
   const { actions } = await h.use('dispatch_issue', { ...order, command: 'rm -rf /', permission_mode: 'bypassPermissions' });
   const plan = ['board', 'dispatch', '--parent', '5', '--issues', '7'];
-  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--dry-run'], [...plan, '--json']]);
-  expect(h.comments(5)).toHaveLength(1);
-  expect(h.comments(5)[0]).toStartWith('repo-harness issue claim\nStatus: active\nRole: coordinator\n');
-  expect(h.comments(5)[0]).toContain('Agent: project-pm, logical Bot (PM chat (rh app))');
-  expect(h.comments(5)[0]).not.toContain('Agent: claude, session');
+  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--json']]);
+  expect(h.comments(5)).toEqual([]);
   const instruction = `**Instruction from the PM**\n\nWork intent: feature\nEvidence focus: Deliver the intended user outcome and verify the named scenarios at the actual user or system boundary.\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
-  expect(h.comments(7)).toEqual([instruction]);
+  expect(h.comments(7)).toHaveLength(2);
+  expect(h.comments(7)[0]).toBe(instruction);
+  expect(h.comments(7)[1]).toContain('Role: writer');
   expect(actions).toEqual([{ kind: 'dispatched', number: 7, url: `${REPO}/issues/7#issuecomment-71`, text: instruction, parent: 5, issues: [] }]);
+});
+
+test('an old coordinator refusal does not create a synthetic claim or retry the dispatch', async () => {
+  const h = await start();
+  h.world.rh = () => no('#5 has no active coordinator claim; nothing was started');
+  expect((await h.use('dispatch_issue', order)).said).toContain('not_started');
+  expect(h.world.argv).toEqual([['board','dispatch','--parent','5','--issues','7','--dry-run']]);
+  expect(h.comments(5)).toEqual([]);
+  expect(h.comments(7)).toEqual([]);
 });
 
 test('the PM specifies one work intent with its evidence focus; neither route nor tier changes', async () => {
@@ -262,7 +273,7 @@ test('the PM specifies one work intent with its evidence focus; neither route no
       if (argv.includes('--dry-run')) return ok('#7 ready on worker-a: normal\n');
       expect(h.comments(7).at(-1)).toContain(`Work intent: ${work_intent}`);
       expect(h.comments(7).at(-1)).toContain(expected);
-      return ok('#7 started on worker-a: normal\n');
+      return startedReceipt(h);
     };
     expect(JSON.parse((await h.use('dispatch_issue', { ...order, work_intent })).said).started).toBe(7);
     expect(h.world.issues.get(7)?.labels).toEqual(['bug', 'tier:low']);
@@ -298,6 +309,54 @@ test('verified dispatch claim is an operational receipt, not an unknown or task 
   expect(turn.state).toBe('completed');
   expect(turn.effect_status).toBeUndefined();
   expect(readPmToolEffects(h.id, turn.turn_id, h.env)).toEqual({ kind: 'resolved', references: [`${REPO}/issues/7#issuecomment-71`, claim] });
+});
+
+test('success-looking dispatch text without the exact typed worker receipt stays unknown and cannot be replayed', async () => {
+  const text = '#7 started on worker-a: normal\n';
+  const claim = `${REPO}/issues/7#issuecomment-72`;
+  const exact = {issue:7,seat:'worker-a',claim_url:claim};
+  const typed = (started:unknown) => ok(JSON.stringify({kind:'repo-harness.dispatch-result',text,started}));
+  const cases = [
+    ok(text), ok('{"kind":"repo-harness.dispatch-result",broken'),
+    typed([]),typed([{issue:7,seat:'worker-a'}]),typed([{...exact,issue:8}]),
+    typed([{...exact,claim_url:`${REPO}/issues/8#issuecomment-72`}]),
+    typed([{...exact,claim_url:`${REPO}/issues/7#issuecomment-0`}]),
+    typed([{...exact,claim_url:claim+'evil'}]),typed([{...exact,claim_url:'https://github.com/other/repo/issues/7#issuecomment-72'}]),
+    typed([{...exact,seat:'gatekeeper'}]),typed([exact,exact]),no('lost runtime response',text),
+  ];
+  for (const outcome of cases) {
+    const h = await start();
+    h.world.rh = argv => argv.includes('--dry-run') ? ok('#7 ready on worker-a: normal\n') : outcome;
+    const turn = await h.turn(async call => {
+      const result=JSON.parse(await call('dispatch_issue',order));
+      expect(result).toMatchObject({dispatch_state:'unknown',instruction:`${REPO}/issues/7#issuecomment-71`,effect_status:'unknown'});
+      expect(result.started).toBeUndefined();
+      expect(result.detail).toContain('not confirmed');
+      expect(result.next_action).toContain('before retrying');
+      expect(await call('dispatch_issue',order)).toContain('reconcile_required');
+      return 'Read the actual worker claim.';
+    });
+    expect(turn.state).toBe('failed');
+    expect(turn.actions).toEqual([]);
+    expect(turn.effect_status).toBe('unknown');
+    expect(h.world.argv).toEqual([['board','dispatch','--parent','5','--issues','7','--dry-run'],['board','dispatch','--parent','5','--issues','7','--json']]);
+    expect(h.comments(5)).toEqual([]);
+    expect(h.comments(7)).toHaveLength(1);
+    expect(readPmToolEffects(h.id,turn.turn_id,h.env)).toEqual({kind:'unknown',references:[`${REPO}/issues/7#issuecomment-71`]});
+  }
+});
+
+test('a proved not-submitted native attempt preserves only the instruction receipt', async () => {
+  const h=await start();
+  h.world.rh=argv=>argv.includes('--dry-run')?ok('#7 ready on worker-a: normal\n'):{...no('runtime unavailable before submission'),not_submitted:true as const};
+  const turn=await h.turn(async call=>{
+    expect(JSON.parse(await call('dispatch_issue',order))).toMatchObject({dispatch_state:'not_started',instruction:`${REPO}/issues/7#issuecomment-71`});
+    return 'The instruction is recorded; a worker did not start.';
+  });
+  expect(turn.actions).toEqual([]);
+  expect(turn.effect_status).toBeUndefined();
+  expect(h.comments(7)).toHaveLength(1);
+  expect(readPmToolEffects(h.id,turn.turn_id,h.env)).toEqual({kind:'resolved',references:[`${REPO}/issues/7#issuecomment-71`]});
 });
 
 test('a partially created issue records the known receipt, refuses duplicate retry and remains unknown', async () => {

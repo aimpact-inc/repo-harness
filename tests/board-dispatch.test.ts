@@ -806,16 +806,25 @@ test('a start for another machine names this machine in the claim and lets the w
   expect(task).toContain('rh mail send-pm');
 });
 
-test('dispatch writes the earliest active coordinator claim URL', async () => {
+test('a historical parent coordinator claim never becomes current worker authority', async () => {
   const parent = read([issue(1)]);
-  const newer = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');
-  const released = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T12:00:00Z');
-  const status = comment(`repo-harness issue claim status\nClaim: ${released.url}\nStatus: released`, '2026-11-09T13:00:00Z');
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, newer, released, status] } } } });
-  let body = '';
-  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; } });
-  await executeDispatch(plan, context, run.base);
-  expect(body).toContain(`\nCoordinator: ${coordinator.url}\n`);
+  const run = ports();
+  const bodies: string[] = [];
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
+  expect(Object.hasOwn(plan, 'coordinator')).toBe(false);
+  expect(await executeDispatch(plan, context, {...run.base, comment: (_issue, body) => { bodies.push(body); return 'claim'; }})).toHaveLength(1);
+  expect(bodies[0]).toContain('Role: writer');
+  expect(bodies[0]).not.toContain('Coordinator:');
+  expect(bodies[0]).not.toContain(coordinator.url);
+});
+
+test('a retired parent claim cannot reserve a current child or hide its real writer claim', () => {
+  const old = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');
+  const writer = comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: work-1', '2026-11-09T10:00:00Z');
+  expect(issueClaim(withComments(old).comments, 1)).toEqual({status:'none'});
+  expect(issueClaim(withComments(writer, old).comments, 1)).toMatchObject({status:'active',role:'writer',url:writer.url});
+  const plan = planDispatch({seats:FIXED_SEATS,quota:NORMAL,terminals:[],parent:read([issue(1, withComments(old))],4,[1])});
+  expect(reasons(plan)).toEqual(['1:dispatch']);
 });
 
 test('the claim names the model from the context; a seat with no model writes no Model line', async () => {
@@ -838,35 +847,22 @@ test('the claim names the model from the context; a seat with no model writes no
   }
 });
 
-test('dispatch refuses before any writes without an active coordinator claim', async () => {
+test('manual dispatch and the next plan unit start without any coordinator claim', async () => {
   const parent = read([issue(1)]);
-  const status = comment(`repo-harness issue claim status\nClaim: ${coordinator.url}\nStatus: released`);
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, status] } } } });
-  const run = ports();
-  await expect(executeDispatch(plan, context, run.base)).rejects.toThrow(/no active coordinator claim/);
-  expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'no_coordinator' });
-  expect(run.calls).toEqual([]);
-});
-
-test('a released successor does not reactivate its predecessor; dry run reports truncated comments', async () => {
-  const parent = read([issue(1)]);
-  const successor = comment(`repo-harness issue claim\nStatus: active\nRole: coordinator\nPrior claim: ${coordinator.url}`, '2026-11-09T11:00:00Z');
-  const status = comment(`repo-harness issue claim status\nClaim: ${successor.url}\nStatus: released`, '2026-11-09T12:00:00Z');
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: true, comments: [...parent.parent.comments.comments, successor, status] } } } });
-  const run = ports();
-  for (const dry_run of [false, true]) {
-    await expect(executeDispatch(plan, { ...context, dry_run }, run.base)).rejects.toThrow(/no active coordinator claim.*older parent comments were not read/);
+  const released = comment(`repo-harness issue claim status\nClaim: ${coordinator.url}\nStatus: released`);
+  for (const comments of [
+    { truncated: false, comments: [comment(planBody(4))] },
+    { truncated: true, comments: [comment(planBody(4)), coordinator, released] },
+  ]) {
+    const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments } } });
+    expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: [1] });
+    const dry = ports();
+    expect(await executeDispatch(plan, {...context,dry_run:true}, dry.base)).toEqual([]);
+    expect(dry.calls).toEqual([]);
+    const run = ports();
+    expect(await executeDispatch(plan, context, run.base)).toHaveLength(1);
+    expect(run.calls).toEqual(['worktree 1', 'comment 1: repo-harness issue claim Status: active', 'tab /tmp/wt-1']);
   }
-  expect(run.calls).toEqual([]);
-});
-
-test('coordinator ties use comment IDs and a handoff selects the successor', () => {
-  const parent = read([issue(1)]);
-  const first = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-9' };
-  const second = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-10' };
-  const selected = (claims: BoardCommentV1[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [comment(planBody(4)), ...claims] } } } }).coordinator;
-  expect(selected([second, first])).toBe(first.url);
-  expect(selected([first, { ...second, body: `${second.body}\nPrior claim: ${first.url}` }])).toBe(second.url);
 });
 
 test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
@@ -2016,7 +2012,6 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
       { issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-11' },
       { issue: 4184, url: 'https://github.com/o/r/issues/4184#issuecomment-12' },
     ],
-    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
     plan: {
       protocol: 3 as const,
       kind: 'repo-harness.plan' as const,
@@ -2777,7 +2772,6 @@ test('dispatch-input validates comment authority, AST verification extraction wi
     tier: 'medium',
     branch: 'feat/4183',
     claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
-    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
     plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
     parent_comments: {
       truncated: false,
@@ -2850,10 +2844,10 @@ test('dispatch-input validates comment authority, AST verification extraction wi
     adr_paths: [],
   });
 
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:00:00Z (https://github.com/o/r/issues/4180#issuecomment-20)');
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:01:00Z (https://github.com/o/r/issues/4180#issuecomment-21)');
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:02:00Z (https://github.com/o/r/issues/4183#issuecomment-30)');
-  expect(doc).toContain('- [scope change] [coordinator authority unverified] 2026-12-09T01:07:00Z (https://github.com/o/r/issues/4183#issuecomment-35)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:00:00Z (https://github.com/o/r/issues/4180#issuecomment-20)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:01:00Z (https://github.com/o/r/issues/4180#issuecomment-21)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:02:00Z (https://github.com/o/r/issues/4183#issuecomment-30)');
+  expect(doc).toContain('- [scope change] [PM authority unverified] 2026-12-09T01:07:00Z (https://github.com/o/r/issues/4183#issuecomment-35)');
   expect(doc).not.toContain('missing required Re/Why/Applies to');
   expect(doc).not.toContain('unrelated bundle');
   expect(doc).not.toContain('malformed without protocol fields');
