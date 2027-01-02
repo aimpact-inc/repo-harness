@@ -560,7 +560,7 @@ describe("Sidebar", () => {
       if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{
         repository_id:path.includes(FIRST)?"101":"202",pm_id:"pm",thread_id:"main",registered_workers:null,
         entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,
-        mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}
+        mailbox_route:{state:"logical_active"}
       },approvals:[]})};
       if(path.endsWith("/messages"))return {status:200,body:JSON.stringify({protocol:1,kind:"operator_pm_chat_accepted",turn_id:request.request_id})};
       return {status:503,body:"{}"};
@@ -619,7 +619,7 @@ describe("Sidebar", () => {
       if(path.includes("/architecture/repairs")) oldRepairWrites.push(path);
       if(!path.includes("/pm-chat/"))return null;
       writes.push(path);
-      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}},approvals:[]})};
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active"}},approvals:[]})};
       return {status:503,body:"{}"};
     }});
     await app.press(`id:rail-project-${FIRST}-pm`);

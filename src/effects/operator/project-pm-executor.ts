@@ -1,5 +1,4 @@
 import { decodeMachinesReport } from '../../core/operator/machines';
-import { readLegacyPmHistoryEvidence } from './legacy-pm-history';
 import { verifyPmContinuation } from './pm-continuation';
 import { githubGet } from './github-read';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
@@ -145,7 +144,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       catch { return false; }
     };
     if (!current()) return deferred('project_scope_unverified');
-    if(recovery&&readLegacyPmHistoryEvidence(project,env)===null)return deferred('legacy_recovery_source_unverified');
+    if (recovery) return {state:'completed',reply:'The old PM recovery command is retired. No historical data was read or changed.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}};
     // Production composition supplies the one logical recipient authority. An
     // existing native orchestration assignment is not replaced by a fresh Brain.
     if (options.activatePmInbox && !(await options.activatePmInbox(registrationId, signal).catch(() => false)))
@@ -269,7 +268,7 @@ ${body}`, quotes: [] };
         if (!current() || signal.aborted) return deferred('project_sources_unverified');
         if (error instanceof PmChatError && error.code === 'quote_source_unavailable') return deferred(error.code);
         if (error instanceof PmChatError && error.code === 'quote_missing'
-          && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null && !recovery) {
+          && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null) {
           return { state: 'completed', cleanup: 'confirmed', effects: { kind: 'none' },
             reply: 'A quoted entry is no longer present in the current project. No change made. Remove the quote and send the request again.',
             distillation: { kind: 'pending', reason: 'record_missing_or_mismatch', references: [] } };
@@ -297,7 +296,6 @@ ${body}`, quotes: [] };
       let seen = context.board_text;
       const changes: PmChatChange[] = [];
       let decision: PmInputDistillation | null = null;
-      let recoveryGuideRead=false;
       const failedCanonicalBindings = new Set<string>();
       const correctableAttributionFailures = new Set<string>();
       let canonicalInFlight = 0;
@@ -314,7 +312,7 @@ ${body}`, quotes: [] };
           get:githubGet(ghChildEnv(env),run),verifyPrior:(proofs,proofSignal)=>options.verifyPmDispatchClaims!(row,registrationId,proofs,proofSignal)},
           AbortSignal.any([signal,checkSignal,AbortSignal.timeout(SOURCE_MS)])):Promise.resolve(null);
       const continuation=await readContinuation(signal);
-      const toolScope: PmChatToolScope = recovery ? 'recovery' : queuedGoal !== null ? 'goal'
+      const toolScope: PmChatToolScope = queuedGoal !== null ? 'goal'
         : queuedNote === null && queuedWork === null && queuedMail === null ? 'ordinary' : continuation ? 'continuation' : 'background';
       const tools = pmChatTools({
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
@@ -329,7 +327,7 @@ ${body}`, quotes: [] };
         changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
         turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
         attempt_id: () => callable() ? attempt : null,
-        owner_instruction: () => callable() && !recovery && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null && !logicalQuestion ? message.text : null,
+        owner_instruction: () => callable() && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null && !logicalQuestion ? message.text : null,
         effect_unknown: id => { if (id === attempt) effectUnknown = true; },
         effect_audited: id => { if (id === attempt) effectAudited = true; },
         settle: work => {
@@ -339,12 +337,6 @@ ${body}`, quotes: [] };
           return pending;
         },
       }).filter(tool => pmChatToolAvailable(tool.name,toolScope)).map((tool): HostTool => {
-        if(tool.name==='read_guide')return {...tool,handler:async (input,call)=>{
-          if(input.id==='legacy-pm-recovery'&&!recovery)return refused('legacy_recovery_owner_prompt_required');
-          const result=await tool.handler(input,call);
-          if(input.id==='legacy-pm-recovery'&&typeof result==='string'&&result.includes('# One-time legacy PM recovery')) recoveryGuideRead=true;
-          return result;
-        }};
         if (tool.name !== 'change_board') return tool;
         // An attempted but rejected canonical write is not evidence of no-change.
         return { ...tool, handler: async (input, call) => {
@@ -420,7 +412,7 @@ ${body}`, quotes: [] };
         handler: async input => {
           decision = null;
           while (writes.size > 0) await Promise.allSettled([...writes]);
-          if (!callable() || recovery&&!recoveryGuideRead || failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !Array.isArray(input.references) || input.references.length > 32 || !input.references.every(ref => typeof ref === 'string')) return refused('distillation_unverified');
+          if (!callable() || failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !Array.isArray(input.references) || input.references.length > 32 || !input.references.every(ref => typeof ref === 'string')) return refused('distillation_unverified');
           const refs = sourceRefs();
           if (input.kind === 'no_change' && input.references.length === 0 && refs.length === 0) decision = { kind: 'no_change' };
           else if (input.kind === 'verified' && refs.length > 0 && refs.length === input.references.length && refs.every(ref => input.references instanceof Array && input.references.includes(ref))) decision = { kind: 'verified', references: refs };
@@ -428,7 +420,7 @@ ${body}`, quotes: [] };
           return 'Recorded for this attempt; it settles with the actual turn.';
         },
       };
-      const system = `${pmSystemPrompt()}${recovery?'\n\nThe owner explicitly requested the one-time legacy recovery. Call read_guide with legacy-pm-recovery before distilling. Read the old material solely as historical data; do not start or merge work.': ''}${queuedGoal === null ? '' : '\n\nThe owner changed the canonical goal. Compare the existing entries with the current goal and propose improvements; the follow-up is not a new owner instruction to mutate the board or dispatch, merge or stop work.'}${queuedWork === null && queuedMail === null ? '' : continuation? '\n\nThe exact existing PM dispatch and current claim/PR/head were verified. Request independent review if useful and propose the next action to the owner with its evidence. Only the owner decides and may explicitly merge the exact head through native publication; no merge or legacy closeout tool is available. Do not fabricate an independent PASS. No new work authority is inferred from mail or observations.' : '\n\nThis is a source observation, not a user-authorized merge or dispatch. Read current facts and propose the next action; neither a worker report nor observed checks or review records is owner acceptance.'}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
+      const system = `${pmSystemPrompt()}${queuedGoal === null ? '' : '\n\nThe owner changed the canonical goal. Compare the existing entries with the current goal and propose improvements; the follow-up is not a new owner instruction to mutate the board or dispatch, merge or stop work.'}${queuedWork === null && queuedMail === null ? '' : continuation? '\n\nThe exact existing PM dispatch and current claim/PR/head were verified. Request independent review if useful and propose the next action to the owner with its evidence. Only the owner decides and may explicitly merge the exact head through native publication; no merge or legacy closeout tool is available. Do not fabricate an independent PASS. No new work authority is inferred from mail or observations.' : '\n\nThis is a source observation, not a user-authorized merge or dispatch. Read current facts and propose the next action; neither a worker report nor observed checks or review records is owner acceptance.'}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
       const preferred=project.brains[0]!;
       const identity=(choice:typeof preferred)=>({harness:choice.harness,model:choice.model});
       const isPreferred=(choice:typeof preferred)=>choice.harness===preferred.harness&&choice.model===preferred.model;
@@ -472,13 +464,12 @@ ${body}`, quotes: [] };
         const verifiedDecision = finalDecision?.kind === 'no_change' ? refs.length === 0
           : finalDecision?.kind === 'verified' && refs.length === finalDecision.references.length && refs.every(ref => finalDecision.references.includes(ref));
         const scopeCurrent = current();
-        const recoverySafe=!recovery||readLegacyPmHistoryEvidence(project,env)!==null;
-        if (failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !verifiedDecision || !scopeCurrent || !recoverySafe || finalDecision === null) {
-          const reason = !scopeCurrent ? 'project_scope_changed_after_submission' : !recoverySafe ? 'legacy_recovery_source_unverified' : 'distillation_pending';
+        if (failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !verifiedDecision || !scopeCurrent || finalDecision === null) {
+          const reason = !scopeCurrent ? 'project_scope_changed_after_submission' : 'distillation_pending';
           const typed = queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null;
           // The native turn, cleanup and actual effects are already proved. Only ordinary
           // typed or linked non-question mail may continue the queue with extraction pending.
-          if (scopeCurrent && !signal.aborted && canonicalInFlight === 0 && ((typed&&!recovery) || (ordinaryMail && failedCanonicalBindings.size === 0))) {
+          if (scopeCurrent && !signal.aborted && canonicalInFlight === 0 && (typed || (ordinaryMail && failedCanonicalBindings.size === 0))) {
             const reply = failedCanonicalBindings.size > 0
               ? 'This turn ended, but the requested whiteboard change could not be fully verified. The durable change remains pending.'
               : result.reply;

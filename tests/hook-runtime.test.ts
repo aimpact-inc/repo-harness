@@ -212,7 +212,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
         return JSON.parse(start.stdout).injectSteps[0].systemMessage.systemMessage as string;
       };
       const seat = { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
-      expect(run(seat)).toContain('[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).');
+      expect(run(seat)).toContain('[SeatBrief] The orchestrator seat is retired. Use the project PM Bot.');
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
       const worker = { REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') };
       const workerBrief = run(worker);

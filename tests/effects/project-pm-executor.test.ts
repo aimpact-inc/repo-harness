@@ -216,19 +216,16 @@ test.skipIf(process.platform === 'win32')('the actual PM executor exposes exactl
     { label:'mail', open:()=>fixture(false,false,true), expected:background },
     { label:'ordinary question', open:()=>fixture(false,false,true,false,'ordinary'), expected:[...background,'answer_question'] },
     { label:'restricted question', open:()=>fixture(false,false,true,false,'release'), expected:background },
-    { label:'legacy recovery', open:()=>fixture(false,false,false,false,undefined,false,false,true), expected:background },
   ];
   for (const { label, open, expected } of cases) {
     const f=await open();
     try {
-      if(label==='legacy recovery')expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
       let called=false;
       let callbackError:unknown;
       await f.executor(async brain=>{try{
         called=true;
         expect(brain.tools.map(tool=>tool.name),label).toEqual([...expected,'record_distillation']);
         expect(brain.before_submit?.()).toBe(true);
-        if(label==='legacy recovery')expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
         expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
         return nativeDone;
       }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
@@ -727,7 +724,7 @@ test.skipIf(process.platform === 'win32')('unavailable work audit does not suppr
   }finally{f.close();}
 });
 
-test.skipIf(process.platform === 'win32')('real legacy slot blocks both the project source cycle and typed Brain activation',async()=>{
+test.skipIf(process.platform === 'win32')('historical legacy slot never gates current source cycle or typed Brain activation',async()=>{
   const f=await fixture();
   try{
     f.world.body=pinNote(BOARD_TEXT,{on:'P14',text:'Ask two users.',when:'#12 merged'});
@@ -744,17 +741,11 @@ test.skipIf(process.platform === 'win32')('real legacy slot blocks both the proj
       pmSources:{workers:async ()=>{scans++;return [];},verifyPrior:async ()=>false,admit:()=>false}};
     const cycle=async()=>{const producer=startPmNoteWake(options);try{await producer.settled();}finally{await producer.close();}};
     await cycle();
-    expect(activationChecks).toBe(1);expect(admissions).toBe(0);expect(scans).toBe(0);
+    expect(activationChecks).toBe(1);expect(admissions).toBe(1);expect(scans).toBe(1);
     const run=()=>f.executor(async brain=>{starts++;expect(brain.before_submit?.()).toBe(true);expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');return nativeDone;})(f.row,signal(),f.registration);
-    expect(await run()).toMatchObject({state:'deferred',reason:'pm_logical_inbox_unavailable',cleanup:'confirmed'});
-    expect(starts).toBe(0);expect(f.store.pmInbox(f.scope.repository_id)).toBeNull();
-    expect(f.store.listSlots()).toEqual([slot]);
-    // Clean control uses the existing synthetic slot deletion, never changes a live machine.
-    f.store.deleteSlot(slot.assignment_id,slot.session_id);
-    await cycle();
-    expect(activationChecks).toBe(2);expect(admissions).toBe(1);expect(scans).toBe(1);
     expect(await run()).toMatchObject({state:'completed',cleanup:'confirmed'});
-    expect(starts).toBe(1);
+    expect(starts).toBe(1);expect(f.store.pmInbox(f.scope.repository_id)).not.toBeNull();
+    expect(f.store.listSlots()).toEqual([slot]); // no old evidence converted or erased
   }finally{f.close();}
 });
 
@@ -1029,40 +1020,16 @@ test.skipIf(process.platform==='win32')('typed owner turns have no PM merge or r
   }finally{f.close();}
 });
 
-test.skipIf(process.platform==='win32')('explicit one-time owner recovery loads actual packaged guide and settles without synthetic work authority',async()=>{
+test.skipIf(process.platform==='win32')('old exact recovery request settles without invoking a Brain or reading historical state',async()=>{
   const f=await fixture(false,false,false,false,undefined,false,false,true);
-  try{
-    expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
-    const result=await f.executor(async brain=>{
-      expect(brain.before_submit?.()).toBe(true);
-      expect(brain.system_prompt).toContain('owner explicitly requested the one-time legacy recovery');
-      expect(brain.tools.some(tool=>tool.name==='dispatch_issue'||tool.name==='merge_pull_request')).toBe(false);
-      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toMatchObject({isError:true});
-      expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
-      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
-      return nativeDone;
-    })(f.row,signal(),f.registration);
-    expect(result).toMatchObject({state:'completed',distillation:{kind:'no_change'}});
-    expect(f.store.settlePmInput(f.row,f.row.request_id,f.row.attempt_id!,result)).toBe(true);
-    expect(f.store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBeUndefined();
-  }finally{f.close();}
-});
-
-test.skipIf(process.platform==='win32')('legacy recovery cannot discharge the hold if history becomes unknown after actual native submission',async()=>{
-  const f=await fixture(false,false,false,false,undefined,false,false,true);
-  try{
-    expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
+  try {
     const path=join(operatorStateDir(f.env),'pm-chat',f.registration,'example__pm','turns.json');
-    mkdirSync(join(path,'..'),{recursive:true});
-    const result=await f.executor(async brain=>{
-      expect(brain.before_submit?.()).toBe(true);
-      expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
-      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
-      writeFileSync(path,JSON.stringify([{turn_id:randomUUID(),at,source:'typed',quotes:[],prompt:'old owner input',state:'running',reply:'',tool:null,changes:[]}]));
-      return nativeDone;
-    })(f.row,signal(),f.registration);
-    expect(result).toMatchObject({state:'unknown',reason:'legacy_recovery_source_unverified',cleanup:'confirmed'});
+    mkdirSync(join(path,'..'),{recursive:true});writeFileSync(path,'old unreadable bytes');
+    let brainCalls=0;
+    const result=await f.executor(async()=>{brainCalls++;return nativeDone;})(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(result).toHaveProperty('reply','The old PM recovery command is retired. No historical data was read or changed.');
+    expect(brainCalls).toBe(0);expect(readFileSync(path,'utf8')).toBe('old unreadable bytes');
     expect(f.store.settlePmInput(f.row,f.row.request_id,f.row.attempt_id!,result)).toBe(true);
-    expect(f.store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBe(true);
   }finally{f.close();}
 });

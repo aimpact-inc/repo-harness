@@ -1,5 +1,4 @@
 // The whiteboard remains the authority. A met note is an observation, not an owner instruction.
-import { readLegacyPmHistoryEvidence } from './legacy-pm-history';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { decodePmNoteInput, type PmNoteInput } from '../../core/board/mailbox';
@@ -156,5 +155,5 @@ export function startPmNoteWake(options: {
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { readLegacyPmHistoryEvidence,read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.length>0&&readDispatchProofSnapshot(registrationId,options.env)?.hasAnyClaim(claims))wake();},close:()=>{closed=true;return loop.close();} };
+  return { read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.length>0&&readDispatchProofSnapshot(registrationId,options.env)?.hasAnyClaim(claims))wake();},close:()=>{closed=true;return loop.close();} };
 }

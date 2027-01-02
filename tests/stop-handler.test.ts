@@ -19,7 +19,6 @@ import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/hos
 import { HookPayloadError, type HookIdentity } from '../src/cli/hook/hook-input';
 import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
 import { readSeatSession, recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
-import { confirmOrchestratorInput, orchestratorInputPath, readLegacyOwnerCutover, type OwnerFact } from '../src/effects/board/seats-dispatch/orchestrator-input';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -146,141 +145,19 @@ test('legacy orchestrator Stop never creates or overwrites a reset request at an
   expect(readFileSync(request,'utf8')).toBe('{"historical":"unsettled"}');
 });
 
-// Explicit PM cutover reads retained owner-input evidence.
-describe.skipIf(process.platform === 'win32')('legacy owner input evidence for PM cutover', () => {
-  const repository = String(9_110_000_000 + process.pid);
-  const identity = { seat: 'orchestrator', repository } as const;
-  const dir = seatResetDirectory(identity);
-  const address = 't7';
-  const now = new Date('2026-12-20T08:00:00.000Z');
-  let root: string;
-  let env: NodeJS.ProcessEnv;
-
-  beforeEach(() => {
-    root = fixture();
-    const bin = join(root, 'bin');
-    mkdirSync(bin);
-    writeFileSync(join(bin, 'hc'), `#!/bin/sh\n[ "$1" = get ] && exec /bin/cat '${join(root, 'terminal.json')}'\nexit 1\n`, { mode: 0o755 });
-    env = {
-      HOME: join(root, 'home'), TMPDIR: root, PATH: bin, HC_TERMINAL_ID: address,
-      REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository,
-    };
-    startSession('s1');
-  });
-  afterEach(() => { rmSync(dirname(dir), { recursive: true, force: true }); });
-
-  const startSession = (sessionId: string) => recordSeatSession(identity,
-    { sessionId, transcriptPath: join(root, `${sessionId}.jsonl`), source: 'startup', model: null, effort: null }, now);
-  const terminal = (turn: number, state: string, labels: Record<string, string> = {}): HcTerminal => ({
-    address, name: null, state: 'live', turn, status: { state }, pid: 1, foreground: null, reason: null,
-    labels: { 'repo-harness.seat': 'orchestrator', 'repo-harness.repository': repository, ...labels },
-  });
-  const setTerminal = (value: HcTerminal) => writeFileSync(join(root, 'terminal.json'), JSON.stringify(value));
-  function submit(sessionId = 's1', host: HookIdentity['host'] = 'claude', extra: NodeJS.ProcessEnv = {}, payload: Record<string, unknown> = {}) {
-    return runMailboxInbox({
-      event: 'UserPromptSubmit', repoRoot: root, payload: { prompt: 'SECRET-OWNER-LINE', session_id: sessionId, ...payload },
-      identity: hookIdentity({ host, sessionId }), env: { ...env, ...extra }, now,
-    }).additionalContext;
-  }
-  const confirm = (sequence: number, checks = {}) => confirmOrchestratorInput({ sequence, ...checks }, env);
-  const clean = { pendingOwnerInput: 'none', openInteraction: 'none' } as const;
-  const readRecord = () => JSON.parse(readFileSync(orchestratorInputPath(identity), 'utf8'));
-  const cutover = (sessionId = 's1', hcAddress = address) => readLegacyOwnerCutover({ repository_id: repository, session_id: sessionId, hc_address: hcAddress });
-  const record = (sequence: number, checks: readonly [OwnerFact, OwnerFact] | null = null, sessionId = 's1', hcAddress = address) => ({
-    protocol: 1,
-    session_id: sessionId,
-    sequence,
-    check: checks === null ? null : { hc_address: hcAddress, working_turn: 4, pending_owner_input: checks[0], open_interaction: checks[1] },
-  });
-
-  test('a check names the newest submission, its terminal and the raw working turn, and each submission clears it', () => {
-    setTerminal(terminal(4, 'working'));
-    expect(submit()).toBeUndefined();
-    expect(submit('s1', 'pi')).toBeUndefined();
-    expect(readRecord()).toEqual(record(2));
-    // The late check of the first submission does not cover the second.
-    expect(() => confirm(1, clean)).toThrow('Sequence 1 is not the newest submission');
-    expect(readRecord()).toEqual(record(2));
-
-    confirm(2);
-    expect(readRecord()).toEqual(record(2, ['unknown', 'unknown']));
-    expect(cutover()).toBeNull();
-    confirm(2, clean);
-    expect(readRecord()).toEqual(record(2, ['none', 'none']));
-    expect(cutover()).toEqual({ state: 'cleared', record: { session_id: 's1', sequence: 2, check: record(2, ['none', 'none']).check } });
-    // A redispatch of the same session to another terminal has no check of its own.
-    expect(cutover('s1', 't8')).toBeNull();
-
-    submit();
-    expect(readRecord()).toEqual(record(3));
-    expect(readFileSync(orchestratorInputPath(identity), 'utf8')).not.toContain('SECRET-OWNER-LINE');
-  });
-
-  test('a replaced session holds the restart and keeps the sequence', () => {
-    setTerminal(terminal(4, 'working'));
-    submit();
-    confirm(1, clean);
-    startSession('s2');
-    expect(readSeatSession(identity)?.sessionId).toBe('s2');
-    expect(readRecord()).toEqual(record(1, ['none', 'none'], 's1'));
-    expect(cutover('s2')).toBeNull();
-    expect(() => confirm(1, clean)).toThrow('belongs to another session');
-    expect(submit('s2')).toBeUndefined();
-    expect(() => confirm(1, clean)).toThrow('Sequence 1 is not the newest submission');
-    confirm(2, clean);
-    expect(readRecord()).toEqual(record(2, ['none', 'none'], 's2'));
-    expect(cutover('s2')).toEqual({ state: 'cleared', record: { session_id: 's2', sequence: 2, check: record(2, ['none', 'none'], 's2').check } });
-  });
-
-  test('a submission or a check that cannot be recorded invalidates the earlier check', () => {
-    setTerminal(terminal(4, 'working'));
-    submit();
-    confirm(1, clean);
-    // hc gives no terminal for the newer check, so the earlier answer does not stand.
-    rmSync(join(root, 'terminal.json'));
-    expect(() => confirm(1, { pendingOwnerInput: 'present' })).toThrow('hc could not read t7');
-    expect(readRecord()).toEqual(record(1));
-
-    setTerminal(terminal(4, 'working'));
-    confirm(1, clean);
-    // A file at the lock path makes the submission fail before it can write the record.
-    writeFileSync(join(dir, 'owner-input.lock'), '');
-    expect(submit()).toContain('legacy input evidence not recorded; PM cutover requires reconciliation');
-    expect(existsSync(join(dir, 'owner-input.invalid'))).toBe(true);
-    expect(cutover()).toBeNull();
-    rmSync(join(dir, 'owner-input.lock'));
-    expect(() => confirm(1, clean)).toThrow('was not recorded');
-    expect(submit()).toBeUndefined();
-    expect(existsSync(join(dir, 'owner-input.invalid'))).toBe(false);
-    expect(readRecord()).toEqual(record(2));
-  });
-
-  test('only the orchestrator in its own working pane confirms', () => {
-    submit();
-    expect(() => confirmOrchestratorInput({ sequence: 1 }, { ...env, REPO_HARNESS_SEAT: 'worker-astra-medium' })).toThrow('Only the orchestrator seat');
-    setTerminal(terminal(4, 'idle'));
-    expect(() => confirm(1)).toThrow('reports no working turn');
-    setTerminal(terminal(4, 'working', { 'repo-harness.seat': 'worker-astra-medium' }));
-    expect(() => confirm(1)).toThrow('is not the live orchestrator terminal');
-    expect(readRecord()).toEqual(record(1));
-  });
-
-  test('other seats, a Codex orchestrator and an Antigravity subagent record nothing', () => {
-    for (const seat of ['worker-astra-medium', 'gatekeeper']) expect(submit('s1', 'claude', { REPO_HARNESS_SEAT: seat })).toBeUndefined();
-    expect(submit('s1', 'codex')).toBeUndefined();
-    expect(submit('child', 'antigravity', {}, { parent_conversation_id: 's1' })).toBeUndefined();
-    expect(existsSync(orchestratorInputPath(identity))).toBe(false);
-    expect(cutover()).toEqual({ state: 'absent' });
-    expect(submit('s1', 'antigravity')).toBeUndefined();
-    expect(readRecord()).toEqual(record(1));
-  });
-
-  test('a damaged record does not block the prompt and holds the restart', () => {
-    writeFileSync(orchestratorInputPath(identity), '{}');
-    expect(submit()).toContain('legacy input evidence not recorded; PM cutover requires reconciliation: input_record_invalid');
-    expect(existsSync(join(dir, 'owner-input.invalid'))).toBe(true);
-    expect(cutover()).toBeNull();
-  });
+test.skipIf(process.platform === 'win32')('old Orchestrator prompt no longer writes owner input records', () => {
+  const repository=String(9_110_000_000+process.pid);
+  const identity={seat:'orchestrator',repository} as const;
+  const dir=seatResetDirectory(identity), root=fixture();
+  try {
+    mkdirSync(dir,{recursive:true});
+    const path=join(dir,'owner-input.json'), env={HOME:join(root,'home'),TMPDIR:root,REPO_HARNESS_SEAT:'orchestrator',REPO_HARNESS_SEAT_REPOSITORY:repository};
+    const submit=()=>runMailboxInbox({event:'UserPromptSubmit',repoRoot:root,payload:{prompt:'Owner words',session_id:'old-session'},identity:hookIdentity({host:'claude',sessionId:'old-session'}),env,now:new Date()});
+    expect(submit().exitCode).toBe(0);expect(existsSync(path)).toBe(false);
+    writeFileSync(path,'historical exact bytes');
+    expect(submit().exitCode).toBe(0);expect(readFileSync(path,'utf8')).toBe('historical exact bytes');
+    expect(existsSync(join(dir,'owner-input.invalid'))).toBe(false);
+  } finally {rmSync(dirname(dir),{recursive:true,force:true});}
 });
 
 describe('Stop WorkerMeter non-blocking advisory', () => {
