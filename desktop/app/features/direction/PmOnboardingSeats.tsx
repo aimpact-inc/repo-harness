@@ -1,19 +1,28 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { SEAT_RUNTIMES, ROUTING_CLASSES, seatHostId, allSeatIds, getSeatConfig, isCurrentRoleSeatId, seatRequiresEnabledHost, type CurrentRoleSeatId, type SeatRuntime, type RoutingClass } from "@rh/core/board/seats-settings";
-import { workerSeatId } from "@rh/core/board/worker-seat-id";
+import { batch, computed, effect, signal, Text, untracked, View } from "nsh";
+import { ROUTING_CLASSES, SEAT_RUNTIMES, seatHostId, type CurrentRoleSeatId, type SeatRuntime } from "@rh/core/board/seats-settings";
 import type { PmBrainChoice } from "@rh/core/operator/pm-configuration";
-import { addWorker, createSeatsSettingsForm, setPriority, setSeatModel, setSeatRuntime } from "../board/seats-api";
+import { createSeatsSettingsForm } from "../board/seats-api";
+import { PixelArt } from "../board/PixelArt";
+import { routeLine } from "../board/seat-words";
 import { createAgentsSettingsForm, formLocked, runtimeRowOf, setEnabled } from "../settings/settings-api";
-import { t } from "../../i18n";
-import { Button } from "../../ui";
-import { routeLine, seatName } from "../board/seat-words";
+import { t, type OperatorMessageKey } from "../../i18n";
+import { Button, Card, ChoiceCard, Icon, ItemSeparator, Select, Spinner } from "../../ui";
+import { agentArt, agentName } from "./PmWelcome";
+import { enabledRoutes, isTier, routeOf, sameRoute, seatBlocked, seatOf, suggestedPicks, teamWith, workerFits, type TeamPicks, type TeamRoute, type TeamSlot } from "./pm-team";
 
-/** Optional local seat preferences; use the real settings form, its CAS and audit receipt. */
-export function PmOnboardingSeats(props:{readonly origin:string;readonly choices:readonly PmBrainChoice[];readonly onDone:()=>void}) {
+const TIER_WORDS = {
+  deep: "seats.routing.deepHint", normal: "seats.routing.normalHint", fast: "seats.routing.fastHint", frontend: "seats.routing.frontendHint",
+} as const satisfies Record<string, OperatorMessageKey>;
+const keyOf = (route: TeamRoute) => JSON.stringify([route.runtime, route.model]);
+
+/** Who writes and who checks. It uses the real settings form with its revision check, and it saves only on the press. */
+export function PmOnboardingSeats(props:{readonly origin:string;readonly choices:readonly PmBrainChoice[];
+  /** No runtime may take a seat yet, so the question is who joins. */
+  readonly onTeamless:(teamless:boolean)=>void;readonly onDone:()=>void}) {
   const agents=createAgentsSettingsForm(()=>props.origin,()=>0,()=>0,()=>true);
   const form=createSeatsSettingsForm(()=>props.origin,()=>0,agents.saves,()=>true);
-  const role=signal<CurrentRoleSeatId|null>(null), tier=signal<RoutingClass>("normal");
-  const submitted=signal(false);
+  const picks=signal<TeamPicks>({});
+  const each=signal(false),submitted=signal(false);
   let readRetries=0;
   effect(()=>{
     const view=agents.view();
@@ -21,110 +30,115 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     const timer=setTimeout(()=>{readRetries++;agents.reload();},2_000);
     return ()=>clearTimeout(timer);
   });
-  const settings=computed(()=>{const view=form.view();return view.kind==="ready"?view.settings:null;});
-  const recommendationRank=(choice:PmBrainChoice)=>{const range=settings()?.ranges;const selected=role();const rank=(selected===null?undefined:range?.seats[selected])?.models.findIndex(model=>model.runtime===choice.harness&&model.model===choice.model)??-1;return rank<0?Number.MAX_SAFE_INTEGER:rank;};
-  const recommended=(choice:PmBrainChoice)=>recommendationRank(choice)!==Number.MAX_SAFE_INTEGER;
-  const configuredPriority=(choice:PmBrainChoice)=>{
-    if(role()!==null)return recommendationRank(choice);
-    const draft=form.draft();
-    if(!draft)return Number.MAX_SAFE_INTEGER;
-    return draft.routing[tier()].find(entry=>{const current=getSeatConfig(draft,entry.seat);return current?.runtime===choice.harness&&current.model===choice.model;})?.priority??Number.MAX_SAFE_INTEGER;
-  };
-  const discovered=computed(()=>props.choices.filter((choice):choice is PmBrainChoice&{harness:SeatRuntime}=>SEAT_RUNTIMES.some(id=>id===choice.harness)));
-  const choices=computed(()=>discovered().filter(choice=>settings()?.ranges.runtimes.some(range=>range.enabled&&range.id===choice.harness)===true)
-    .sort((a,b)=>configuredPriority(a)-configuredPriority(b)));
-  const disabledRuntimes=computed(()=>[...new Set(discovered().map(choice=>choice.harness))].filter(runtime=>
-    settings()?.ranges.runtimes.some(range=>range.id===runtime&&!range.enabled)===true));
-  const enable=(runtime:SeatRuntime)=>{
-    const host=seatHostId(runtime);
-    if(formLocked(agents)||formLocked(form)||form.request()!==null||agents.changedElsewhere()||
-      runtimeRowOf(agents,host)?.entry?.installation.kind!=="available")return;
-    agents.edit(draft=>setEnabled(draft,host,true));
-    agents.submit();
-  };
-  const roles=computed(()=>{const draft=form.draft();return draft?allSeatIds(draft).filter((id):id is CurrentRoleSeatId=>isCurrentRoleSeatId(id)&&getSeatConfig(draft,id)!==null):[];});
-  // The section writer validates every seat. A fresh host may display the
-  // shipped Codex gatekeeper even when only Claude is enabled (no pool cache).
-  // Ask for an explicit replacement instead of persisting hidden defaults.
-  const blockedSeats=computed(()=>{
-    const draft=form.draft(),ranges=settings()?.ranges;
-    if(!draft||!ranges)return [];
-    return allSeatIds(draft).filter(id=>{
-      const seat=getSeatConfig(draft,id);
-      return seat!==null&&seatRequiresEnabledHost(id,seat)&&!ranges.runtimes.some(range=>range.id===seat.runtime&&range.enabled);
+  const ranges=computed(()=>{const view=form.view();return view.kind==="ready"?view.settings.ranges:null;});
+  const routes=computed(()=>{const range=ranges();return range?enabledRoutes(props.choices,range):[];});
+  // The draft is always the saved team plus the visible picks, so a newer read or a new runtime keeps them.
+  effect(()=>{
+    const base=form.base(),range=ranges(),chosen=picks(),available=routes();
+    if(!base||!range||formLocked(agents)||submitted())return;
+    untracked(()=>{
+      const {revision:_revision,...saved}=base;
+      form.edit(()=>teamWith(saved,range,{...suggestedPicks(saved,range,available),...chosen}));
     });
   });
-  const add=(choice:PmBrainChoice&{harness:SeatRuntime})=>{
-    const selected=role(),ranges=settings()?.ranges;
-    if(!ranges)return;
-    form.edit(draft=>{
-      if(selected!==null&&getSeatConfig(draft,selected)!==null){
-        return setSeatModel(setSeatRuntime(draft,selected,choice.harness,ranges),selected,choice.model,ranges.agy_models);
-      }
-      const config={runtime:choice.harness,model:choice.model,effort:null};
-      const id=workerSeatId(config);
-      const existing=getSeatConfig(draft,id);
-      // A derived ID can group model versions; never silently replace an existing model.
-      if(existing&& (existing.runtime!==config.runtime||existing.model!==config.model))return draft;
-      if(draft.routing[tier()].some(entry=>entry.seat===id))return draft;
-      return addWorker(draft,tier(),config,Math.max(0,...draft.routing[tier()].map(entry=>entry.priority))+1);
-    });
+  const draft=()=>form.draft();
+  const off=computed(()=>SEAT_RUNTIMES.filter(id=>props.choices.some(choice=>choice.harness===id)&&
+    ranges()?.runtimes.some(row=>row.id===id&&!row.enabled)===true));
+  const locked=()=>formLocked(form)||formLocked(agents);
+  const enable=(runtime:SeatRuntime)=>{
+    const host=seatHostId(runtime);
+    if(!canJoin(runtime))return;
+    // Both forms write one file. The seat draft comes back from the picks after the runtime is on.
+    form.discard();
+    agents.edit(current=>setEnabled(current,host,true));
+    agents.submit();
   };
+  const blocked=()=>{const seats=draft(),range=ranges();return seats!==null&&range!==null&&(["gatekeeper","gatekeeper-fallback","gatekeeper-light","reviewer"] as const).some(id=>seatBlocked(seats,range,id));};
+  const oneWriter=()=>{const seats=draft();return seats!==null&&ROUTING_CLASSES.every(tier=>sameRoute(routeOf(seats,tier),routeOf(seats,"normal")));};
+  interface Row {readonly id:string;readonly label:OperatorMessageKey;readonly slots:readonly TeamSlot[]}
+  const rows=computed(():readonly Row[]=>{
+    const seats=draft(),base=form.base(),range=ranges();
+    if(!seats||!base||!range)return [];
+    const reviewer=(id:CurrentRoleSeatId):Row=>({id,label:`seats.${id}.duty`,slots:[id]});
+    return [
+      ...(each()||!oneWriter()?ROUTING_CLASSES.map((id):Row=>({id,label:TIER_WORDS[id],slots:[id]})):[{id:"writers",label:"pm.onboard.writers",slots:ROUTING_CLASSES} as const]),
+      reviewer("gatekeeper"),reviewer("reviewer"),
+      // The quiet reviewers show with the rest, or when they cannot stay as they are.
+      ...(["gatekeeper-fallback","gatekeeper-light"] as const).filter(id=>seats[id]!==null&&(each()||seatBlocked(base,range,id))).map(reviewer),
+    ];
+  });
+  const pick=(slots:readonly TeamSlot[],route:TeamRoute)=>picks.update(now=>({...now,...Object.fromEntries(slots.map(slot=>[slot,route]))}));
+  const unsure=()=>form.changedElsewhere()||[form.save().kind,agents.save().kind].some(kind=>!["idle","saving","saved"].includes(kind));
+  const retry=()=>batch(()=>{submitted.set(false);agents.reload();form.reload();});
+  effect(()=>{const teamless=ranges()!==null&&routes().length===0&&off().length>0;untracked(()=>props.onTeamless(teamless));});
+  const canJoin=(id:SeatRuntime)=>!locked()&&!agents.changedElsewhere()&&runtimeRowOf(agents,seatHostId(id))?.entry?.installation.kind==="available";
+  const go=()=>{if(form.request()===null){props.onDone();return;}submitted.set(true);form.submit();};
   effect(()=>{if(submitted()&&form.save().kind==="saved")props.onDone();});
-  return <View testID="pm-onboard-seats" class="gap-2">
-    <Text class="text-sm text-muted-foreground">{t("pm.onboard.seatsHint")}</Text>
-    <If when={settings()} else={<Text class="text-xs text-muted-foreground">{t(form.view().kind==="unavailable"?"settings.failed.title":"ui.loading")}</Text>}>
-      <View class="flex-row flex-wrap gap-1">
-        <Button testID="pm-onboard-seat-workers" size="xs" variant={role()===null?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(null)}>{t("pm.onboard.workers")}</Button>
-        <Each of={roles()} key={id=>id}>{id=><Button testID={`pm-onboard-role-${id()}`} size="xs" variant={role()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(id())}>{seatName(id(),getSeatConfig(form.draft()!,id()))}</Button>}</Each>
-      </View>
-      <Each of={blockedSeats()} key={id=>id}>{id=><View class="flex-row items-center gap-1" testID={`pm-onboard-blocked-${id()}`}>
-        <Text class="flex-1 text-xs text-warning-text">{t("pm.onboard.seatNeedsChoice",{seat:seatName(id(),getSeatConfig(form.draft()!,id())),runtime:t(`seats.runtime.${getSeatConfig(form.draft()!,id())!.runtime}`)})}</Text>
-        <If when={isCurrentRoleSeatId(id())}><Button testID={`pm-onboard-replace-${id()}`} size="xs" variant="outline" disabled={formLocked(form)}
-          onPress={()=>{const selected=id();if(isCurrentRoleSeatId(selected))role.set(selected);}}>{t("pm.onboard.chooseSeatReplacement")}</Button></If>
-      </View>}</Each>
-      <If when={role()===null}>
-        <View class="flex-row gap-1 flex-wrap">
-          <Each of={ROUTING_CLASSES} key={id=>id}>{id=><Button size="xs" variant={tier()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>tier.set(id())}>{t(`seats.routing.${id()}`)}</Button>}</Each>
+
+  return <View testID="pm-onboard-seats" class="w-full max-w-xl items-center gap-6">
+    <If when={ranges()} else={<If when={form.view().kind==="unavailable"} else={<Spinner label={t("ui.loading")}/>}>
+      <Text class="text-center text-sm text-muted-foreground">{t("settings.failed.title")}</Text>
+    </If>}>
+      <If when={routes().length>0}>
+        <Card class="w-full gap-0 p-0 overflow-hidden">
+          <Each of={rows()} key={row=>row.id}>{(row,index)=>{
+            const seat=()=>{const seats=draft();return seats?seatOf(seats,row().slots[0]!):null;};
+            const route=()=>{const seats=draft();return seats?routeOf(seats,row().slots[0]!):null;};
+            const items=()=>{
+              const saved=form.base(),now=route();
+              const open=routes().filter(option=>!row().slots.some(isTier)||!saved||workerFits(saved,option));
+              const list=now&&!open.some(option=>sameRoute(option,now))?[now,...open]:open;
+              const words=list.map(option=>routeLine({...option,effort:null}));
+              return list.map((option,n)=>({value:keyOf(option),title:words.filter(word=>word===words[n]).length>1?`${option.model} · ${agentName(seatHostId(option.runtime))}`:words[n]!}));
+            };
+            return <>
+              <If when={index()>0}><ItemSeparator/></If>
+              <View class="flex-row items-center gap-4 px-4 py-3">
+                <View class="size-9 shrink-0 items-center justify-center">
+                  <If when={seat()?agentArt(seatHostId(seat()!.runtime)):null}>{name=><PixelArt name={name()}/>}</If>
+                </View>
+                <Text class="flex-1 min-w-0 text-sm font-medium text-strong">{t(row().label)}</Text>
+                <Select testID={`pm-onboard-team-${row().id}`} class="w-60" size="sm" disabled={locked()}
+                  accessibilityLabel={t(row().label)} items={items()} value={route()?keyOf(route()!):null} placeholder={t("ui.select")}
+                  onValueChange={value=>{const next=routes().find(option=>keyOf(option)===value);if(next)pick(row().slots,next);}}/>
+              </View>
+            </>;
+          }}</Each>
+        </Card>
+      </If>
+      <If when={routes().length===0&&agents.view().kind==="ready"}>
+        <View class="flex-row flex-wrap justify-center gap-3">
+          <Each of={off()} key={id=>id}>{id=><ChoiceCard testID={`pm-onboard-enable-${id()}`} class="h-40 w-36 items-center justify-between px-2 py-4"
+            disabled={!canJoin(id())} accessibilityLabel={t("pm.onboard.enableRuntime",{runtime:agentName(seatHostId(id()))})} onPress={()=>enable(id())}>
+            <View class="h-16 items-center justify-end"><If when={agentArt(seatHostId(id()))}>{name=><PixelArt name={name()} scale={2}/>}</If></View>
+            <Text class="line-clamp-1 text-sm font-semibold text-strong">{agentName(seatHostId(id()))}</Text>
+            <View class="flex-row items-center gap-1"><Icon name="plus" class="size-3.5 text-brand-text"/><Text class="text-xs font-medium text-brand-text">{t("pm.onboard.join")}</Text></View>
+          </ChoiceCard>}</Each>
         </View>
       </If>
-      <Each of={disabledRuntimes()} key={runtime=>runtime}>{runtime=><View class="gap-1">
-        <Text class="text-xs text-muted-foreground">{t("pm.onboard.seatRuntimeDisabled",{runtime:runtime()})}</Text>
-        <If when={agents.view().kind==="ready"}><Button testID={`pm-onboard-enable-${runtime()}`} size="sm" variant="outline"
-          disabled={formLocked(agents)||formLocked(form)||form.request()!==null||agents.changedElsewhere()||runtimeRowOf(agents,seatHostId(runtime()))?.entry?.installation.kind!=="available"}
-          onPress={()=>enable(runtime())}>{t("pm.onboard.enableRuntime",{runtime:runtime()})}</Button></If>
-      </View>}</Each>
-      <If when={disabledRuntimes().length>0&&form.request()!==null}>
-        <Button size="sm" variant="outline" disabled={formLocked(form)} onPress={form.discard}>{t("pm.onboard.discardSeats")}</Button>
-      </If>
-      <If when={disabledRuntimes().length>0}>
-        <Text class="text-xs text-muted-foreground">{t("pm.onboard.checkingRuntimes")}</Text>
-        <Button size="sm" variant="ghost" disabled={formLocked(agents)||formLocked(form)} onPress={()=>{readRetries=0;agents.reload();form.reload();}}>{t("pm.refresh")}</Button>
-      </If>
-      <If when={agents.save().kind!=="idle"&&agents.save().kind!=="saved"&&agents.save().kind!=="saving"}>
-        <Text class="text-xs text-warning-text">{t("pm.connect.recheck")}</Text>
-        <Button size="sm" variant="outline" onPress={agents.reload}>{t("pm.refresh")}</Button>
-      </If>
-      <Scroll style={{maxHeight:120}}><Each of={choices()} key={choice=>JSON.stringify([choice.harness,choice.model])}>{choice=>
-        <Button testID={`pm-onboard-seat-${choice().harness}-${choice().model}`} size="sm" variant="outline" disabled={formLocked(form)||formLocked(agents)}
-          onPress={()=>add(choice())}>{routeLine({runtime:choice().harness,model:choice().model,effort:null})}{recommended(choice())?` · ${t("pm.onboard.recommended")}`:""}</Button>
-      }</Each></Scroll>
-      <If when={role()===null} else={<Text class="text-xs text-muted-foreground">{getSeatConfig(form.draft()!,role()!)?routeLine(getSeatConfig(form.draft()!,role()!)!):t("ui.select")}</Text>}>
-        <Each of={form.draft()?.routing[tier()]??[]} key={entry=>entry.seat}>{entry=><View class="flex-row items-center gap-1">
-          <Text class="flex-1 text-xs text-foreground">{entry().priority} · {getSeatConfig(form.draft()!,entry().seat)?routeLine(getSeatConfig(form.draft()!,entry().seat)!):entry().seat}</Text>
-          <Button size="xs" variant="ghost" disabled={formLocked(form)||entry().priority<=1} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,entry().priority-1))}>↑</Button>
-          <Button size="xs" variant="ghost" disabled={formLocked(form)} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,entry().priority+1))}>↓</Button>
-          <Button size="xs" variant="ghost" disabled={formLocked(form)} onPress={()=>form.edit(s=>setPriority(s,tier(),entry().seat,null))}>×</Button>
-        </View>}</Each>
-      </If>
+      <If when={routes().length>0}><View class="flex-row flex-wrap items-center justify-center gap-2">
+        <If when={!each()&&oneWriter()}>
+          <Button testID="pm-onboard-team-each" size="sm" variant="ghost" onPress={()=>each.set(true)}>{t("pm.onboard.eachTask")}</Button>
+        </If>
+        <If when={agents.view().kind==="ready"}>
+          <Each of={off()} key={id=>id}>{id=><Button testID={`pm-onboard-enable-${id()}`} size="sm" variant="ghost"
+            loading={agents.save().kind==="saving"} disabled={!canJoin(id())}
+            onPress={()=>enable(id())}><Icon name="plus"/>{t("pm.onboard.enableRuntime",{runtime:agentName(seatHostId(id()))})}</Button>}</Each>
+        </If>
+      </View></If>
     </If>
-    <If when={form.save().kind!=="idle"&&form.save().kind!=="saving"&&form.save().kind!=="saved"}>
-      <Text class="text-xs text-warning-text">{t("pm.connect.recheck")}</Text>
-      <Button size="sm" variant="outline" onPress={form.reload}>{t("pm.refresh")}</Button>
+    <If when={unsure()}>
+      <Text role="alert" class="text-center text-sm text-warning-text">{t("pm.onboard.unsure")}</Text>
     </If>
-    <View class="flex-row gap-2">
-      <Button testID="pm-onboard-seats-save" size="sm" disabled={blockedSeats().length>0||form.request()===null||formLocked(form)||formLocked(agents)||form.changedElsewhere()} onPress={()=>{submitted.set(true);form.submit();}}>{t("pm.onboard.saveSeats")}</Button>
-      <Button testID="pm-onboard-seats-skip" size="sm" variant="ghost" disabled={form.save().kind==="saving"||agents.save().kind==="saving"} onPress={props.onDone}>{t("pm.onboard.skipSeats")}</Button>
+    <View class="flex-row flex-wrap items-center justify-center gap-2">
+      <If when={unsure()} else={<If when={ranges()!==null&&routes().length>0}>
+        <Button testID="pm-onboard-seats-save" size="lg" loading={form.save().kind==="saving"} disabled={blocked()||locked()} onPress={go}>{t("pm.onboard.startTalking")}</Button>
+      </If>}>
+        <Button testID="pm-onboard-seats-retry" size="lg" onPress={retry}>{t("pm.onboard.retry")}</Button>
+      </If>
+      <If when={form.request()!==null||routes().length===0||unsure()}>
+        <Button testID="pm-onboard-seats-skip" size="lg" variant="ghost" disabled={form.save().kind==="saving"||agents.save().kind==="saving"} onPress={props.onDone}>{t("pm.onboard.skipSeats")}</Button>
+      </If>
     </View>
   </View>;
 }
