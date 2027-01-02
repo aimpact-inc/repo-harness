@@ -41,6 +41,7 @@ import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel, PmChatToggle } from "./PmChat";
+import type { WorkFacts } from "./pm-results";
 import { pmChatText, type PmChat, type PmChatPorts } from "./pm-chat-api";
 import { ProjectPmScope, type ProjectPmConversation } from "./PmChatScope";
 
@@ -587,6 +588,7 @@ function Board(props: {
   readonly onPage: (page: Page) => void;
   readonly tree: FeatureTreeRead | null;
   readonly snapshot: DirectionSnapshotV1;
+  readonly facts: WorkFacts;
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
@@ -843,6 +845,7 @@ function Board(props: {
       selected={selected()}
       onSelect={select}
       onPlan={props.onPlan}
+      facts={(number) => number === props.snapshot.issue.number ? { title: t("board.map.whiteboard"), board: true } : props.facts(number)}
       onFold={wide() ? undefined : () => folded.set(true)}
     />
   );
@@ -907,7 +910,10 @@ interface DirectionViewProps {
   readonly onEntry: (id: string | null) => void;
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
+  /** What the app knows about the work of the project, for the results of an answer. */
+  readonly facts?: WorkFacts;
 }
+const NO_FACTS: WorkFacts = () => null;
 export function DirectionView(props: DirectionViewProps) {
   const page = signal<Page>("board");
   return <If when={props.origin}>
@@ -915,7 +921,7 @@ export function DirectionView(props: DirectionViewProps) {
       render={pm=><DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
         page={page} onPage={next=>page.set(next)}
         refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
-        entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan}/>}/>}
+        entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} facts={props.facts}/>}/>}
   </If>;
 }
 
@@ -923,7 +929,7 @@ export function DirectionView(props: DirectionViewProps) {
 export function DirectionProjectView(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page:()=>Page; readonly onPage:(page:Page)=>void}) {
   return <DirectionProject origin={props.origin} repositoryId={props.repositoryId} pm={props.pm}
     refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
-    entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} page={props.page} onPage={props.onPage} />;
+    entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} facts={props.facts} page={props.page} onPage={props.onPage} />;
 }
 
 function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page: () => Page; readonly onPage: (page: Page) => void}) {
@@ -992,7 +998,7 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
                 </If>
               </View>
             )}
-          </If><PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} /></View>
+          </If><PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} facts={props.facts ?? NO_FACTS} /></View>
         }
       >
         {(now) => (
@@ -1007,6 +1013,7 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
                 entry={props.entry}
                 onEntry={props.onEntry}
                 onPlan={props.onPlan}
+                facts={props.facts ?? NO_FACTS}
                 chat={props.pm.chat}
               />
             )}

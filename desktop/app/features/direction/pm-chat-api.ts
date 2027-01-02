@@ -101,7 +101,6 @@ export interface PmChat {
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
   readonly approvalsUnread: Accessor<boolean>;
   /** Time the most recent fresh display observation arrived; null when unavailable. */
-  readonly observedAt: Accessor<number | null>;
   readonly refresh: () => void;
   readonly pendingApproval: Accessor<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>;
   readonly decideApproval: (receipt:PmApprovalReceipt,decision:PmApprovalDecision)=>Promise<boolean>;
@@ -163,7 +162,6 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const unread = signal(false);
   const approvals = signal<readonly PmApprovalReceipt[]>([]);
   const approvalsUnread = signal(true);
-  const observedAt = signal<number | null>(null);
   let poll: PmDisplayPoll | null = null;
   let hasObservation = false;
   const pendingApproval=signal<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>({});
@@ -211,7 +209,6 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
         for(const receipt of requests)if(receipt.state!=='pending')clearApproval(receipt.relay_id);
       } else approvals.set([]);
       if (next === null || JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
-      observedAt.set(next === null ? null : Date.now());
       const stop = failedStop;
       if (stop !== null && next !== null) {
         const receipts = [...next.entries.map(row => row.receipt), ...(next.first_unresolved === null ? [] : [next.first_unresolved])];
@@ -299,7 +296,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, attachments, message, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, view, approvals, approvalsUnread, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, attachments, message, busy, failure, goalDraft, goalFollowUp,
     setAttachments: files=>{
       if(ended||untracked(()=>pending()||busy()))return false;
       try{const validated=decodePmAttachments(files);set(()=>attachments.set(validated));return true;}catch{return false;}
