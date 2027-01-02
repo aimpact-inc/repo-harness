@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
-  ExtensionRunner, VERSION,
+  VERSION,
   type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import { probePiCapability, type PiCapability } from './compat';
@@ -501,8 +501,7 @@ function isReadOnlySegment(tokens: readonly string[], isPowerShell: boolean): bo
     if (noun === 'quota' || noun === 'status' || noun === 'doctor') return true;
     if (noun === 'board' && verb !== undefined) return ['read', 'parents', 'status', 'cluster', 'seats'].includes(verb);
     if (noun === 'rules') return verb === 'status' || verb === 'check';
-    if (noun === 'seats' && verb !== undefined) return ['ls', 'list', 'status', 'argv'].includes(verb);
-    if (noun === 'state') return verb === 'status' || verb === 'read';
+    if (noun === 'seats') return verb === 'argv';
     if (noun === 'arch') return verb === 'debt' || (verb === 'projection' && sub === 'status');
     return false;
   }
@@ -664,11 +663,6 @@ function applyContextBatchPruning(
     state.pruneBatches += 1;
   }
   return { messages: nextMessages };
-}
-
-function sdkSupportsContextWithSystem(): boolean {
-  const emitContext = ExtensionRunner?.prototype?.emitContext;
-  return typeof emitContext === 'function' && Function.prototype.toString.call(emitContext).includes('context_with_system');
 }
 
 function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly repoRoot: string } | { readonly status: 'inactive' | 'unknown'; readonly repoRoot: null } {
@@ -968,13 +962,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       return applyContextBatchPruning(event.messages, state);
     };
     let registered = false;
-    if (sdkSupportsContextWithSystem()) {
-      try {
-        pi.on('context_with_system', pruneHandler);
-        registered = true;
-      } catch {
-        // Fall through to the plain context hook when the host API rejects context_with_system.
-      }
+    try {
+      pi.on('context_with_system', pruneHandler);
+      registered = true;
+    } catch {
+      // Fall through to the plain context hook when the host API rejects context_with_system.
     }
     if (!registered) {
       try {

@@ -307,11 +307,11 @@ describe("Repository conversation", () => {
     }, 900, () => ({ "board/seats": { ...SEATS, seats } }));
     const row = (group: string, digit: string) => `id:conversation-group-${group} >> id:conversation-worker-${threadId(digit)}`;
     await app.waitFor(row("running", "6"));
-    // A chat of the sidebar opens the thread in its own terminal, not the other worker on the same issue.
-    await app.press("id:rail-chat-t2");
+    // A row of the right thread pane opens its own terminal, not another worker on the same issue.
+    await app.press(row("running", "6"));
     await app.waitFor("id:conversation-worker-thread");
-    expect(app.accessibility("id:rail-chat-t2")?.selected).toBe(true);
-    expect(app.accessibility("id:rail-chat-t1")?.selected).toBe(false);
+    expect(app.shows("id:rail-chat-t2")).toBe(false);
+    expect(app.shows("id:rail-chat-t1")).toBe(false);
     expect(app.texts()).toContain("PR #602");
     await app.press("id:conversation-back");
     expect(app.shows(`${row("running", "6")} >> text:PR #602`)).toBe(true);
@@ -1150,5 +1150,48 @@ test("a worker jump preserves the open conversation and its unsent message", asy
   await app.waitFor("id:worker-to-code");
   expect(app.value("id:conversation-input")).toBe("Keep this draft");
   expect(bodies("close")).toEqual([]);
+  expect(bodies("feedback")).toEqual([]);
+});
+
+test("a project PM keeps its main draft while an explicitly selected worker owns only a side transcript", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app, bodies, chooseRepository, openLink } = await openConsole({
+    read: ({ repository_id }) => ok(page(repository_id!, { workers: [
+      thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
+    ] })),
+  }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
+  await chooseRepository(FIRST);
+  await openLink("pm");
+  await app.waitFor("id:project-thread-t2");
+  expect(app.shows("id:project-pm-page")).toBe(true);
+  expect(app.shows("id:pm-chat")).toBe(true);
+  expect(app.shows("id:conversation-page")).toBe(false);
+  expect(bodies("read")).toEqual([]);
+  await app.type("id:pm-input", "PM draft A");
+  await app.press("id:project-thread-t2");
+  await app.waitFor("id:conversation-worker-thread");
+  expect(app.shows("text:Worker result A")).toBe(true);
+  expect(bodies("read")).toEqual([{ repository_id: FIRST, mode: "open" }]);
+  expect(app.shows("id:pm-chat")).toBe(true);
+  expect(app.shows("id:conversation-orchestrator-thread")).toBe(false);
+  expect(app.value("id:pm-input")).toBe("PM draft A");
+  await app.press("id:conversation-back");
+  await app.waitFor("id:project-thread-t2");
+  await app.waitUntil(() => bodies("close").length === 1);
+  expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
+  expect(app.shows("text:Worker result A")).toBe(false);
+  expect(app.value("id:pm-input")).toBe("PM draft A");
+  await app.press("id:project-thread-t2");
+  await app.waitFor("id:conversation-worker-thread");
+  await chooseRepository(SECOND);
+  await app.waitUntil(() => !app.shows("id:conversation-worker-thread"));
+  await app.waitUntil(() => bodies("close").length === 2);
+  expect(app.shows("id:project-pm-page")).toBe(true);
+  expect(app.shows("text:Worker result A")).toBe(false);
+  expect(bodies("read").filter(body => body.mode === "open")).toEqual([
+    { repository_id: FIRST, mode: "open" }, { repository_id: FIRST, mode: "open" },
+  ]);
+  expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
+  expect(bodies("shell-end")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
 });

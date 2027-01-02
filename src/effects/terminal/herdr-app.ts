@@ -699,6 +699,7 @@ export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options
 export function runSeatWithoutApp(placement: HerdrSeatPlacement, labels: HcLabels, options: HerdrCoreOptions = {}): Record<string, unknown> {
   if (placement.command !== 'tab.new') throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'a seat without Herdr.app joins no tab');
   const { argv, task, folder } = placement.args as { readonly argv: readonly string[]; readonly task?: string; readonly folder: string };
-  const { address } = hcRun({ argv: prepareSplitArgv(argv, task), labels, cwd: folder, noParent: true, keep: true }, options);
+  const { address, state } = hcRun({ argv: prepareSplitArgv(argv, task), labels, cwd: folder, noParent: true, keep: true }, options);
+  if (state !== 'live') throw new Error('The remote terminal had already ended before launch was confirmed.');
   return { terminal: address };
 }

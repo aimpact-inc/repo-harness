@@ -6,7 +6,7 @@ import { architecturePullRequestsSource } from '../../core/dev-activity/architec
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { collectSetupSnapshot, runSetupProcess, startSetupCollector } from '../setup/collector';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
-import type { SetupSnapshotV3 } from '../../core/setup/types';
+import type { SetupSnapshotV4 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
@@ -15,15 +15,13 @@ import { createDirectionRead, createFeatureTreeRead } from './direction-reads';
 import { startFeatureTreeCollector, type FeatureTreeCache } from './feature-tree-collector';
 import { OPERATOR_DIRECTION_ROUTE } from '../../core/operator/direction';
 import { OPERATOR_FEATURE_TREE_ROUTE } from '../../core/operator/feature-tree-view';
-import { startArchitectureMapCollector, type ArchitectureConstraintEvidence, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
+import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
 import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
-import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import type { ContractDriftPacketV1, ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
-import type { ArchitectureDriftReadTarget, ArchitectureStewardHost, ArchitectureStewardRuntimePort } from './architecture-steward-host';
-import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
-import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
+import { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
+import type { ContractDriftPacketV1 } from 'archctx-contracts';
+import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE } from '../../core/operator/architecture-steward';
 import type { ArchitectureDocsHost, ArchitectureDocsHostOptions, ArchitectureDocsRuntimePort } from './architecture-docs-host';
 import { architectureDocsRunsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
@@ -34,16 +32,22 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { fileURLToPath } from 'node:url';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
 import { OPERATOR_READ_ONLY_GIT_ENVIRONMENT } from '../git/execution-child-environment';
-import { createBoundedTaskReadHandler, readOperatorTaskProcess, repositoryWorkerEnvironment } from './supervised-read-process';
+import { createBoundedTaskReadHandler, repositoryWorkerEnvironment } from './supervised-read-process';
 import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
 import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute } from './repository-open-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
-import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { admitPmConfigurationChannel } from './pm-configuration-channel';
+import { OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE, OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE } from '../../core/operator/pm-default-brain';
+import { pmDefaultBrainWriteRoute, readPmDefaultBrainRoute } from './pm-default-brain-route';
 import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
+import { NATIVE_SUBAGENTS_GLOBAL_PATH, NATIVE_SUBAGENTS_PROJECT_ROUTE } from '../../core/setup/native-subagents';
+import { createNativeSubagentsRead } from './native-subagents-route';
 import { createProjectToolsRead } from './project-tools-route';
+import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
@@ -111,6 +115,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
+  Object.freeze({ id: 'native_subagents_global', method: 'GET', pattern: NATIVE_SUBAGENTS_GLOBAL_PATH, write: false }),
+  Object.freeze({ id: 'native_subagents_project', method: 'GET', pattern: NATIVE_SUBAGENTS_PROJECT_ROUTE.source, write: false }),
   Object.freeze({ id: 'project_tool_declarations', method: 'GET', pattern: PROJECT_TOOLS_ROUTE.source, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
@@ -134,6 +140,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_unknown_status', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true }),
+  Object.freeze({ id: 'pm_default_brain_read', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_default_brain_apply', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_unknown_dispose', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source, write: true }),
@@ -146,6 +154,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'question_answers', method: 'POST', pattern: OPERATOR_QUESTION_ANSWERS_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
+  Object.freeze({ id: 'mcp_remove', method: 'POST', pattern: OPERATOR_MCP_REMOVE_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
   // It adds one row to the repository registry; the chosen folder stays unchanged.
   Object.freeze({ id: 'repository_open', method: 'POST', pattern: OPERATOR_REPOSITORY_OPEN_ROUTE.source, write: true }),
@@ -173,8 +182,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_drift', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source, write: false }),
-  Object.freeze({ id: 'architecture_repairs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source, write: true }),
-  Object.freeze({ id: 'architecture_repair', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_docs_status', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_docs_runs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE.source, write: true }),
   Object.freeze({ id: 'architecture_docs_run', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.source, write: false }),
@@ -199,7 +206,7 @@ export interface OperatorServerOptions {
   /** Start the in-process Dev Activity collector (operator serve). Ignored when a cache reader is injected. */
   readonly dev_activity_collector?: boolean;
   /** Setup snapshot cache reader. GET serves only this cache; it never runs setup check. */
-  readonly read_setup?: () => SetupSnapshotV3;
+  readonly read_setup?: () => SetupSnapshotV4;
   /** Start the in-process setup collector (operator serve). Ignored when a cache reader is injected. */
   readonly setup_collector?: boolean;
   /** Bot access cache reader. GET serves only this cache; it never runs the doctor or Herdr. */
@@ -253,12 +260,8 @@ export interface OperatorServerOptions {
   };
   /** The one durable PM client. Missing service never starts a resident host. */
   readonly pm_queue?: PmSupervisorClient;
-  /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
-  readonly architecture_steward?: {
-    readonly runtime?: ArchitectureStewardRuntimePort;
-    readonly read_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
-    readonly measure_constraints?: (repoPath: string) => Promise<ArchitectureConstraintEvidence | null>;
-  };
+  /** Read-only architecture contract drift port for synthetic tests. */
+  readonly read_architecture_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
   readonly architecture_docs?: {
     readonly runtime?: ArchitectureDocsRuntimePort;
     readonly read_status?: ArchitectureDocsHostOptions['read_status'];
@@ -362,78 +365,16 @@ export async function startOperatorServer(
   const readDocsCache = (id: string) => (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(id);
   const readFeatureTreeCache = (id: string) => (options.read_feature_tree ?? featureTree?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const))(id);
   const whiteboard = createWhiteboardStore({ env: options.env, read_github: readGithub });
-  const readSetupCache = (): SetupSnapshotV3 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
-  const injectedDriftRead = options.architecture_steward?.read_drift;
-  // Close aborts the evidence reads of running repairs; each drift read also has the archctx view budget.
-  const stewardReads = new AbortController();
-  const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean, expected: ProjectionExpectedSnapshotV1 | null): Promise<ContractDriftPacketV1> => {
-    if (injectedDriftRead) return Promise.resolve().then(() => injectedDriftRead(target.repository_path, verifyGreen));
-    const { ARCHITECTURE_VIEW_TIMEOUT_MS } = require('../architecture/architecture-read') as typeof import('../architecture/architecture-read');
-    const { decodeContractDriftPacket } = require('archctx-contracts') as typeof import('archctx-contracts');
-    const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen, expected_snapshot: expected };
-    return readOperatorTaskProcess({
-      env: options.env, kind: 'architecture', request, decode: value => decodeContractDriftPacket(value), failures: ARCHITECTURE_FAILURES,
-      signal: AbortSignal.any([stewardReads.signal, AbortSignal.timeout(ARCHITECTURE_VIEW_TIMEOUT_MS)]),
-    });
-  };
+  const readSetupCache = (): SetupSnapshotV4 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
+  const injectedDriftRead = options.read_architecture_drift;
   const resolveRegisteredRepoPath = (repositoryId: string): string | null => {
     const match = readRepoHarnessRegistrySnapshot({ env: options.env }).repos.find(entry => entry.id === repositoryId);
     return match ? match.path : null;
   };
+  const readNativeSubagents = createNativeSubagentsRead(options.env);
   const readProjectTools = createProjectToolsRead(options.env);
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment, queue: options.pm_queue });
-  const readGoverningAdrs = (target: ArchitectureDriftReadTarget, affectedNodes: readonly string[]): readonly GoverningAdrSummary[] => {
-    if (affectedNodes.length === 0) return [];
-    const { readCommittedNativeContext } = require('../architecture/model-reader') as typeof import('../architecture/model-reader');
-    const { context } = readCommittedNativeContext(target.repository_path);
-    const nodes = context.model.nodes;
-    const parents = new Map<string, string>();
-    const children = new Map<string, string[]>();
-    for (const node of nodes) {
-      if (typeof node.id !== 'string' || typeof node.parent !== 'string') continue;
-      parents.set(node.id, node.parent);
-      const list = children.get(node.parent) ?? [];
-      list.push(node.id);
-      children.set(node.parent, list);
-    }
-    const related = new Set<string>();
-    const up = [...affectedNodes];
-    while (up.length > 0) {
-      const id = up.pop()!;
-      if (related.has(id)) continue;
-      related.add(id);
-      const parent = parents.get(id);
-      if (parent !== undefined) up.push(parent);
-    }
-    const down = [...affectedNodes];
-    while (down.length > 0) {
-      const id = down.pop()!;
-      for (const child of children.get(id) ?? []) {
-        if (related.has(child)) continue;
-        related.add(child);
-        down.push(child);
-      }
-    }
-    return context.decisions
-      .filter(decision => decision.appliesTo.some(nodeId => related.has(nodeId)))
-      .map(decision => ({ id: decision.id, title: decision.title, path: decision.path }));
-  };
-  let architectureSteward: ArchitectureStewardHost | null = null;
-  const architectureStewardHost = (): ArchitectureStewardHost => {
-    if (architectureSteward === null) {
-      const { claudeArchitectureStewardRuntime, createArchitectureStewardHost } = require('./architecture-steward-host') as typeof import('./architecture-steward-host');
-      architectureSteward = createArchitectureStewardHost({
-        runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
-        read_drift: readLiveDrift,
-        read_governing_adrs: readGoverningAdrs,
-        // Without a map collector there is no constraint evidence, so no repair is verified.
-        measure_constraints: target => options.architecture_steward?.measure_constraints?.(target.repository_path)
-          ?? architectureMap?.measure(target.repository_id, stewardReads.signal) ?? Promise.resolve(null),
-      });
-    }
-    return architectureSteward;
-  };
   let architectureDocs: ArchitectureDocsHost | null = null;
   const architectureDocsHost = (): ArchitectureDocsHost => {
     if (architectureDocs === null) {
@@ -459,20 +400,17 @@ export async function startOperatorServer(
       read_setup: readSetupCache,
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
+    mcpRemovalWriteRoute(options.env, () => setup?.wake()),
     reportingLanguageWriteRoute(options.language_settings),
     repositoryOpenWriteRoute(options.env, repositoryRegistered),
     repositorySetupWriteRoute(options.env, repositoryRegistered),
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
     pmConfigurationWriteRoute(options.env),
+    pmDefaultBrainWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
-    architectureRepairsWriteRoute({
-      host: architectureStewardHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
-      resolve_repository_path: resolveRegisteredRepoPath,
-    }),
     architectureDocsRunsWriteRoute({
       host: architectureDocsHost,
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
@@ -577,7 +515,12 @@ export async function startOperatorServer(
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
       return;
     }
-    if (OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
+    if (OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.test(pathname)) {
+      if (write) await readPmDefaultBrainRoute({ request, response, url, headOnly }, writeToken, options.env);
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
+      return;
+    }
+    if ((OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) || OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.test(pathname)) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
     if (OPERATOR_QUESTION_ANSWERS_ROUTE.test(pathname) && (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined || url.search !== '')) {
       sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can answer questions.','Use the desktop app.'),headOnly);return;
     }
@@ -640,6 +583,7 @@ export async function startOperatorServer(
       || readDirection(read)
       || readFeatureTree(read)
       || readProjectTools(read)
+      || readNativeSubagents(read)
       || await readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;
@@ -727,7 +671,6 @@ export async function startOperatorServer(
     activeTaskReadCompletions,
     injectedDriftRead,
     resolveRegisteredRepoPath,
-    architectureStewardHost,
     architectureDocsHost,
     docsEnv: options.env,
     readDocsStatus: options.architecture_docs?.read_status,
@@ -807,13 +750,12 @@ export async function startOperatorServer(
   const close = (): Promise<void> => {
     if (closeCompletion) return closeCompletion;
     closed = true;
-    stewardReads.abort();
     questions.close();
     runtimeService?.close();
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

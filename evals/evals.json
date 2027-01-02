@@ -358,7 +358,7 @@
       },
       "expectations": [
         "Treats scaffold as new project or module creation.",
-        "Uses plan catalog A-K instead of ad hoc stack guessing.",
+        "Uses the plan catalog instead of ad hoc stack guessing.",
         "Attaches the repo-local workflow after product scaffold creation."
       ]
     },

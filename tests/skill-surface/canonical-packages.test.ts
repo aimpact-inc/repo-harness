@@ -2,23 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import {
-  externalSkillsForSelection,
   facadesForSelection,
-  hostSkillPlacements,
-  mutationPathSkillNames,
   parseSkillSurfaceCatalog,
-  selectionOwnedSkillNames,
 } from "../../src/core/skill-surface/catalog";
 import { PLUGIN_IDS } from "../../src/core/skill-surface/plugin-manifest";
-
-// SSD-03 staged these packages as pure content, inactive until SSD-06
-// repointed the manifest at them. SSD-06 has now performed that activation
-// (plan "File ownership by slice", SSD-06 row: "Activate canonical packages
-// and remove old authoring directories in the same integration slice"), so
-// this file's content-quality describe blocks are unchanged in spirit but
-// the former "inertness proof" flips to an "activation proof": these
-// packages now DO appear in manifest.json packages[] and in the selector
-// outputs their owner selections require.
 
 const ROOT = join(import.meta.dir, "..", "..");
 const SKILLS_ROOT = join(ROOT, "assets", "skills");
@@ -68,16 +55,6 @@ const CANONICAL_PACKAGES: ReadonlyArray<{
   },
 ];
 
-/**
- * SSD-03 also staged two reference-only bundle directories with no owning
- * SKILL.md of their own (`repo-harness-root-references`,
- * `repo-harness-check-references`). SSD-06 dissolved both: their content
- * moved to its final canonical home (a root `references/` file for the
- * router, or a `references/` file under the surviving
- * `repo-harness-check` facade) and the bundle directories were deleted.
- * These are the same content-quality gates the bundle dirs used to receive,
- * now pointed at the files' new homes.
- */
 const DISSOLVED_REFERENCE_FILES = [
   join(ROOT, "references", "handoff.md"),
   join(ROOT, "references", "workflow-packaging-rubric.md"),
@@ -153,8 +130,6 @@ describe("canonical packages: every reference file is reachable from its SKILL.m
 });
 
 describe("canonical packages: no imported stale/retired guidance", () => {
-  // Concrete patterns SSD-03 was explicitly told not to import, plus this
-  // repo's own retired-term vocabulary.
   const STALE_PATTERNS = [
     // Old pre-rename command prefix (e.g. "agentic-dev-init"). The trailing
     // hyphen distinguishes it from the legitimate current doc name
@@ -253,20 +228,5 @@ describe("canonical packages: activation proof — present in manifest v2 and co
   test("repo-harness-product is discovered only when the product plugin is selected", () => {
     expect(facadesForSelection(catalog, ["product"])).toContain("repo-harness-product");
     expect(facadesForSelection(catalog, [])).not.toContain("repo-harness-product");
-  });
-
-  test("no selector output still names the old disambiguating staging directory repo-harness-plan-canonical", () => {
-    const allSelectorNames: string[] = [];
-    for (const plugins of [[], PLUGIN_IDS, undefined]) {
-      if (plugins !== undefined) allSelectorNames.push(...facadesForSelection(catalog, plugins));
-      allSelectorNames.push(...externalSkillsForSelection(catalog, plugins));
-      const placements = hostSkillPlacements(catalog, plugins);
-      allSelectorNames.push(...placements.claude, ...placements.codex);
-    }
-    const { repoHarnessSkills, externalSkills } = mutationPathSkillNames(catalog);
-    allSelectorNames.push(...repoHarnessSkills, ...externalSkills);
-    allSelectorNames.push(...selectionOwnedSkillNames(catalog));
-    expect(allSelectorNames.some((name) => name.includes("repo-harness-plan-canonical"))).toBe(false);
-    expect(existsSync(join(SKILLS_ROOT, "repo-harness-plan-canonical"))).toBe(false);
   });
 });

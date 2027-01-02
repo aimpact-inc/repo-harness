@@ -1,10 +1,10 @@
 import "../theme/fonts";
-import { cleanup, mount, signal, View } from "nsh";
+import { cleanup, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { ToolTab, WorkspaceLocation } from "../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
-import type { SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupSnapshotV4 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, currentSeatsConfig, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
@@ -35,8 +35,8 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   },
 ];
 
-const SAMPLE_SETUP: SetupSnapshotV3 = {
-  projection_version: "repo-harness.setup.v3",
+const SAMPLE_SETUP: SetupSnapshotV4 = {
+  projection_version: "repo-harness.setup.v4",
   status: "ready",
   reason: null,
   collected_at: "2026-12-04T10:00:00.000Z",
@@ -126,6 +126,7 @@ const SAMPLE_SETUP: SetupSnapshotV3 = {
     { host: "pi", other_skills: [{ name: "shared-fixture", source: "host_directory" }] },
     { host: "antigravity", other_skills: null },
   ],
+  huacnlee_cargo: { status: "present", version: "0.103.0-5", upgrade: true },
   native_tools: { codex_plugin_declarations:[{id:"codex-user@market",enabled:true}], antigravity_plugins:[{id:"agy-user",version:"1.2.3"}], claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], claude_mcp: [{ id: "claude-user-docs", hostname: "claude.example.com" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",
   hooks: [
@@ -141,15 +142,7 @@ const SAMPLE_SETUP: SetupSnapshotV3 = {
     },
   ],
   hook_usage: null,
-  fleet: [
-    {
-      name: "explorer",
-      description: "Read-only codebase survey",
-      model: "haiku",
-      effort: "high",
-      hosts: { claude: "installed", codex: "installed", pi: "installed", antigravity: null },
-    },
-  ],
+
 };
 
 const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
@@ -186,7 +179,6 @@ const ALL_SEAT_RANGES = Object.fromEntries(
     id,
     {
       models: [{ runtime: "claude" as const, model: "opus" }],
-      fleet: ["explorer"],
       tools: ["read" as const, "edit" as const, "shell" as const],
     },
   ]),
@@ -195,7 +187,7 @@ const ALL_SEAT_RANGES = Object.fromEntries(
 const SAMPLE_SEATS: SeatsConfigV1 = {
   ...DEFAULT_SEATS_CONFIG,
   // Historic hidden control used a now-disabled host; only the current worker should block save.
-  orchestrator: { runtime: "agy", model: "gemini-4-neon-high", effort: null, advisor_model: null, fleet: [], tools: ["gh", "mcp", "net", "read", "shell", "tasks"] },
+  orchestrator: { runtime: "agy", model: "gemini-4-neon-high", effort: null, advisor_model: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] },
   workers: {
     "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
     "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
@@ -216,18 +208,16 @@ const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
   defaults: currentSeatsConfig(DEFAULT_SEATS_CONFIG),
   ranges: {
     runtimes: [
-      { id: "claude", enabled: true, effort: true, fleet: true },
-      { id: "codex", enabled: true, effort: true, fleet: true },
-      { id: "pi", enabled: false, effort: false, fleet: true },
-      { id: "agy", enabled: false, effort: false, fleet: false },
+      { id: "claude", enabled: true, effort: true },
+      { id: "codex", enabled: true, effort: true },
+      { id: "pi", enabled: false, effort: false },
+      { id: "agy", enabled: false, effort: false },
     ],
     efforts: ["low", "medium", "high"],
     agy_models: null,
-    roles: [{ name: "explorer", writable: false }],
     seats: ALL_SEAT_RANGES,
     worker: {
       models: [{ runtime: "claude" as const, model: "opus" }],
-      fleet: ["explorer"],
       tools: ["read", "edit", "shell"],
     },
   },
@@ -426,6 +416,7 @@ type Tab = "environment" | "board" | "tools";
 
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
+  const toolsRemoval = signal("");
   const toolsProject = signal(REPO_ID);
   const toolsTab = signal<ToolTab>("skills");
   const toolsReceipt = signal<"a" | "empty-b">("a");
@@ -525,9 +516,10 @@ function Batch3BTestRoot() {
           <If when={tab() === "tools"}>
             <View class="flex-row gap-2">
               <Button testID="tools-select-b" variant="outline" size="sm" onPress={() => toolsProject.set("repo_b")}>Select B</Button>
+              <Text testID="tools-removal-receipt">{toolsRemoval()}</Text>
               <Button testID="tools-read-b" variant="outline" size="sm" onPress={() => toolsReceipt.set("empty-b")}>B response</Button>
             </View>
-            <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
+            <ToolsPage removeMcp={async target => { toolsRemoval.set(`${target.provider}:${target.repository_id ?? "global"}:${target.id}`); return "removed"; }} snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
               refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
               projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,codex_plugin_declarations:[{id:"codex-project@market",enabled:false}],claude_plugin_declarations:[{id:"fixture@market",enabled:false},{id:"project-off@fixture-market",enabled:false},{id:"project-on@fixture-market",enabled:true}],claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],agent_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}],pi_skill_folders:["pi-project-skill"],pi_mcp:[{id:"pi-project-mcp",kind:"definition",hostname:"pi-project.example.com"},{id:"pi-project-override",kind:"override",hostname:null}],antigravity_mcp:[{id:"agy-project-mcp",hostname:"agy-project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",codex_plugin_declarations:[],claude_plugin_declarations:[],claude_skill_folders:[],claude_mcp:[],agent_skill_folders:[],codex_mcp:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]}}
               tab={toolsTab()} onTab={(next) => toolsTab.set(next)} />

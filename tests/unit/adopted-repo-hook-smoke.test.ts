@@ -1,0 +1,131 @@
+import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { delimiter, join } from 'path';
+import { planAdoption } from '../../src/effects/adoption/plan';
+import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
+import { HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../src/cli/hook/event-telemetry';
+import { ROUTES, type HookEvent, type RouteId } from '../../src/cli/hook/route-registry';
+import { runHook } from '../../src/cli/hook/runtime';
+
+const ROOT = join(import.meta.dir, '..', '..');
+
+function routeInput(event: HookEvent, routeId: RouteId, cwd: string): { readonly host: 'claude' | 'codex' | 'antigravity'; readonly input?: string } {
+  switch (`${event}.${routeId}`) {
+    case 'SessionStart.default': return { host: 'claude' };
+    case 'PreToolUse.subagent': return { host: 'claude', input: JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'Inspect the fixture and report evidence.' } }) };
+    case 'UserPromptSubmit.inbox': return { host: 'claude', input: JSON.stringify({ prompt: 'check task inbox' }) };
+    case 'SubagentStart.context': return { host: 'codex', input: JSON.stringify({ hook_event_name: 'SubagentStart', session_id: 'hrd09-fixture' }) };
+    case 'Stop.default': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: false }) };
+    case 'PostToolBatch.mail-hint': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'PostToolBatch', session_id: 'hrd09-fixture', tool_calls: [] }) };
+    default: throw new Error(`missing route fixture for ${event}.${routeId}`);
+  }
+}
+
+function readEventRecords(repo: string): unknown[] {
+  return readFileSync(join(repo, '.ai/harness/runs/hook-events.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+describe('HRD-09 terminal runtime migration', () => {
+  test('all current routes stay on one typed authority in an adopted repository', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'hrd09-integrated-'));
+    // HOME is isolated so no route reads the real ~/.claude or ~/.codex, and it
+    // has to live outside `repo`: Bun writes its transpile cache under
+    // $HOME/Library/Caches/bun, and inside the repo those files land in the
+    // drift scan's untracked set, which spawns one CLI per path and pushes the
+    // Stop route past its budget.
+    const home = mkdtempSync(join(tmpdir(), 'hrd09-home-'));
+    try {
+      mkdirSync(join(repo, 'src'), { recursive: true });
+      writeFileSync(join(repo, 'src/example.ts'), 'export const fixture = true;\n');
+      writeFileSync(join(repo, 'README.md'), '# HRD-09 integrated fixture\n');
+
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: repo });
+      execFileSync('git', ['config', 'user.email', 'fixture@example.com'], { cwd: repo });
+      execFileSync('git', ['add', '.'], { cwd: repo });
+      execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: repo });
+
+      const planned = planAdoption({ repoRoot: repo, mode: 'standard', apply: true });
+      const applied = applyAdoptionPlan(planned, { record: 'ledger', env: { HOME: home } });
+      expect(applied.ok).toBe(true);
+      expect(applied.restore).toBe(`rh config restore --repo '${realpathSync(repo)}'`);
+      expect(planAdoption({ repoRoot: repo, mode: 'standard' }).summary.plannedTotal).toBe(0);
+      // Adoption lands as a commit in practice. Committing it here keeps the
+      // Stop route's git-derived architecture changed set at the realistic
+      // post-adoption delta instead of replaying the whole 70-file adoption
+      // transaction through the per-path cascade.
+      execFileSync('git', ['add', '-A'], { cwd: repo });
+      execFileSync('git', ['commit', '-q', '-m', 'adopt harness'], { cwd: repo });
+
+      const fakeBin = join(repo, '.test-bin');
+      const providerLog = join(repo, '.provider-invocations');
+      mkdirSync(fakeBin);
+      for (const provider of ['claude', 'codex']) {
+        const shim = join(fakeBin, provider);
+        writeFileSync(shim, [
+          '#!/bin/sh',
+          ...(provider === 'claude' ? [
+            'if [ "$1" = "plugin" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then',
+            "  printf '[]\\n'",
+            '  exit 0',
+            'fi',
+          ] : []),
+          'case "$*" in',
+          `  --version|-V) printf '%s\\n' '${provider}-fixture 1.0.0'; exit 0 ;;`,
+          `  *) printf '%s\\n' ${provider} >> ${JSON.stringify(providerLog)}; exit 99 ;;`,
+          'esac',
+          '',
+        ].join('\n'));
+        chmodSync(shim, 0o755);
+      }
+
+      for (const route of ROUTES) {
+        const fixture = routeInput(route.event, route.routeId, repo);
+        const result = runHook({
+          event: route.event,
+          routeId: route.routeId,
+          cwd: repo,
+          input: fixture.input,
+          env: {
+            ...process.env,
+            HOME: home,
+            PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ''}`,
+            HOOK_REPO_ROOT: repo,
+            HOOK_HOST: fixture.host,
+            REPO_HARNESS_WORKFLOW_PROFILE: 'routine',
+            REPO_HARNESS_CLI: join(ROOT, 'src/cli/index.ts'),
+          },
+        });
+        expect(result.handler).toBe(route.handler);
+      }
+
+      const records = readEventRecords(repo);
+      expect(records).toHaveLength(ROUTES.length);
+      expect(new Set(records.map((record) => (record as { event_id: string }).event_id)).size).toBe(ROUTES.length);
+      expect(new Set(records.map((record) => `${(record as { event: string }).event}.${(record as { route_id: string }).route_id}`)))
+        .toEqual(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)));
+      for (const record of records) {
+        expect((record as { protocol: string }).protocol).toBe(HOOK_EVENT_TELEMETRY_PROTOCOL);
+      }
+      expect(existsSync(providerLog) ? readFileSync(providerLog, 'utf8') : '').toBe('');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 120000);
+});

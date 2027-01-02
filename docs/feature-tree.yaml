@@ -147,8 +147,13 @@ needs:
             given: "一个连接器的登录状态在本机读不到"
             when: "用户查看它"
             then: "显示“未知”和原因，不显示成没装或已登录"
+          - id: scenario-6
+            name: "只移除指定 MCP 配置"
+            given: "Claude 和 Codex 声明了同名 MCP 服务"
+            when: "用户在本机或当前项目工具页选择一个服务并确认移除"
+            then: "仅移除指定宿主及范围的标准配置声明，读回核对，其他声明与程序保持不变；不支持的配置明确拒绝"
         excludes:
-          - "在页面上直接安装、删除或登录，第一版只给命令"
+          - "在页面上直接卸载服务程序、安装插件或登录连接器"
           - "显示密钥、令牌或本机私人路径"
       - id: skills-hub
         name: "技能目录：选用现有技能，原版只有一处"
@@ -158,7 +163,7 @@ needs:
     journey:
       - id: step-1
         step: "核对机器、大脑和账户的可见事实"
-        features: [shared-capacity-facts, four-harnesses, quota-view, cloud-quota]
+        features: [shared-capacity-facts, four-harnesses, quota-view]
       - id: step-2
         step: "按任务难度和授权选择资源"
         features: [model-routing, shared-resource-allocation]
@@ -188,6 +193,10 @@ needs:
         name: "看各家模型还剩多少额度"
       - id: cloud-quota
         name: "云端看得到本机额度"
+        cancelled:
+          reason: "负责人明确不再需要断连云端查看本机额度；旧私有 GitHub issue 快照传输退休，实际本地额度、Herdr 机器状态和资源路由保留。"
+          disposition: out_of_scope
+          source: https://github.com/aimpact-inc/repo-harness/issues/4760
       - id: four-harnesses
         name: "可选接入 OAR 支持并验证合格的大脑"
       - id: model-routing
@@ -612,7 +621,7 @@ needs:
     journey:
       - id: step-1
         step: "先看每件事到了哪一步"
-        features: [progress]
+        features: [progress, software-factory-live, software-factory-replay]
       - id: step-2
         step: "检查对应 agent 的对话或终端"
         features: [read-chats, jump-to-terminal, code-mode]
@@ -622,6 +631,63 @@ needs:
     features:
       - id: progress
         name: "进度：每件事到了哪一步"
+      - id: software-factory-live
+        name: "实时工厂：一眼看清本机项目的工作现场"
+        story: "负责人在自己的执行域管理多个已登记项目时，从全厂地图看清真实 PM、Worker 和待决工作，必要时进入对应项目。"
+        scenarios:
+          - id: all-projects
+            name: "看全厂而不是逐页找项目"
+            given: "本机登记了多个项目，有忙碌、等待和未知的项目"
+            when: "负责人打开实时 Campus，缩放、拖动或返回全图"
+            then: "地图包含所有登记项目，不分页；可查看任一项目的实时 Line 或列表，打开并不读取历史回放"
+          - id: observed-work
+            name: "真实开工与派工分开"
+            given: "PM receipt、Worker 生命周期和 Herdr 终端有实际观测，另有尚未确认启动的派工"
+            when: "实时状态刷新"
+            then: "显示已观测的项目、工作和时间，尚未确认的派工不画成正在工作的角色，也不把模型名猜成 agent"
+          - id: partial-observation
+            name: "来源断开如实显示"
+            given: "一个项目的本机终端或 BBS 来源不可读取，其他项目仍有有效观测"
+            when: "负责人查看全厂或该项目"
+            then: "区别新鲜、陈旧、未观测和未知；来源不可读不是空闲，其他项目的有效观测不消失"
+          - id: inspect-without-effects
+            name: "查看而不改变工作"
+            given: "某项目有待决问题或正在运行的 Worker"
+            when: "负责人操作地图、切换列表或查看项目详情"
+            then: "定位对应的只读现场，不替负责人答题、授权、派工、合并或操作终端；实时视图不新增 GitHub 定时轮询"
+        excludes:
+          - "在实时工厂切换历史回放；访问其他开发者的本地执行域或把其 GitHub 活动当本机进程事实"
+      - id: software-factory-replay
+        name: "从首页回放并分享当天的真实工作证据"
+        story: "负责人从首页独立的今日工厂回放入口看一天内项目和 PR 的实际事件，选择时间或单个工作，并按需复制可分享的摘要。"
+        scenarios:
+          - id: home-replay
+            name: "从首页进入历史，不打扰实时工厂"
+            given: "实时工厂已展示本机项目，今天有可读取的历史事件"
+            when: "负责人点击首页今日工厂回放"
+            then: "打开当天独立的回放页面，可查看单项目 Line 或历史 Campus，在时间轴暂停、定位和跟随 PR，不改变实时工厂状态"
+          - id: exact-pr-events
+            name: "每件工作的事件按真实证据推进"
+            given: "同一 issue 有两个 PR，其中一项检查失败后在同一提交重跑，后来才有新的实际工作与合并"
+            when: "回放经过这些事件"
+            then: "每个 PR 独立显示，重复观察不重复计数；失败停在原阶段，同提交重跑不是返工，新工作才对应制造；合并不显示为发布或整单结束"
+          - id: partial-history
+            name: "缺失记录不虚构"
+            given: "一部分来源被截断、读取失败或没有实际 Worker 启动回执，其他来源仍有记录"
+            when: "负责人回放历史事件"
+            then: "标示实际缺失的来源、观测时间和未知角色，其他有效事件仍可看；整天未读到的项目不画成空闲或工作"
+          - id: measured-coverage
+            name: "覆盖率和真实开工证据分开"
+            given: "完整日期有独立可核对的所有作者合并 PR 分母，或日期不完整、截断、不含合并"
+            when: "负责人查看回放的覆盖信息"
+            then: "分别量测 Line 的提交/检查/合并事实和 Campus 含实际关联 PR 的 Worker 启动证据；分别达到 90% 才满足原各自验收条件，无法量测不是通过，实时观察不替代历史验收"
+          - id: explicit-summary
+            name: "按需复制当天摘要"
+            given: "回放有实际事件和缺失来源记录"
+            when: "负责人明确选择复制摘要"
+            then: "仅复制所选当天的可分享事件、观测日期和缺失来源，不包含私人执行数据，不自动对外发送或把合并说成发布"
+        excludes:
+          - "从回放启动工作、回复问题或授权；无实际 Worker 回执时虚构角色；用回放替代真实交付或设备验收"
       - id: read-chats
         name: "看对话，也能给反馈"
       - id: jump-to-terminal
@@ -698,7 +764,7 @@ needs:
           disposition: superseded
           source: https://github.com/aimpact-inc/repo-harness/pull/4815
           removed_by: 4815
-          look_again: "替代方案 #4824 的早期试验至多 5/19 有工作开始证据；单仓真实事件覆盖达到 90% 并验收后，再确定替代功能"
+          look_again: "旧房间不恢复。替代目标已分为 software-factory-live 与 software-factory-replay；白板 P49 的实时观测与历史 Line/Campus 覆盖分别验收，早期 5/19 不能证明 Worker 实际开工覆盖。"
   - id: fewer-interruptions
     name: "集中处理需要我决定的事"
     journey:

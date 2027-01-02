@@ -21,7 +21,7 @@ import { withHeavyChildSlot } from '../process-budget';
 import { startObservationLoop } from '../observation-loop';
 
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
-import type { SetupReason, SetupSnapshotV3 } from '../../core/setup/types';
+import type { SetupReason, SetupSnapshotV4 } from '../../core/setup/types';
 import { decodeAgentRuntimeProbe, type AgentRuntimeProbeV1, type AgentRuntimesCacheV1, type AgentRuntimesReason } from '../../core/board/seats-dispatch/agents-settings';
 
 export const SETUP_INTERVAL_MS = 10 * 60_000;
@@ -129,7 +129,7 @@ export interface SetupCollectorOptions {
 
 export interface SetupCollectorHandle {
   /** Cache read only; never starts work. */
-  readonly read: () => SetupSnapshotV3;
+  readonly read: () => SetupSnapshotV4;
   /** Agent runtime probe cache; `collection_pending` until the first probe settles, or always when the probe is off. */
   readonly read_agent_runtimes: () => AgentRuntimesCacheV1;
   /** Resolves when the cycle in flight, if any, has settled. */
@@ -148,7 +148,7 @@ function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /** A ready snapshot from the child, or the fixed reason it is not one. */
 export async function collectSetupSnapshot(options: SetupCollectorOptions & { readonly signal: AbortSignal }):
-Promise<{ readonly ok: true; readonly snapshot: SetupSnapshotV3 } | { readonly ok: false; readonly reason: SetupReason | null }> {
+Promise<{ readonly ok: true; readonly snapshot: SetupSnapshotV4 } | { readonly ok: false; readonly reason: SetupReason | null }> {
   const invoke = () => (options.run_process ?? runSetupProcess)(SETUP_CHILD_ARGV, {
     cwd: options.cwd ?? process.cwd(),
     env: childEnv(options.env ?? process.env),
@@ -237,7 +237,7 @@ export function startSetupCollector(options: SetupCollectorOptions = {}): SetupC
         : { status: 'stale', reason: outcome.reason, probe: runtimes.probe };
     }
   };
-  const loop = startObservationLoop<SetupSnapshotV3, SetupReason>({
+  const loop = startObservationLoop<SetupSnapshotV4, SetupReason>({
     cycle: async ({ signal, publish, publishFailure }) => {
       const outcome = await collectSetupSnapshot({ ...options, signal })
         .catch(() => ({ ok: false as const, reason: 'setup_check_failed' as const }));
@@ -256,7 +256,7 @@ export function startSetupCollector(options: SetupCollectorOptions = {}): SetupC
     first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
-    read: (): SetupSnapshotV3 => {
+    read: (): SetupSnapshotV4 => {
       ensureDemanded();
       const state = loop.read();
       return state.state === 'observed' ? state.value : unavailableSetupSnapshot(state.state === 'unavailable' ? state.reason : 'collection_pending');

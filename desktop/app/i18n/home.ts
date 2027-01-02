@@ -1,4 +1,5 @@
 export const en = {
+  'home.replay.today': 'Today’s factory replay',
   'home.loading': 'Reading what waits for you…',
   'home.unread': 'Cannot tell what waits for you',
   'home.known': '{count} known to wait for you',
@@ -56,6 +57,7 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  'home.replay.today': '今日工厂回放',
   'home.loading': '正在看有什么在等你…',
   'home.unread': '现在看不到有没有事等你',
   'home.known': '已知 {count} 件事等你',

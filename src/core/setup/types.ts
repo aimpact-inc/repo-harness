@@ -1,14 +1,13 @@
 // Public contract for GET /api/v1/setup. See
 // plans/plan-20261010-0320-operator-console-kumo.md §8 for the authority table.
 // Every value is a projection of one `rh setup check` run (the
-// `runInitHook` builder), the route registry, the skill catalog, or the
-// packaged agent fleet. Values that have no authority are null; consumers must
+// `runInitHook` builder), the route registry or the skill catalog. Values that have no authority are null; consumers must
 // not infer them. Free text is redacted with `publicAgentConfigText`.
 
 import type { SetupNativeTools } from './native-tools';
 import type { SkillProjectionState } from '../skill-surface/projection-state';
 
-export const SETUP_PROJECTION = 'repo-harness.setup.v3' as const;
+export const SETUP_PROJECTION = 'repo-harness.setup.v4' as const;
 
 /** Same members and order as `RouteHost` (src/cli/hook/route-registry.ts). */
 export const SETUP_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
@@ -199,17 +198,12 @@ export interface SetupHookUsage {
   recent_denials: SetupHookDenial[];
 }
 
-export interface SetupFleetRole {
-  /** Frontmatter `name` of agents/fleet/<name>.md. */
-  name: string;
-  description: string | null;
-  model: string | null;
-  effort: string | null;
-  /** From setup check `tooling.agent_fleet`; null when that host or role is not reported. */
-  hosts: SetupPerHost<'installed' | 'missing' | null>;
-}
+export type SetupCargo =
+  | { status: 'missing' | 'other' | 'unavailable' }
+  | { status: 'present'; version: string; upgrade: boolean };
 
-export interface SetupSnapshotV3 {
+export interface SetupSnapshotV4 {
+  huacnlee_cargo: SetupCargo | null;
   projection_version: typeof SETUP_PROJECTION;
   status: SetupSnapshotStatus;
   /** Null exactly when status is ready. */
@@ -232,5 +226,4 @@ export interface SetupSnapshotV3 {
   hooks: SetupHookEvent[];
   /** Null when there is no data, the collector found no repository root, or a hook log read failed. */
   hook_usage: SetupHookUsage | null;
-  fleet: SetupFleetRole[];
 }

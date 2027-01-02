@@ -14,7 +14,6 @@ type ChangeKind = 'added' | 'modified' | 'deleted';
 
 interface ProtectedPathState {
   readonly entries: Manifest;
-  readonly notified: string | null;
 }
 
 interface Change {
@@ -74,7 +73,7 @@ export function protectedPathChanges(repoRoot: string, env: NodeJS.ProcessEnv): 
   const current = scan(repoRoot);
   const previous = readState(repoRoot);
   const changes = previous ? compare(previous.entries, current) : [];
-  if (!previous || changes.length) writeState(repoRoot, { entries: current, notified: null }, env);
+  if (!previous || changes.length) writeState(repoRoot, { entries: current }, env);
   if (!previous) return 'Baseline recorded for _ops/ and _ref/.';
   if (!changes.length) return 'No changes under _ops/ or _ref/.';
   return changes.map(change => `${change.kind} ${JSON.stringify(change.path)}`).join('\n');

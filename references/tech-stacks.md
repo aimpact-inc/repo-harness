@@ -10,14 +10,13 @@ healthcare, commerce, and internal operations are overlays on these stacks.
 - TypeScript is the main language. Web UI, native app UI (TSX), the Hono
   backend, contracts, and tooling use TypeScript.
 - Rust is the second language. Use it for CPU hotspots, native kernels, and
-  NSH native extensions.
-- Go is for container or long-running services and for mainland-China clouds.
-  It is not a second application language.
+  NSH native extensions or a pure-Rust NSH app when the runtime should remain narrow.
+- Go is for container or long-running services, mainland-China clouds, and Plan M NSGo apps.
 - Python is for research, data, and eval sidecars only.
 
 ## Quick Decision Tree
 
-### Core Plans (A-F)
+### Core Plans (A-F, L, M)
 
 ```text
 Start -> What stack boundary changes the scaffold most?
@@ -37,8 +36,12 @@ Start -> What stack boundary changes the scaffold most?
 |-- Cloudflare web/edge delivery is the primary deployment shape?
 |   `-- Plan E: Workers SSR/static assets/R2/KV/Queues/DO plus external SQL
 |
+|-- Personal product needs desktop/mobile/web or mini-program exploration?
+|   `-- Plan M: Go + NSGo (first recommendation, mini programs experimental)
+|
 |-- Native desktop or mobile app?
-|   `-- Plan F: NSH native app (Rust core + TSX UI)
+|   |-- Plan F: NSH + TSX for flexible UI and native capabilities
+|   `-- Plan L: NSH pure Rust for a narrow performance-focused runtime
 |
 `-- Need a sidecar/runtime family?
     `-- Choose Custom Presets (G-K)
@@ -59,10 +62,8 @@ Use these as sidecar/runtime families, not domain presets:
 - Web UI is the React ecosystem on Vite. Do not default to Next.js. If a React
   webapp needs public SEO/SSR plus an authenticated workspace, use TanStack
   Start + Vite on Cloudflare Workers.
-- Native desktop and mobile apps use NSH. Do not use WebView shells (Tauri,
-  Electron, or similar) and do not use Expo/React Native.
-- Use NSGo only for WeChat/Douyin mini-program trials. NSGo is pre-1.0 and its
-  API is not stable.
+- For personal products targeting multiple app platforms, first evaluate NSGo (Plan M). Mini programs and HarmonyOS are experimental, not a delivery guarantee.
+- For other native desktop and mobile apps, prefer NSH (Plans F and L). Do not use WebView shells (Tauri, Electron, or similar) or Expo/React Native.
 - Start new work on the latest stable major in `assets/versions.json`, for
   example Hono 5, TypeScript 7, Vite 8, and Astro 7. Do not scaffold on an
   older major. Check the registry before you change that file.
@@ -186,21 +187,89 @@ D1 is opt-in only. Do not choose it by default for cost-sensitive or agent-heavy
 workloads. Agent runtimes that need Node compatibility, local tools, long-lived
 workers, or heavier sidecars run on a VPS or container behind the Hono backend.
 
-## Plan F: NSH native app
+## Plan M: Go + NSGo personal multi-platform app
 
-Use when the product needs a native desktop or mobile app.
+First evaluate this for personal products that need several app targets,
+especially where a mini-program might be useful. Keep a single Go app and
+choose a local/standalone Go service or a Hono cloud/serverless API only if a
+backend is needed; do not scaffold both by default.
+
+- Follow the [official NSGo project guide](https://github.com/nsgo-dev/nsgo).
+  Scaffold uses `nsgo init -module example.com/<name> <name>`; replace the
+  example module path with the intended publishing path before release.
+- Pin the Go tool in go.mod and retain the actual Go-generated dependency
+  files and nsgo.yaml. Use `go tool nsgo check`, `go tool nsgo test`,
+  `nsgo doctor`, `nsgo build`, and the upstream setup-nsgo action when needed.
+- Upstream reports desktop, mobile and web targets. HarmonyOS, WeChat, QQ,
+  Alipay and Douyin mini programs remain experimental. Check actual platform
+  APIs, package budgets and real devices. The upstream [mini-program architecture](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/miniprogram.md) documents the 2 MiB per-package constraint, split WASM and still-unverified vendor-device sharing behavior.
+  Neither a successful web build nor a local preview qualifies a mini-program
+  for production publication.
+- No automatic tool install or target deployment is part of this plan.
+  NSH remains preferable for projects with established NSH controls or a
+  specific Rust-native runtime need.
+
+## Plan F: NSH + TSX native app
+
+Use for a native app with rich or frequently changing interface and product logic; retain native capabilities and controls in Rust. This is the flexible default, not an assumption that every workload is faster.
 
 Default stack:
 
+- Official mixed template by default; when no app-native extension is needed, use `rh run init-project <name> F bun ts`.
 - NSH 0.12 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
 - `nsh.json` manifest, `app/` TSX UI, `nsh dev`, `nsh check`, `nsh test`, and
   `nsh package --target <platform>`
 - Rust extensions under `ext/` for native capabilities and kernels
 - Shared Hono/API boundary or Supabase/Postgres backend
-- NSGo only for a WeChat/Douyin mini-program trial
+- Choose Plan M for a personal multi-target product or mini-program exploration
 
 NSH is pre-1.0. Pin the version and plan one migration for each minor release.
-Do not use WebView shells or Expo/React Native.
+Use compatible shared native crates such as [nsh-design](https://github.com/aimpact-inc/nsh-design), [fin-ui](https://github.com/aimpact-inc/fin-ui) and [gen-ui](https://github.com/aimpact-inc/gen-ui) as needed, rather than duplicating their controls. A signed static TSX OTA update requires the matching installed native shell and API/features; native changes require rebuilding that shell. Do not use WebView shells or Expo/React Native.
+
+## Plan L: NSH pure Rust native app
+
+Use for a narrow native application whose control logic, startup, latency or
+memory constraints justify an all-Rust runtime. Choose based on a measured
+target workload, not a blanket performance or binary-size promise.
+
+- Official `nsh init <name> --template rust`, `nsh.json` with `rust: "."` and
+  `root: "App"`, and a registered Rust component in `src/lib.rs`.
+- Reuse compatible Rust control crates where relevant. Do not link TSX/QuickJS
+  unless the product needs it.
+- Pin NSH and the Rust toolchain. Use `nsh run`, `cargo test`, `nsh test`,
+  and `nsh package --target <platform>` on the real target.
+- Native code changes need a rebuilt executable; an explicit binary-delta
+  updater can reduce downloads, but is not static TSX OTA.
+- See [NSH 0.12 Rust app structure](https://github.com/longbridge/nsh/blob/v0.12.0/website/docs/rust.md).
+
+### NSH tooling reference (F and L)
+
+Load the [official NSH 0.12 Skill](https://github.com/longbridge/nsh/blob/v0.12.0/skills/nsh/SKILL.md) and its
+[tooling index](https://github.com/longbridge/nsh/blob/v0.12.0/skills/nsh/references/tooling.md)
+as needed. Follow upstream installation and setup-nsh instructions with a
+reviewed version. Use `nsh add` / `nsh update` for dependencies; retain real
+nsh.lock and Cargo.lock wherever the selected template generates them.
+Do not install or replace tools automatically. These references govern the
+three official template modes (`ts`, `mixed`, `rust`).
+
+### Cargo parallel worktrees (Plans F and L, optional)
+
+For Rust compilation in multiple Herdr worker worktrees, consider the pinned
+[huacnlee/cargo v0.103.0-6 release](https://github.com/huacnlee/cargo/releases/tag/v0.103.0-6).
+The release reports fixes for several multi-Cargo deadlocks and reuse of
+unchanged compiled code. Same-checkout builds serialize; separate worktrees
+can still build concurrently. Rare first-build, differing environment or
+build-script inputs, concurrent source edits, and nested Cargo calls can
+still hang. Stop a stuck build and retry after verifying its process and
+worktree state; avoid simultaneous edits in one checkout.
+
+This is an optional, owner-approved project toolchain choice, not a scaffold
+dependency. Pin the reviewed release and verify the official artifact for the
+actual host before use. Keep standard Cargo as the default, do not replace
+global Cargo or install the fork automatically, and obtain approval before
+changing the pin. Generate and commit the real Cargo.lock using the selected
+Cargo instead of hand-writing it. Measure parallel throughput and resource
+use; the upstream measurements are not project-specific evidence.
 
 ## Plan G: Python research/data/agent sidecar
 
@@ -267,7 +336,7 @@ Keep the Rust boundary narrow. TypeScript keeps product authority.
 
 ## Plan K: Fully custom composition
 
-Use when the stack cannot be expressed as A-J plus overlays. A good custom plan
+Use when the stack cannot be expressed as the other catalog families plus overlays. A good custom plan
 still states:
 
 - frontend shell
@@ -279,12 +348,12 @@ still states:
 
 ## AI-Native Scaffold Profiles
 
-AI-native scaffold selection is an overlay on the A-K stack-family catalog, not
+AI-native scaffold selection is an overlay on the stack-family catalog, not
 a new lettered plan.
 
 | Profile | Use case | Default boundary |
 |---------|----------|------------------|
-| `none` | Normal app | Use the selected A-K family unchanged |
+| `none` | Normal app | Use the selected catalog family unchanged |
 | `chat-agent` | AI chat, RAG, or help assistant | assistant-ui or AI SDK stream over the existing API |
 | `collaborative-editor` | AI-aware documents, CMS, or knowledge workspace | Vite app + editor primitives + explicit sync contracts |
 | `runtime-console` | Trace/replay/prompt playground/approval console | assistant-ui + AG-UI + Bun/Hono gateway |

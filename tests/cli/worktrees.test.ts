@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { basename, join, resolve } from 'node:path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { recordPluginSelection } from '../helpers/install-ownership';
+import { installStateFixturePath, recordPluginSelection } from '../helpers/install-ownership';
 import { controlledWorktreeProcessPreload } from '../helpers/controlled-worktree-processes';
 import { decodeWorktreeCleanupRequest, worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
 import type { WorktreeView, WorktreesSnapshot } from '../../src/core/public-projections/worktrees';
@@ -169,6 +169,39 @@ test('path resolves a listed id only inside its own registered repository and re
   refused(['--repository', otherId, '--worktree', green.id], 'inventory_unavailable');
   writeFileSync(join(f.home, 'registered-repos.json'), '{');
   refused(['--repository', repository, '--worktree', green.id], 'inventory_unavailable');
+});
+
+test('Desktop path resolves only a registered worktree despite absent or obsolete install selection', () => {
+  const f = fixture();
+  const env = { ...process.env, HOME: f.parent, REPO_HARNESS_HOME: f.home };
+  const entry = resolve(import.meta.dir, '../../desktop/cli.ts');
+  const cli = (...args: string[]) => spawnSync(process.execPath, [entry, 'worktrees', ...args], { cwd: f.main, env, encoding: 'utf8', timeout: 30_000 });
+  const repository = repoHarnessRepoIdFor(f.main);
+  const worktree = worktreeId(resolveGitCommonDirectory(f.main), realpathSync(f.green));
+  const statePath = installStateFixturePath(env);
+  const args = ['path', '--repository', repository, '--worktree', worktree];
+  for (const state of ['fresh', 'core-only', 'cloud', 'invalid'] as const) {
+    if (state === 'fresh') rmSync(statePath, { force: true });
+    else if (state === 'core-only') recordPluginSelection(env, []);
+    else if (state === 'cloud') recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+    else writeFileSync(statePath, '{');
+    const before = existsSync(statePath) ? readFileSync(statePath, 'utf8') : null;
+    const result = cli(...args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ protocol: 1, kind: 'operator_worktree_path', repository_id: repository, worktree_id: worktree, path: realpathSync(f.green) });
+    const refused = cli('path', '--repository', repoHarnessRepoIdFor(join(f.parent, 'unregistered')), '--worktree', worktree);
+    expect([refused.status, refused.stdout, JSON.parse(refused.stderr).error.code]).toEqual([2, '', 'repository_not_found']);
+    const rawPath = cli('path', '--repository', repository, '--worktree', f.green);
+    expect([rawPath.status, rawPath.stdout, JSON.parse(rawPath.stderr).error.code]).toEqual([2, '', 'invalid_argument']);
+    expect(existsSync(statePath) ? readFileSync(statePath, 'utf8') : null).toBe(before);
+  }
+  const unsupported = cli('clean', '--ids', worktree, '--expected-digest', '0'.repeat(64));
+  expect(unsupported.status).not.toBe(0);
+  expect(unsupported.stderr).toContain('Unsupported Desktop command');
+  expect(existsSync(f.green)).toBe(true);
+  writeFileSync(join(f.home, 'registered-repos.json'), '{');
+  const malformedRegistry = cli(...args);
+  expect([malformedRegistry.status, malformedRegistry.stdout, JSON.parse(malformedRegistry.stderr).error.code]).toEqual([2, '', 'inventory_unavailable']);
 });
 
 test('without plugins, the lifecycle subcommands run and list, clean and path need the operator plugin', () => {

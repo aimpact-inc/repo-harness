@@ -1455,9 +1455,9 @@ test('a named seat outside the list starts, and the claim records the choice, th
     comment: (_issue, body) => { comments.push(body); return 'https://example.test/claim-1'; },
     launch: async (seat, _labels, cwd, routeClass) => {
       launched.push(seat);
-      const launch = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'guided' }, 'seats', [],
+      const launch = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'guided' }, 'seats',
         { agy: { executable: 'agy', cwd }, routeClass });
-      const lean = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'lean' }, 'seats', [],
+      const lean = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'lean' }, 'seats',
         { agy: { executable: 'agy', cwd }, routeClass });
       expect(launch.brief).toContain('1. Before you edit, read the affected code.');
       expect(lean.brief).toContain('Read the owning code and trace one real input before editing;');
@@ -1535,7 +1535,7 @@ test.skipIf(process.platform === 'win32')('runDispatch starting three units prob
       ...DEFAULT_SEATS_CONFIG,
       workers: {
         ...workerSeats({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }, { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high' }),
-        'worker-opus-high': { ...newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'high' }), fleet: [] },
+        'worker-opus-high': { ...newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'high' }) },
       },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,

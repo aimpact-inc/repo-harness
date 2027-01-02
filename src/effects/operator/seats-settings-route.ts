@@ -33,7 +33,6 @@ import {
 } from '../board/seats-dispatch/seats-configuration';
 import { sharedSettingsRefusal } from './global-cli';
 import type { OperatorWriteRoute } from './write-channel';
-import { hasInheritedZaiKey } from '../pi-host-probe';
 import { OperatorWriteRefusal } from './write-run';
 
 export const OPERATOR_SETTINGS_SEATS_PATH = '/api/v1/settings/seats' as const;
@@ -52,7 +51,6 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   revision_conflict: { status: 409, next_action: 'Reload the settings, then apply your change again.' },
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
   seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
-  pi_ultra_fleet_unsupported: { status: 422, next_action: 'Use the built-in Z.ai explorer model with ZAI_API_KEY in the launch environment, clear the fleet, or choose a different route.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
   seat_not_found: { status: 404, next_action: 'Reload the seats configuration and verify that the worker seat exists.' },
   seat_route_fixed: { status: 422, next_action: 'Write the worker lists again with rh seats tiers --file <json>.' },
@@ -68,7 +66,6 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   seat_effort_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
   seat_effort_unverified: { status: 503, next_action: 'Sign in to agy so that it lists its models, or set the agy seat effort to Default, then save again.' },
   seat_tool_not_allowed: { status: 422, next_action: CHOOSE_FROM_RANGES },
-  seat_fleet_not_allowed: { status: 422, next_action: CHOOSE_FROM_RANGES },
 });
 
 /** GET: the stored base catalog section, or the defaults, with its revision, the defaults and the ranges the form may offer. */
@@ -78,8 +75,7 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   const pool = readSeatPoolCache(env);
   const defaults = pool === null
     ? DEFAULT_SEATS_CONFIG
-    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes,
-      platform: process.platform, zaiEnvAuth: hasInheritedZaiKey(env) }).seats;
+    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes }).seats;
   const displayedSeats = has_stored_seats ? base_seats : defaults;
   const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...currentSeatsConfig(displayedSeats) },
     defaults: currentSeatsConfig(defaults), ranges: seatsRanges(enabled_runtimes, agyModels) });

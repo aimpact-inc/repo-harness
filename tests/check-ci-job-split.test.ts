@@ -424,17 +424,17 @@ describe('single affected verification and daily fallback', () => {
     expect(await selectAffectedTests(['scripts/smoke.sh'], sources, [])).toEqual(['tests/options.test.ts', 'tests/read.test.ts']);
   });
 
-  test('keeps the real setup fleet consumer and exported directory roots', async () => {
+  test('retired Setup Fleet source edge is gone but exported directory roots stay covered', async () => {
     const sources = new Map([
       ['agents/fleet/example.md', '# Role'],
       ['src/cli/commands/setup-snapshot.ts', readFileSync(join(ROOT, 'src/cli/commands/setup-snapshot.ts'), 'utf8')],
-      ['tests/fleet.test.ts', "import { readFleetRoles } from '../src/cli/commands/setup-snapshot'; readFleetRoles();"],
+      ['tests/setup.test.ts', "import { readHostSkillRoots } from '../src/cli/commands/setup-snapshot'; readHostSkillRoots();"],
       ['src/root.ts', "const DIR = join(import.meta.dir, '../agents/fleet'); export { DIR };"],
       ['tests/export.test.ts', "import { DIR } from '../src/root'; consume(DIR);"],
       ['src/default.ts', "const DIR = join(import.meta.dir, '../agents/fleet'); function read(directory = DIR) { return readdirSync(directory); } export function run(value) { return read(value); }"],
       ['tests/default.test.ts', "import '../src/default';"],
     ]);
-    expect(await selectAffectedTests(['agents/fleet/example.md'], sources, [])).toEqual(['tests/default.test.ts', 'tests/export.test.ts', 'tests/fleet.test.ts']);
+    expect(await selectAffectedTests(['agents/fleet/example.md'], sources, [])).toEqual(['tests/default.test.ts', 'tests/export.test.ts']);
   });
 
   test('a root parameter of an exported entry with no local caller keeps the real global rules consumer', async () => {
@@ -764,8 +764,8 @@ describe('single affected verification and daily fallback', () => {
       ['PR architecture constraint and evidence', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
       ['Published ArchContext integration evidence', `\${{ ${afterInstall} && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}`, publishedCommand],
       [undefined, "steps.archctx-release.outputs.verified == 'true'", undefined],
-      // LedgerEnforcement runs on each PR, a documentation-only PR included.
-      ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],
+      // ADR and feature-tree contracts run on each PR, including documentation-only PRs.
+      ['ADR and feature tree', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh contracts --base "$BASE_SHA"'],
     ]);
     for (const step of checks) expect(step['continue-on-error']).toBeUndefined();
     // A ready code PR runs 7 jobs, each on Linux: every other job is daily.
@@ -924,7 +924,7 @@ describe('single affected verification and daily fallback', () => {
         }
       }
     }
-    // The static job must succeed in each mode; LedgerEnforcement is not optional.
+    // The static job must succeed in each mode; Actual contract validation remains required.
     for (const statics of ['success', 'failure', 'cancelled', 'skipped', '']) {
       expect(run('success', 'success', 'affected', statics) === 0).toBe(statics === 'success');
       expect(run('success', 'skipped', 'documentation', statics) === 0).toBe(statics === 'success');

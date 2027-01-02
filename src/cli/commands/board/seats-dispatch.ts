@@ -73,10 +73,12 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
       if (options.seat !== undefined && (options.issues === undefined || options.reason === undefined) || options.reason !== undefined && options.seat === undefined) command.error('--seat requires --issues and --reason');
       if (options.machine !== undefined && (options.issues === undefined || options.asMachine !== undefined)) command.error('--machine requires --issues and does not go with --as-machine');
       if ((options.repository !== undefined || options.space !== undefined) && options.asMachine === undefined) command.error('--repository and --space require --as-machine');
+      if(options.asMachine!==undefined&&(options.repository===undefined||options.issues===undefined))command.error('--as-machine requires --repository and --issues');
       for (const name of [options.machine, options.asMachine]) if (name !== undefined && !HC_MACHINE_NAME.test(name)) command.error(`${JSON.stringify(name)} is not a machine name of hc`);
       const json = command.optsWithGlobals<BoardOptions>().json === true;
       // Only `--repository` leaves the current directory, and then no other read may use it.
       let repoRoot = process.cwd();
+      let remoteExecutionEntered=false;
       try {
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
         if (options.asMachine !== undefined && process.platform === 'win32') throw new DispatchError('rh starts no seat on Windows for another machine yet');
@@ -84,6 +86,10 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
         const bundle = options.issues === undefined ? null : bundleIssues(options.issues);
         const dispatch = (dry_run: boolean) => runDispatch({
           repo_root: repoRoot, parent, host, dry_run, bundle, machine: options.asMachine === undefined ? null : { name: options.asMachine, space: options.space ?? null },
+          ...(options.asMachine===undefined?{}:{
+            authorizeRemoteWrite:()=>{if(registeredCheckout(options.repository!)!==repoRoot)throw new DispatchError('The registered remote checkout changed; nothing was started.');},
+            onExecute:()=>{remoteExecutionEntered=true;},
+          }),
           ...(options.seat === undefined ? {} : { choice: seatChoice(options.seat, options.reason!) }), earlyStart: options.earlyStart,
           launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
@@ -120,8 +126,9 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
       } catch (error) {
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError
           || options.machine !== undefined && error instanceof HerdrCoreError)) throw error;
-        recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message })}\n`);
+        if (options.asMachine === undefined || remoteExecutionEntered) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message,
+          ...(options.asMachine!==undefined&&!remoteExecutionEntered?{kind:'repo-harness.dispatch-refusal',disposition:'not_started'}:{}) })}\n`);
         process.exitCode = 1;
       }
     });

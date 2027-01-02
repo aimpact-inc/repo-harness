@@ -1,6 +1,6 @@
 # Repo Harness Desktop — Paper & Ink Design Specification
 
-This specification governs the native NSH (`longbridge/nsh` v0.12.0) Operator Desktop shell in `desktop/` of this repository. Two authorities split the work. The repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes) owns the palette, type roles and radii; the desktop takes its colors from that palette, except the neutral dark surfaces, and chooses the step for each role (§ 1). The app's shadcn/ui kit in `app/ui/` owns the components: its spec is `app/ui/README.md`. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) under shadcn/ui's token names; presentation code (`app/shell/`, `app/features/`, `app/desktop/`, `app/components/`) never uses raw hex/rgb literals or Unicode characters as icons, and `bun run check:ui` holds the screen rules.
+This specification governs the native NSH (`longbridge/nsh` v0.12.0) Operator Desktop shell in `desktop/` of this repository. Two authorities split the work. The repo-harness design system (`docs/design/operator-console/design-system/tokens.json` at the repository root) owns the palette, type roles and radii; the desktop takes its colors from that palette, except the neutral dark surfaces, and chooses the step for each role (§ 1). The app's shadcn/ui kit in `app/ui/` owns the components: its spec is `app/ui/README.md`. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) under shadcn/ui's token names; presentation code (`app/shell/`, `app/features/`, `app/desktop/`, `app/components/`) never uses raw hex/rgb literals or Unicode characters as icons, and `bun run check:ui` holds the screen rules.
 
 ## 1. Color Roles (`Paper & Ink`)
 
@@ -58,7 +58,7 @@ The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in t
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); six pages without groups (`Home`, `Progress`, `Architecture`, `Docs`, `Conversation`, `Environment`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a one-row footer: language and theme as icon buttons, then the quota. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); eight pages without groups (`Home`, `Whiteboard`, `Conversation`, `Progress`, `Architecture`, `Docs`, `Environment`, `Tools`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a one-row footer: language and theme as icon buttons, then the quota. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
 - Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press opens the repository on the page that shows, or on `Progress` from a page without a repository.
 - Chat list (`app/shell/ChatList.tsx`): the live seats, grouped by project. Each registered repository is one heading that opens and closes (`SidebarGroupTrigger`), in the registry order. The repository in the title bar opens when it changes; the others keep the owner's choice until the app closes. A closed project shows its state in words when it waits, is stuck or runs. In an open project the orchestrator comes first, then the workers that wait, run and idle. Each row has the agent tile, the issue and the state in words. An idle chat shows no word, so the chats that wait, are stuck or run stand out; its accessible name still says it. Two seats on one issue also show their terminal. A press opens that chat in its own repository. The list asks for no conversation grant, and only open projects are read. The collapsed rail does not show it.
 - Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and the same rows as the chat list. Idle chats fold into one group with their number, closed at first.
@@ -115,9 +115,51 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Seat meter | `Progress`: instant value change | Identical |
 
-### Line motion inventory (`app/features/board/`: `FactoryLine`)
+### Software Factory: live observation and recorded day replay
 
-The Line is the second view of Progress: one repository, one day, one card for each pull request. Each motion comes from an event or from the time that moves.
+The Feature Tree owns the two user outcomes `software-factory-live` and
+`software-factory-replay`. The owner-approved direction is Whiteboard P49:
+[real-time observation #4992](https://github.com/aimpact-inc/repo-harness/pull/4992)
+and [whole live campus and Home replay #4994](https://github.com/aimpact-inc/repo-harness/pull/4994).
+The live Progress factory is a present-tense read of local BBS, admitted PM
+and observed Worker/Herdr facts. Its Campus map fits all registered projects
+without pagination; pan, zoom, reset and switch to a readable list or open a
+project's live Line. No day reads, extra GitHub polling, guessed worker motion,
+remote developers' private state, or write/approval controls belong to it.
+A missing observation is visibly unknown, not a zero/idle state; keep other
+known sources and their timestamps.
+
+Home's recorded day replay is a separate destination (`#board/replay`), not a
+mode of the live factory. It has one card per PR, a shared date/cursor for
+historical Line and Campus, and explicit local copy of the selected day's
+summary. Source IDs deduplicate events; merge is not release, a failed check
+or same-commit rerun is not rework, and issue-only startup does not prove an
+exact PR start. Unknown sources and stale results remain visible in text. Do
+not replace actual status with motion, or introduce an additional state store.
+
+Use the current app palette and pixel cast. Repository color is a redundant
+visual cue, not the only label; needs-you is orange with words, failed checks
+or returned review red with words, merged green with words. Do not display
+private sessions, paths, raw internal IDs, percentage completion or fictional
+busy characters. Keep text and actions usable with reduced motion, and use
+pixel-snapped canvas scaling. The motion inventory below applies to recorded
+replay, except the explicit map interaction. Live observation must not animate
+historical milestones.
+
+Historical verification: the [retired intake's measured results](https://github.com/aimpact-inc/repo-harness/blob/9f4de041d2fd6dbe87b77270a6c6f5d2ce71d28d/docs/prds/20270101-1420-software-factory.prd.md#measured-results)
+and [visual design](https://github.com/aimpact-inc/repo-harness/blob/9f4de041d2fd6dbe87b77270a6c6f5d2ce71d28d/docs/prds/DESIGN-software-factory.md)
+are retained in Git, not parallel current requirements. Historical Line's
+90% GitHub commit/check/merge evidence and historical Campus's 90% complete
+actual Worker-start evidence use the independent all-author merged-PR
+population over complete days. The reported 85/86 Line sample is historical
+and not a verified current integrated result; actual Campus worker-start
+coverage and real-device/performance acceptance remain unverified. The live
+map fixtures do not prove either historical metric.
+
+### Recorded Line motion inventory (`app/features/board/`: `FactoryLine`)
+
+One repository, one selected day, one card for each pull request. Motion comes
+only from an observed event or the playback cursor.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -222,20 +264,23 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 
 ### Seats motion inventory (`app/features/board/SeatsPage.tsx`, the seats area of the Environment page, #4110 batch b2b)
 
+The area answers three questions, each in one card: who writes (the four tiers, each with its workers in order), who reviews (the four review seats, each with one line about its use), and what happens when the quota ends. A row says what is set in words: the runtime tile, the model name and the effort. Ids, tools, launch commands and the advisor are not on the closed page. A press opens the controls of one row in place, and only one row is open. Every edit saves with `Save`, except a temporary route: it takes effect at once, marks its row and keeps the saved setting. `Add worker` in a tier takes a worker that exists or makes a new one from a runtime, a model of the catalog and an effort.
+
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Seat picker; runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Picking another seat | Instant swap of the seat card's content | Identical |
-| Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
-| Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
-| Route order (`↑` `↓` `✕`), add candidate, change and revoke override | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Save and override confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Row of a tier, a review seat, a worker or the worker list: hover, press, open and close | `Item` with `onPress`: `motion.color` wash; the chevron swaps and the controls appear in place | `motion-reduce:transition-none` |
+| Runtime, effort, advisor, guidance and credit-mode choices | `SegmentedControl` `transition-colors` | `motion-reduce:transition-none` |
+| Model menu and `Add worker` menu | `DropdownMenu` | As the kit's menu |
+| Tool and `Use this seat` switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Typed model id and quota threshold fields | `Input` field frame `motion.color` and the focus ring | No transition |
+| Worker order (`↑` `↓` `✕`), remove and keep a worker, temporary route and the way back | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Save and temporary route confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
 | Seats loading | `Spinner` with its label | The spinner stops turning |
-| Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
+| Temporary route and new worker dialogs open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
-| Override, limit, fleet and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
+| Temporary, removed, limit and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
 
-### Home, project profile, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
+### Home, project profile, documentation language and Bot access motion inventory (#4110 b7)
 
 Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
 
@@ -247,15 +292,14 @@ Home uses one `Scroll`. From the top: one headline that says how many things wai
 | Number cards, question choices, orchestrator window and repository buttons | `Button` or `Item`: `motion.press`, `motion.color` and the keyboard focus ring. A choice uses `loading` while the answer is sent | Scale stays at `1`, no transition. Focus stays visible |
 | Row and card buttons (Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
-| First read of a page or a section (Home, Bot access, ACP) | `Spinner` with its label | The spinner stops turning |
+| First read of a page or a section (Home, Bot access) | `Spinner` with its label | The spinner stops turning |
 | Stale registrations row hover and press (Environment) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Stale registrations disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
 | Project profile | `SegmentedButtons` (`Button` `outline` `sm` with `selected`): no choice without an answer, a press on the chosen one confirms it again; `motion.press` and `motion.color`. The date in the rule line is the save feedback | Scale clamps to `1`, no transition |
 | Documentation language | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
-| Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | External links (PR, issue, package) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Status marks, counts, badges, alerts | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
-| Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
+| Saving / Saved words (documentation language) | Instant text swap | Identical |
 | Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition; the swap stays |
 
 ### Architecture workspace motion inventory (`app/features/architecture/`, #4110 b1b)
@@ -302,9 +346,8 @@ A switch at the start of the control row of the whiteboard page changes between 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Discard, Reload | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Docs and review use toggles on a runtime row | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Review use toggle on a runtime row | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Runtime enable switch | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
-| Default docs runtime choice | `RadioGroupItem` `motion.color` hover wash; the dot appears in place | `motion-reduce:transition-none` |
 | Save agent settings, idle | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Save agent settings | `Button` `loading`: a `Spinner` before the label while the write runs; the label says `Saving…` | The spinner stops turning |
 | Agent settings loading | `Spinner` with its label | The spinner stops turning |

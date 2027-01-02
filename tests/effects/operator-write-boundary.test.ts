@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
 import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../src/core/operator/pm-chat';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../src/core/operator/pm-configuration';
+import { OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE, OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE } from '../../src/core/operator/pm-default-brain';
 import { executionChildEnvironment } from '../../src/effects/git/execution-child-environment';
 import {
   OPERATOR_API_PATH_PREFIX,
@@ -46,7 +47,7 @@ import {
 } from '../../src/effects/operator/seats-settings-route';
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
-import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
+import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE } from '../../src/core/operator/architecture-steward';
 
 /**
  * Scan the declared inventory independently of the write flag. A native
@@ -66,15 +67,14 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'conversation_feedback', 'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
       'environment_chat_messages', 'environment_chat_abort',
-      'pm_configuration_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
-      'question_answers', 'settings_report_language_write',
+      'pm_configuration_apply', 'pm_default_brain_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
+      'question_answers', 'mcp_remove', 'settings_report_language_write',
       'repository_open', 'repository_setup', 'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
-      'architecture_repairs',
       'architecture_docs_runs',
     ];
     const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 6), 'environment_chat_history',
-      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(6)];
+      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(6, 7), 'pm_default_brain_read', ...admittedWrites.slice(7)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
@@ -117,6 +117,8 @@ describe('operator structural write boundary', () => {
       'conversation_shell_open',
       'conversation_shell_end',
       'setup',
+      'native_subagents_global',
+      'native_subagents_project',
       'project_tool_declarations',
       'environment_chat_messages',
       'environment_chat_abort',
@@ -138,6 +140,8 @@ describe('operator structural write boundary', () => {
       'pm_unknown_status',
       'pm_configuration_read',
       'pm_configuration_apply',
+      'pm_default_brain_read',
+      'pm_default_brain_apply',
       'pm_chat_messages',
       'pm_chat_abort',
       'pm_unknown_dispose',
@@ -149,6 +153,7 @@ describe('operator structural write boundary', () => {
       'question_answers',
       'settings_agents',
       'settings_report_language',
+      'mcp_remove',
       'settings_report_language_write',
       'repository_open',
       'repository_setup',
@@ -171,8 +176,6 @@ describe('operator structural write boundary', () => {
       'architecture_refactor',
       'architecture_map',
       'architecture_drift',
-      'architecture_repairs',
-      'architecture_repair',
       'architecture_docs_status',
       'architecture_docs_runs',
       'architecture_docs_run',
@@ -203,7 +206,7 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_abort')).toEqual({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_history')).toEqual({ id: 'environment_chat_history', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat')).toEqual({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false });
-    expect(OPERATOR_ROUTES.filter(route => ['pm_thread_read','pm_input_status','pm_approvals_read','pm_configuration_read','pm_configuration_apply','pm_approval_decide','pm_unknown_preview','pm_unknown_status','pm_unknown_dispose'].includes(route.id))).toEqual([
+    expect(OPERATOR_ROUTES.filter(route => ['pm_thread_read','pm_input_status','pm_approvals_read','pm_configuration_read','pm_configuration_apply','pm_default_brain_read','pm_default_brain_apply','pm_approval_decide','pm_unknown_preview','pm_unknown_status','pm_unknown_dispose'].includes(route.id))).toEqual([
       { id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false },
       { id: 'pm_input_status', method: 'POST', pattern: OPERATOR_PM_INPUT_STATUS_ROUTE.source, write: false },
       { id: 'pm_approvals_read', method: 'POST', pattern: OPERATOR_PM_APPROVALS_READ_ROUTE.source, write: false },
@@ -211,6 +214,8 @@ describe('operator structural write boundary', () => {
       {id:'pm_unknown_status',method:'POST',pattern:OPERATOR_PM_UNKNOWN_STATUS_ROUTE.source,write:false},
       { id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false },
       { id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true },
+      { id: 'pm_default_brain_read', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.source, write: false },
+      { id: 'pm_default_brain_apply', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.source, write: true },
       {id:'pm_unknown_dispose',method:'POST',pattern:OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source,write:true},
       { id: 'pm_approval_decide', method: 'POST', pattern: OPERATOR_PM_APPROVAL_DECIDE_ROUTE.source, write: true },
     ]);
@@ -244,8 +249,8 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_refactor')).toEqual({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_map')).toEqual({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false });
     expect(patterns.get('architecture_drift')).toBe(OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source);
-    expect(patterns.get('architecture_repairs')).toBe(OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source);
-    expect(patterns.get('architecture_repair')).toBe(OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source);
+    expect(patterns.has('architecture_repairs')).toBe(false);
+    expect(patterns.has('architecture_repair')).toBe(false);
 
     expect(OPERATOR_REPOSITORIES_PATH.startsWith(OPERATOR_API_PATH_PREFIX)).toBe(true);
   });

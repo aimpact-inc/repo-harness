@@ -94,6 +94,10 @@ export interface DispatchInput {
   readonly earlyStart?: boolean;
   /** `--as-machine`: the machine of the project PM asked for this start and knows this machine by this name. Its Herdr.app shows the seat in `space`. */
   readonly machine?: { readonly name: string; readonly space: string | null } | null;
+  /** Recheck the target registry/checkout at the actual remote write boundaries. */
+  readonly authorizeRemoteWrite?: () => void;
+  /** A remote caller may report a definite no-start only before it enters executeDispatch. */
+  readonly onExecute?: () => void;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
   readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now' | 'claudeRepositoryRefusal'>>;
   readonly env?: NodeJS.ProcessEnv;
@@ -462,12 +466,16 @@ export async function readNextDispatch(input: DispatchRead): Promise<NextDispatc
 export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
   const env = input.env ?? process.env;
   const machine = input.machine ?? null;
+  if (machine !== null && !input.dry_run && input.authorizeRemoteWrite === undefined) throw new DispatchError('Remote dispatch has no write authorization; nothing was started.');
   const { parent, bodies } = await readParent(input);
   const repositoryId = String(readRepositoryId(input));
   const terminals = dispatchTerminals(input, repositoryId);
   // Nobody works in this checkout, so its base can be old; `worktrees start` takes the base as it is here.
-  if (machine !== null && !input.dry_run && gitSpawnSync(['fetch', '--quiet', 'origin'], { cwd: input.repo_root, encoding: 'utf8' }).status !== 0) {
-    throw new BoardCollectError(`git fetch failed in ${input.repo_root} on ${machine.name}; nothing was started`);
+  if (machine !== null && !input.dry_run) {
+    input.authorizeRemoteWrite?.();
+    if (gitSpawnSync(['fetch', '--quiet', 'origin'], { cwd: input.repo_root, encoding: 'utf8', env }).status !== 0) {
+      throw new BoardCollectError('Remote git fetch failed; nothing was started.');
+    }
   }
   const { plan, configuration, probes, quota, next, fullThreads } = await prepareDispatch(input, parent, terminals);
   const { seats } = configuration;
@@ -498,6 +506,10 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       comments,
     };
   };
+  if (!input.dry_run) {
+    input.authorizeRemoteWrite?.();
+    input.onExecute?.();
+  }
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, repo_root: input.repo_root, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota)?.model ?? null,

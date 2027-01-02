@@ -10,8 +10,6 @@ use std::process::Command;
 pub const SUPPORTED_PROTOCOL: u32 = 4;
 pub const OPERATOR_SERVICE: &str = "repo-harness-operator";
 pub const DEEP_LINK_FRAGMENT_MAX_CHARS: usize = 2_048;
-#[cfg(test)]
-const DEV_ACTIVITY_PROJECTION: &str = "repo-harness.dev-activity.v2";
 
 pub const CLI_NOT_FOUND: &str = "cli_not_found";
 pub const CLI_NOT_FOUND_ACTION: &str = "Reinstall Repo Harness Desktop, then reopen the app.";
@@ -38,11 +36,32 @@ fn bundled_cli(exe: &Path) -> io::Result<(PathBuf, PathBuf)> {
     Ok((bun, entry))
 }
 
-pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+/// NSH may compile the development extension in a generated crate directory,
+/// instead of running Cargo in its source tree. Only debug builds may resolve
+/// the source checkout from the app's working directory.
+#[cfg(debug_assertions)]
+fn debug_cli_entry(manifest_dir: &Path, cwd: &Path) -> io::Result<PathBuf> {
+    let candidates = [
+        manifest_dir.join("../../cli.ts"),
+        cwd.join("cli.ts"),
+        cwd.join("desktop/cli.ts"),
+    ];
+    candidates.into_iter().find(|entry| entry.is_file()
+        && entry.parent().is_some_and(|desktop| desktop.join("nsh.json").is_file()
+            && desktop.parent().is_some_and(|root| root.join("src/cli/index.ts").is_file())))
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+fn bundled_command(env: &RhEnvironment, installer: bool) -> io::Result<Command> {
     #[cfg(not(debug_assertions))]
     let (bun, entry) = bundled_cli(&std::env::current_exe()?)?;
     #[cfg(debug_assertions)]
-    let (bun, entry) = (PathBuf::from("bun"), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli.ts"));
+    let (bun, entry) = (PathBuf::from("bun"), debug_cli_entry(
+        Path::new(env!("CARGO_MANIFEST_DIR")), &std::env::current_dir()?)?);
+    command_for_cli(env, &bun, &entry, installer)
+}
+
+fn command_for_cli(env: &RhEnvironment, bun: &Path, entry: &Path, installer: bool) -> io::Result<Command> {
     let mut cmd = Command::new(&bun);
     #[cfg(unix)]
     cmd.env_clear().envs(env.iter());
@@ -58,7 +77,31 @@ pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
         cmd.env("PATH", std::env::join_paths(paths).map_err(io::Error::other)?);
     }
     cmd.args(["--smol", "--no-env-file", "--no-install", if cfg!(windows) { "--config=NUL" } else { "--config=/dev/null" }]);
-    cmd.arg(entry);
+    let script = if installer {
+        entry.parent().and_then(Path::parent).ok_or(io::ErrorKind::NotFound)?.join("src/cli/index.ts")
+    } else { entry.to_path_buf() };
+    if !script.is_file() { return Err(io::ErrorKind::NotFound.into()); }
+    cmd.arg(script);
+    Ok(cmd)
+}
+
+pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+    bundled_command(env, false)
+}
+
+/// Exactly the bundled installer, never an executable or argument supplied by TSX.
+pub fn clean_install_command(env: &RhEnvironment) -> io::Result<Command> {
+    finish_clean_install_command(bundled_command(env, true)?, env)
+}
+
+fn finish_clean_install_command(mut cmd: Command, env: &RhEnvironment) -> io::Result<Command> {
+    cmd.args(["install", "--clean-reinstall", "--no-external-skills", "--json"]);
+    #[cfg(unix)]
+    let home = env.get("HOME").map(PathBuf::from);
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = home.filter(|path| path.is_absolute()).ok_or(io::ErrorKind::NotFound)?;
+    cmd.current_dir(home);
     Ok(cmd)
 }
 
@@ -293,59 +336,6 @@ pub fn decode_cli_error_code(stderr: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionItem {
-    pub key: String,
-    pub summary: String,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttentionRead {
-    Count(Vec<AttentionItem>),
-    Unknown,
-    Invalid,
-}
-
-#[cfg(test)]
-pub fn decode_attention(body: &Value) -> AttentionRead {
-    let Some(obj) = body.as_object() else {
-        return AttentionRead::Invalid;
-    };
-    if obj.get("projection_version").and_then(Value::as_str) != Some(DEV_ACTIVITY_PROJECTION) {
-        return AttentionRead::Invalid;
-    }
-    let Some(rows) = obj.get("attention").and_then(Value::as_array) else {
-        return AttentionRead::Invalid;
-    };
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Some(row_obj) = row.as_object() else {
-            return AttentionRead::Invalid;
-        };
-        let Some(kind) = row_obj.get("kind").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let Some(subject_id) = row_obj.get("subject_id").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let Some(summary) = row_obj.get("summary").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let key = serde_json::to_string(&(kind, subject_id)).unwrap_or_default();
-        items.push(AttentionItem {
-            key,
-            summary: summary.to_owned(),
-        });
-    }
-    match obj.get("status").and_then(Value::as_str) {
-        Some("ready") | Some("partial") => AttentionRead::Count(items),
-        Some("unavailable") => AttentionRead::Unknown,
-        _ => AttentionRead::Invalid,
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -367,6 +357,55 @@ mod tests {
 
         let bad = format!("{marker}BROKEN_ENTRY\0{marker}");
         assert_eq!(parse_login_shell_output(&bad, marker), LoginShellParse::Invalid("login_shell_output_invalid"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_repair_command_uses_only_the_bundled_installer_and_fixed_arguments() {
+        let fixture = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        #[cfg(target_os = "macos")]
+        let (exe, root) = (fixture.join("Contents/MacOS/host"), fixture.join("Contents/Resources/rh"));
+        #[cfg(not(target_os = "macos"))]
+        let (exe, root) = (fixture.join("host"), fixture.join("rh"));
+        for relative in ["bin/bun", "desktop/cli.ts", "src/cli/index.ts"] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let env = RhEnvironment::from([("HOME".to_owned(), "/fixture-home".to_owned())]);
+        let (bun, entry) = bundled_cli(&exe).unwrap();
+        let command = finish_clean_install_command(command_for_cli(&env, &bun, &entry, true).unwrap(), &env).unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        let tail = &args[args.len()-5..];
+        assert_eq!(command.get_program(), bun.as_os_str());
+        assert_eq!(Path::new(tail[0]), root.join("src/cli/index.ts"));
+        assert_eq!(tail[1].to_str(), Some("install"));
+        assert_eq!(tail[2].to_str(), Some("--clean-reinstall"));
+        assert_eq!(tail[3].to_str(), Some("--no-external-skills"));
+        assert_eq!(tail[4].to_str(), Some("--json"));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/fixture-home")));
+        std::fs::remove_file(root.join("src/cli/index.ts")).unwrap();
+        assert_eq!(command_for_cli(&env, &bun, &entry, true).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_source_entry_handles_nsh_generated_crate_without_accepting_an_unrelated_cli() {
+        let fixture = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let source = fixture.join("source");
+        let generated = fixture.join("nsh-generated/ext/repo-harness-native");
+        let desktop = source.join("desktop");
+        for path in [desktop.join("cli.ts"), desktop.join("nsh.json"), source.join("src/cli/index.ts")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(debug_cli_entry(&generated, &desktop).unwrap(), desktop.join("cli.ts"));
+        assert_eq!(debug_cli_entry(&generated, &source).unwrap(), desktop.join("cli.ts"));
+        assert_eq!(debug_cli_entry(&generated, &fixture).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_file(source.join("src/cli/index.ts")).unwrap();
+        assert_eq!(debug_cli_entry(&generated, &desktop).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]
@@ -453,27 +492,5 @@ mod tests {
             "path": "relative/wt-1"
         }).to_string();
         assert_eq!(decode_worktree_path_output(&rel_out, &req), None);
-    }
-
-    #[test]
-    fn attention_decoder_matches_dev_activity_v2() {
-        let ready = json!({
-            "projection_version": "repo-harness.dev-activity.v2",
-            "status": "ready",
-            "attention": [{"kind": "review", "subject_id": "pr-1", "summary": "Needs review"}]
-        });
-        assert_eq!(
-            decode_attention(&ready),
-            AttentionRead::Count(vec![AttentionItem {
-                key: r#"["review","pr-1"]"#.to_owned(),
-                summary: "Needs review".to_owned(),
-            }])
-        );
-        let unavail = json!({
-            "projection_version": "repo-harness.dev-activity.v2",
-            "status": "unavailable",
-            "attention": []
-        });
-        assert_eq!(decode_attention(&unavail), AttentionRead::Unknown);
     }
 }

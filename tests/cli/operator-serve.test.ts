@@ -25,7 +25,7 @@ import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/deco
 import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import { projectSetupSnapshot } from '../../src/core/setup/projection';
-import type { SetupSnapshotV3 } from '../../src/core/setup/types';
+import type { SetupSnapshotV4 } from '../../src/core/setup/types';
 import { ROUTES } from '../../src/cli/hook/route-registry';
 import type { BotAccessSnapshotV1 } from '../../src/core/operator/bot-access';
 import type { BotAccessCacheV1 } from '../../src/effects/operator/bot-access';
@@ -294,6 +294,8 @@ describe('operator serve command and HTTP boundary', () => {
       ['pm_unknown_status','POST',false],
       ['pm_configuration_read', 'POST', false],
       ['pm_configuration_apply', 'POST', true],
+      ['pm_default_brain_read', 'POST', false],
+      ['pm_default_brain_apply', 'POST', true],
       ['pm_chat_messages', 'POST', true],
       ['pm_chat_abort', 'POST', true],
       ['pm_unknown_dispose','POST',true],
@@ -480,15 +482,15 @@ describe('operator serve command and HTTP boundary', () => {
 
   test('serves only the setup cache on GET and never runs setup check on the request path', async () => {
     let reads = 0;
-    const ready: SetupSnapshotV3 = projectSetupSnapshot({
+    const ready: SetupSnapshotV4 = projectSetupSnapshot({
       collected_at: '2026-10-10T00:00:00.000Z', setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
-      routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
+      routes: ROUTES, hook_usage: null,
     });
     let current: unknown = ready;
     const spawnSpy = spyOn(childProcess, 'spawn');
     const spawnSyncSpy = spyOn(childProcess, 'spawnSync');
-    const server = await startOperatorServer({ port: 0, read_setup: () => { reads++; return current as SetupSnapshotV3; } });
+    const server = await startOperatorServer({ port: 0, read_setup: () => { reads++; return current as SetupSnapshotV4; } });
     try {
       const response = await fetch(`${server.url}/api/v1/setup`);
       expect(response.status).toBe(200);

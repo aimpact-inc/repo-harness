@@ -123,6 +123,61 @@ describe('dev activity collector on real repositories', () => {
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
+  test('two independently registered clones share one fresh provider PR observation per cycle, not their local worktrees', async () => {
+    const f=fixture(['alpha','beta'],0);
+    try {
+      const alpha=f.repos.alpha!,beta=f.repos.beta!;
+      git(alpha,'checkout','-qb','feat/alpha');git(beta,'checkout','-qb','feat/beta');
+      const log:string[]=[];
+      const run:DevActivityProcessRunner=(command,argv,options)=>{
+        if(command==='gh'&&argv[0]==='pr'&&argv[1]==='list')log.push(options.cwd);
+        return runDevActivityProcess(command,argv,options);
+      };
+      for(const path of [alpha,beta])writeFileSync(join(path,'.git','gh-prs-open.json'),JSON.stringify([prJson('feat/alpha')]));
+      const first=await collectDevActivity({env:f.env,run_process:run,max_concurrency:2});
+      expect(log).toHaveLength(3);
+      expect(first.repositories.map(row=>row.github)).toEqual(['acme/widgets','acme/widgets']);
+      expect(first.items.some(row=>row.repository_id===repoHarnessRepoIdFor(alpha)&&row.branch==='feat/alpha')).toBe(true);
+      expect(first.items.some(row=>row.repository_id===repoHarnessRepoIdFor(beta)&&row.branch==='feat/beta')).toBe(true);
+      expect(first.items.some(row=>row.repository_id===repoHarnessRepoIdFor(alpha)&&row.branch==='feat/beta')).toBe(false);
+      for(const path of [alpha,beta])writeFileSync(join(path,'.git','gh-prs-open.json'),'[]');
+      const second=await collectDevActivity({env:f.env,run_process:run,max_concurrency:1});
+      expect(log).toHaveLength(6); // no reuse from the first cycle
+      expect(second.items.every(row=>row.pull_request===null)).toBe(true);
+    }finally{rmSync(f.root,{recursive:true,force:true});}
+  });
+
+  test('a failed shared query does not erase another verified clone; different verified repositories never share', async () => {
+    const f=fixture(['alpha','beta'],0);
+    try {
+      let failed:string|null=null;
+      let count=0;
+      const run:DevActivityProcessRunner=(command,argv,options)=>{
+        if(command==='gh'&&argv[0]==='pr'&&argv[1]==='list'){
+          count++;
+          if(failed===null){failed=options.cwd;return Promise.resolve({ok:false,code:'failed'});}
+        }
+        return runDevActivityProcess(command,argv,options);
+      };
+      const first=await collectDevActivity({env:f.env,run_process:run,max_concurrency:2});
+      expect(count).toBe(4); // first call fails, second checkout still reads its three categories
+      expect(first.repositories.find(row=>row.repository_id===repoHarnessRepoIdFor(failed!))?.github).toBeNull();
+      expect(first.repositories.filter(row=>row.github==='acme/widgets')).toHaveLength(1);
+      const beta=f.repos.beta!;
+      git(beta,'remote','set-url','origin','https://github.com/acme/other.git');
+      const queries:string[]=[];
+      const other:DevActivityProcessRunner=(command,argv,options)=>{
+        if(command==='gh'&&argv[0]==='repo'&&argv[1]==='view'&&options.cwd===beta)return Promise.resolve({ok:true,stdout:JSON.stringify({nameWithOwner:'acme/other',url:'https://github.com/acme/other',defaultBranchRef:{name:'main'}})});
+        if(command==='gh'&&argv[0]==='pr'&&argv[1]==='list')queries.push(argv[argv.indexOf('--repo')+1]!);
+        return runDevActivityProcess(command,argv,options);
+      };
+      const second=await collectDevActivity({env:f.env,run_process:other});
+      expect(queries.filter(value=>value==='github.com/acme/widgets')).toHaveLength(3);
+      expect(queries.filter(value=>value==='github.com/acme/other')).toHaveLength(3);
+      expect(new Set(second.repositories.map(row=>row.github))).toEqual(new Set(['acme/widgets','acme/other']));
+    }finally{rmSync(f.root,{recursive:true,force:true});}
+  });
+
   test('does not take a repository of another host for the one with its name on github.com', async () => {
     const f = fixture(['alpha']);
     try {

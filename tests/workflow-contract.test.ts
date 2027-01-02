@@ -16,6 +16,7 @@ import { applyAdoptionPlan } from "../src/effects/fs-transaction";
 import { loadWorkflowContract } from "../scripts/workflow-contract";
 import { captureGitVirtualTreeSnapshot } from "../src/effects/evidence/verification-execution";
 import { hashManagedTree } from "../src/effects/managed-tree";
+import { parseLedgerEntries, buildMaintenanceTriageReport } from "../src/effects/runtime/maintenance-triage";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -52,10 +53,10 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).not.toContain("sync-brain-docs.sh");
     expect(contract.helpers.scripts).toContain("check-deploy-sql-order.sh");
     expect(contract.helpers.scripts).not.toContain("check-architecture-sync.sh");
-    for (const helper of ["install-agent-fleet.sh", "check-agent-tooling.sh", "acceptance-receipt.ts", "verification-plan.ts", "check-context-files.sh"]) {
+    for (const helper of ["check-agent-tooling.sh", "acceptance-receipt.ts", "verification-plan.ts", "check-context-files.sh"]) {
       expect(contract.helpers.scripts).toContain(helper);
     }
-    for (const retired of ["summarize-failures.sh", "harness-trace-grade.sh"]) {
+    for (const retired of ["summarize-failures.sh", "harness-trace-grade.sh", "install-agent-fleet.sh"]) {
       expect(contract.helpers.scripts).not.toContain(retired);
     }
     expect(contract.externalTooling).not.toHaveProperty("waza");
@@ -90,14 +91,18 @@ describe("workflow contract manifest", () => {
     }
   });
 
-  test("the Lessons Retro record names the fields that maintenance-triage and the retro ladder read", () => {
+  test("the optional lessons example is readable by the maintenance tool", () => {
     const sop = readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf-8");
-    const recordBlock = sop.slice(sop.indexOf("## Lessons Retro")).match(/```markdown\n([\s\S]*?)\n```/)?.[1] ?? "";
-    const recordFields = recordBlock.split("\n").flatMap((line) => line.match(/^- ([A-Z][A-Za-z ]*):/)?.[1] ?? []);
-    // maintenance-triage reads Mistake pattern, Enforced by, Triggered by correction and Seen; the retro ladder needs Name.
-    for (const field of ["Date", "Mistake pattern", "Prevention rule", "Triggered by correction", "Name", "Enforced by", "Seen"]) {
-      expect(recordFields).toContain(field);
-    }
+    const section = sop.slice(sop.indexOf("## Lessons Retro")).split("\n## ")[0]!;
+    const example = section.match(/```markdown\n([\s\S]*?)\n```/)?.[1] ?? "";
+    const records = parseLedgerEntries(example);
+    expect(records).toHaveLength(1);
+    const report = buildMaintenanceTriageReport(records, []);
+    expect(report.field_errors).toEqual([]);
+    expect(report.themes).toEqual([expect.objectContaining({
+      key: "<theme key>", name: "<short name>", prevention_rule: "<rule>", why: "<observed failure>",
+      correction_sources: ["<issue/PR/commit>"], seen: 1, enforced_by: "judgment",
+    })]);
   });
 
   test("source root resolver accepts only the explicit source-checkout authority", () => {

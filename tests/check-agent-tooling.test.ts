@@ -16,19 +16,13 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
-import { installStateFixturePath, recordPluginSelection, seedPathRecords } from "./helpers/install-ownership";
-import { pathRecordHost, pathRecordKey } from "../src/effects/host-config/path-records";
-import { createHash } from "crypto";
-import { runSubagentContext } from "../src/cli/hook/subagent-context";
+import { installStateFixturePath, recordPluginSelection } from "./helpers/install-ownership";
 import { writeShellExecutableFixture } from "./helpers/repo-fixture";
-import { versions } from "../src/cli/installer/install-profile";
 import { HC_MIN_VERSION } from "../src/core/terminal/herdr-pin";
 import type { PluginId } from "../src/core/skill-surface/plugin-manifest";
 
 const ROOT = join(import.meta.dir, "..");
 const SCRIPT = join(ROOT, "scripts/check-agent-tooling.sh");
-const MANAGED_AGENTS = ["explorer", "deep-reasoner", "harness-evaluator"];
-const FLEET_SOURCE_DIR = join(ROOT, "agents/fleet");
 // The first lines of `hc --skill` from the pinned herdr-core 0.1.17 release.
 const HERDR_SKILL = "# hc manual (herdr-core)\n\nThe current manual for herdr-core's CLI, `hc`.\n`$HC_TERMINAL_ID` is your address. Terminals you start are your children.\n";
 
@@ -106,24 +100,6 @@ test("readiness rejects a stale shared Herdr skill even when both host copies ar
     expect(JSON.parse(fixed.stdout).tools.herdr_skill.status).toBe("present");
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 });
-
-function sha256File(filePath: string) {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
-}
-
-function sha256Text(content: string) {
-  return `sha256:${createHash("sha256").update(content).digest("hex")}`;
-}
-
-/** The fleet files that the user keeps, as `user_managed` path records; `valid: false` writes a shape that the ledger reader rejects. */
-function writeUserManagedRecords(home: string, files: Array<{ path: string; sha256: string }>, valid = true) {
-  const env = { HOME: home };
-  seedPathRecords(env, Object.fromEntries(files.map(({ path, sha256 }) => [pathRecordKey(env, path), {
-    owner: "core", host: pathRecordHost(env, path)!, kind: "user_managed" as const, baseline: { state: "unknown" as const },
-    // A `user_managed` record is always a file.
-    committed: valid ? { type: "file" as const, sha256 } : { type: "directory" as const, sha256 },
-  }])));
-}
 
 function writeExecutable(temporaryRoot: string, filePath: string, content: string) {
   writeShellExecutableFixture(temporaryRoot, filePath, content);
@@ -258,13 +234,6 @@ function writeArchctxRepo(repoRoot: string, capabilitySource: "registry" | "arch
     join(repoRoot, "package.json"),
     JSON.stringify({ devDependencies: { "archctx-contracts": "0.3.0" } }, null, 2)
   );
-}
-
-function installFleetForClaude(home: string) {
-  mkdirSync(join(home, ".claude", "agents"), { recursive: true });
-  for (const agent of MANAGED_AGENTS) {
-    copyFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(home, ".claude", "agents", `${agent}.md`));
-  }
 }
 
 describe("check-agent-tooling", () => {
@@ -430,7 +399,7 @@ describe("check-agent-tooling", () => {
     }
   }, 15000);
 
-  test("uses only read-only probes during update checks", () => {
+  test("uses only read-only tooling probes", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-updates");
     const logFile = join(envRoot.root, "tool.log");
     try {
@@ -451,7 +420,7 @@ describe("check-agent-tooling", () => {
       writeFakeSkillsCli(envRoot.fakeBin, logFile);
       writeExecutable(envRoot.root, join(envRoot.fakeBin, "curl"), `#!/bin/bash\nprintf '%s\\n' "curl $*" >> "${logFile}"\nexit 22\n`);
 
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
+      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "both"], {
         cwd: ROOT,
         encoding: "utf-8",
         env: {
@@ -471,611 +440,29 @@ describe("check-agent-tooling", () => {
       expect(log).not.toContain("skills update");
       expect(log).not.toContain("codegraph");
       expect(log).not.toContain("npm ");
-      expect(report.check_updates).toBe(true);
+      expect(report.tools).not.toHaveProperty("agent_fleet");
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 15000);
 
-  test("fails strict readiness when the managed agent fleet is missing from an empty agents directory", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-missing");
+  test("strict readiness no longer depends on packaged Fleet role definitions or native role evidence", () => {
+    const fixture = setupFakeEnvironment("check-agent-tooling-no-fleet");
     try {
+      const role = join(fixture.home, ".claude", "agents", "explorer.md");
+      const user = "# User-owned agent, not a managed Fleet role\n";
+      mkdirSync(join(fixture.home, ".claude", "agents"), { recursive: true });
+      writeFileSync(role, user);
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
+        cwd: fixture.root, encoding: "utf8", env: { ...process.env, HOME: fixture.home, PATH: fixture.fakeBin },
       });
-
-      expect(res.status).toBe(2);
+      expect(res.status, res.stderr).toBe(0);
       const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.status).toBe("missing");
-      expect(report.tools.agent_fleet.managed_agents).toEqual(MANAGED_AGENTS);
-      expect(report.tools.agent_fleet.hosts.claude.status).toBe("missing");
-      expect(report.tools.agent_fleet.hosts.claude.missing_agents).toEqual(MANAGED_AGENTS);
-      expect(res.stderr).toContain("Agent fleet readiness is missing");
-      expect(res.stderr.toLowerCase()).toContain("fleet");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("fails strict readiness when the managed agent fleet is only partially installed", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-partial");
-    try {
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      for (const agent of ["deep-reasoner", "harness-evaluator"]) {
-        copyFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(envRoot.home, ".claude", "agents", `${agent}.md`));
-      }
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(2);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.status).toBe("partial");
-      expect(report.tools.agent_fleet.hosts.claude.status).toBe("partial");
-      expect(report.tools.agent_fleet.hosts.claude.installed_agents).toEqual(["deep-reasoner", "harness-evaluator"]);
-      expect(report.tools.agent_fleet.hosts.claude.missing_agents).toEqual([
-        "explorer",
-      ]);
-      expect(res.stderr).toContain("Agent fleet readiness is partial");
-      expect(res.stderr.toLowerCase()).toContain("fleet");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("requires native role evidence before strict readiness passes for an installed Codex fleet", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-present");
-    try {
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        copyFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(envRoot.home, ".claude", "agents", `${agent}.md`));
-      }
-      for (const agent of MANAGED_AGENTS) {
-        copyFileSync(join(ROOT, ".codex", "agents", `${agent}.toml`), join(envRoot.home, ".codex", "agents", `${agent}.toml`));
-      }
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "both", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(2);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.status).toBe("present");
-      expect(report.tools.agent_fleet.hosts.claude.status).toBe("present");
-      expect(report.tools.agent_fleet.hosts.claude.installed_agents).toEqual(MANAGED_AGENTS);
-      expect(report.tools.agent_fleet.hosts.codex.status).toBe("present");
-      expect(report.tools.agent_fleet.hosts.codex.installed_agents).toEqual(MANAGED_AGENTS);
-      expect(report.tools.agent_fleet.hosts.codex.missing_agents).toEqual([]);
-      expect(report.tools.agent_fleet.source).toBe("package:agents/fleet");
-      expect(report.tools.agent_fleet.install_command).toBe("rh run install-agent-fleet");
-      expect(report.tools.agent_fleet.native_role_routing.status).toBe("unverified");
-      expect(res.stderr).toContain("Codex native role routing is unverified");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("fails strict readiness on aggregated negative or malformed Codex role-routing evidence and accepts verified evidence", () => {
-    for (const testCase of [
-      { evidenceStatus: "unavailable", reportedStatus: "unavailable", exitCode: 2 },
-      { evidenceStatus: "mismatch", reportedStatus: "mismatch", exitCode: 2 },
-      { evidenceStatus: "unverified", reportedStatus: "unverified", exitCode: 2 },
-      { evidenceStatus: "malformed-verified", reportedStatus: "invalid", exitCode: 2 },
-      { evidenceStatus: "malformed-unverified", reportedStatus: "invalid", exitCode: 2 },
-      { evidenceStatus: "verified-config-drift", reportedStatus: "invalid", exitCode: 2 },
-      { evidenceStatus: "pointer-missing-effort", reportedStatus: "invalid", exitCode: 2, omitPointerEffort: true },
-      { evidenceStatus: "observation-missing-effort", reportedStatus: "invalid", exitCode: 2, omitObservationEffort: true },
-      { evidenceStatus: "verified", reportedStatus: "verified", exitCode: 0 },
-    ]) {
-      const envRoot = setupFakeEnvironment(`check-agent-tooling-role-${testCase.evidenceStatus}`);
-      try {
-        writeFixturePolicy(envRoot.root);
-        mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-        for (const agent of MANAGED_AGENTS) {
-          copyFileSync(
-            join(ROOT, ".codex", "agents", `${agent}.toml`),
-            join(envRoot.home, ".codex", "agents", `${agent}.toml`),
-          );
-        }
-        const delegationRoot = join(envRoot.root, ".ai", "harness", "delegation");
-        const evidenceDir = join(delegationRoot, "role-routing", "fixture-current");
-        mkdirSync(evidenceDir, { recursive: true });
-        writeFileSync(
-          join(delegationRoot, "native-role-routing.json"),
-          `${JSON.stringify({
-            schema_version: 1,
-            required: true,
-            status: "unverified",
-            reason: "awaiting observations",
-            evidence_dir: "role-routing/fixture-current",
-            ...("omitPointerEffort" in testCase ? {} : { reasoning_effort_status: "configured_unverified" }),
-          }, null, 2)}\n`,
-        );
-        const semanticStatus = ["malformed-verified", "verified-config-drift", "pointer-missing-effort", "observation-missing-effort"].includes(testCase.evidenceStatus)
-          ? "verified"
-          : testCase.evidenceStatus === "malformed-unverified"
-            ? "unverified"
-            : testCase.evidenceStatus;
-        writeFileSync(
-          join(evidenceDir, "agent-a.json"),
-          `${JSON.stringify({
-            schema_version: 1,
-            required: true,
-            status: semanticStatus,
-            reason: `fixture ${testCase.evidenceStatus}`,
-            agent_id: semanticStatus === "unverified" ? null : "agent-a",
-            turn_id: semanticStatus === "unverified" ? null : "turn-a",
-            agent_type: semanticStatus === "unavailable" ? "default" : semanticStatus === "unverified" ? null : "harness-evaluator",
-            observed_model: semanticStatus === "unverified" ? null : semanticStatus === "mismatch" ? "gpt-5.6-sol" : "gpt-5.6-terra",
-            configured_model: semanticStatus === "unavailable" || testCase.evidenceStatus === "unverified" ? null : "gpt-5.6-terra",
-            config_path: testCase.evidenceStatus === "malformed-verified"
-              ? null
-              : semanticStatus === "unavailable" || testCase.evidenceStatus === "unverified"
-                ? null
-                : join(envRoot.home, ".codex", "agents", "harness-evaluator.toml"),
-            config_sha256: semanticStatus === "unavailable" || testCase.evidenceStatus === "malformed-verified" || testCase.evidenceStatus === "unverified"
-              ? null
-              : sha256File(join(envRoot.home, ".codex", "agents", "harness-evaluator.toml")),
-            ...("omitObservationEffort" in testCase ? {} : { reasoning_effort_status: "configured_unverified" }),
-            checked_at: "2026-07-12T00:00:00.000Z",
-          }, null, 2)}\n`,
-        );
-        if (testCase.evidenceStatus === "verified-config-drift") {
-          const configPath = join(envRoot.home, ".codex", "agents", "harness-evaluator.toml");
-          writeFileSync(configPath, `${readFileSync(configPath, "utf8")}# drift\n`);
-        }
-
-        const res = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
-          cwd: envRoot.root,
-          encoding: "utf-8",
-          env: {
-            ...process.env,
-            HOME: envRoot.home,
-            PATH: envRoot.fakeBin,
-          },
-        });
-
-        expect(res.status).toBe(testCase.exitCode);
-        const report = JSON.parse(res.stdout);
-        expect(report.tools.agent_fleet.status).toBe("present");
-        expect(report.tools.agent_fleet.native_role_routing.status).toBe(testCase.reportedStatus);
-        if (testCase.exitCode === 2) {
-          expect(res.stderr).toContain(`Codex native role routing is ${testCase.reportedStatus}`);
-        } else {
-          expect(res.stderr).not.toContain("Codex native role routing is");
-        }
-      } finally {
-        rmSync(envRoot.root, { recursive: true, force: true });
-      }
-    }
-  }, 30000);
-
-  test("accepts the top-level evidence pointer written by a real SubagentStart handler", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-hook-e2e");
-    try {
-      writeFixturePolicy(envRoot.root);
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        copyFileSync(
-          join(ROOT, ".codex", "agents", `${agent}.toml`),
-          join(envRoot.home, ".codex", "agents", `${agent}.toml`),
-        );
-      }
-      const hook = runSubagentContext({
-        repoRoot: envRoot.root,
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-          HOOK_HOST: "codex",
-        },
-        payload: {
-          hook_event_name: "SubagentStart",
-          session_id: "session-hook-e2e",
-          turn_id: "turn-hook-e2e",
-          agent_id: "agent-hook-e2e",
-          agent_type: "harness-evaluator",
-          model: "gpt-6.3-astra",
-        },
-        identity: { host: "codex", sessionId: "session-hook-e2e", runId: null, turnId: "turn-hook-e2e" },
-      });
-      expect(hook.exitCode).toBe(0);
-      expect(hook.additionalContext).toContain("[repo-harness:native-role-routing] verified");
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.native_role_routing.status).toBe("verified");
-      expect(report.tools.agent_fleet.native_role_routing.observations).toEqual([
-        expect.objectContaining({
-          agent_type: "harness-evaluator",
-          observed_model: "gpt-6.3-astra",
-          reasoning_effort_status: "configured_unverified",
-        }),
-      ]);
-
-      const incompleteHook = runSubagentContext({
-        repoRoot: envRoot.root,
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-          HOOK_HOST: "codex",
-        },
-        payload: {
-          hook_event_name: "SubagentStart",
-          session_id: "session-hook-e2e",
-          agent_type: "harness-evaluator",
-          model: "gpt-5.6-luna",
-        },
-        identity: { host: "codex", sessionId: "session-hook-e2e", runId: null, turnId: null },
-      });
-      expect(incompleteHook.additionalContext).toContain("[repo-harness:native-role-routing] unverified");
-
-      const incompleteRes = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(incompleteRes.status).toBe(2);
-      const incompleteReport = JSON.parse(incompleteRes.stdout);
-      expect(incompleteReport.tools.agent_fleet.native_role_routing.status).toBe("unverified");
-      expect(incompleteReport.tools.agent_fleet.native_role_routing.observations).toHaveLength(2);
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("does not revive a historical canary when the current evidence scope is empty", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-role-aggregate");
-    try {
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        copyFileSync(join(ROOT, ".codex", "agents", `${agent}.toml`), join(envRoot.home, ".codex", "agents", `${agent}.toml`));
-      }
-      const delegationRoot = join(envRoot.root, ".ai", "harness", "delegation");
-      const previousDir = join(delegationRoot, "role-routing", "previous");
-      mkdirSync(previousDir, { recursive: true });
-      const base = {
-        schema_version: 1,
-        required: true,
-        turn_id: "turn-a",
-        reasoning_effort_status: "configured_unverified",
-        checked_at: "2026-07-12T00:00:00.000Z",
-      };
-      writeFileSync(join(previousDir, "negative.json"), `${JSON.stringify({
-        ...base,
-        status: "unavailable",
-        reason: "default child",
-        agent_id: "agent-negative",
-        agent_type: "default",
-        observed_model: "gpt-5.6-sol",
-        configured_model: null,
-        config_path: null,
-        config_sha256: null,
-      })}\n`);
-      writeFileSync(join(previousDir, "verified.json"), `${JSON.stringify({
-        ...base,
-        status: "verified",
-        reason: "verified child",
-        agent_id: "agent-verified",
-        agent_type: "harness-evaluator",
-        observed_model: "gpt-5.6-sol",
-        configured_model: "gpt-5.6-sol",
-        config_path: join(envRoot.home, ".codex", "agents", "harness-evaluator.toml"),
-        config_sha256: sha256File(join(envRoot.home, ".codex", "agents", "harness-evaluator.toml")),
-      })}\n`);
-      mkdirSync(join(delegationRoot, "role-routing", "empty-current"), { recursive: true });
-      writeFileSync(join(delegationRoot, "native-role-routing.json"), `${JSON.stringify({
-        schema_version: 1,
-        required: true,
-        status: "unverified",
-        reason: "awaiting observations",
-        evidence_dir: "role-routing/empty-current",
-        reasoning_effort_status: "configured_unverified",
-      })}\n`);
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(res.status).toBe(2);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.native_role_routing.status).toBe("unverified");
-      expect(report.tools.agent_fleet.native_role_routing.observations).toHaveLength(0);
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("fails closed when the native evidence pointer targets a missing scope", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-role-dangling");
-    try {
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        copyFileSync(join(ROOT, ".codex", "agents", `${agent}.toml`), join(envRoot.home, ".codex", "agents", `${agent}.toml`));
-      }
-      const delegationRoot = join(envRoot.root, ".ai", "harness", "delegation");
-      mkdirSync(delegationRoot, { recursive: true });
-      writeFileSync(join(delegationRoot, "native-role-routing.json"), `${JSON.stringify({
-        schema_version: 1,
-        required: true,
-        status: "unverified",
-        reason: "awaiting observations",
-        evidence_dir: "role-routing/missing-current",
-        reasoning_effort_status: "configured_unverified",
-      })}\n`);
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
-        cwd: envRoot.root,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(res.status).toBe(2);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.agent_fleet.native_role_routing.status).toBe("invalid");
-      expect(report.tools.agent_fleet.native_role_routing.reason).toContain("missing directory");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("classifies Claude agent drift against the packaged repo-owned source without network access", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-updates");
-    try {
-      const localContent: Record<string, string> = {};
-      for (const agent of MANAGED_AGENTS) {
-        localContent[agent] = readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8");
-      }
-      localContent["harness-evaluator"] += "\n# local drift\n";
-
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        writeFileSync(join(envRoot.home, ".claude", "agents", `${agent}.md`), localContent[agent]);
-        writeFileSync(join(envRoot.home, ".codex", "agents", `${agent}.toml`), `name = "${agent}"\n`);
-      }
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      const claude = report.tools.agent_fleet.hosts.claude;
-      expect(claude.update_status).toBe("drift");
-      expect(claude.drift_agents).toEqual(["harness-evaluator"]);
-      expect(claude.synced_agents).toEqual([
-        "explorer",
-        "deep-reasoner",
-      ]);
-      expect(claude.source_missing_agents).toEqual([]);
-      expect(claude.user_managed_agents).toEqual([]);
-      const codex = report.tools.agent_fleet.hosts.codex;
-      expect(codex.update_status).toBe("not-applicable");
-      expect(codex.drift_agents).toEqual([]);
-      expect(codex.synced_agents).toEqual([]);
-      expect(codex.user_managed_agents).toEqual([]);
-
-      expect(readFileSync(SCRIPT, "utf-8")).not.toContain("Fable-agents");
-      expect(readFileSync(SCRIPT, "utf-8")).not.toContain("fetchAgentFleetUpstream");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("exempts files covered by a valid user-managed receipt from drift and reports up-to-date", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-receipt-valid");
-    try {
-      const localContent: Record<string, string> = {};
-      for (const agent of MANAGED_AGENTS) {
-        localContent[agent] = readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8");
-      }
-      localContent["deep-reasoner"] += "\n# user-managed customization\n";
-      localContent["explorer"] += "\n# user-managed customization\n";
-
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        writeFileSync(join(envRoot.home, ".claude", "agents", `${agent}.md`), localContent[agent]);
-        writeFileSync(join(envRoot.home, ".codex", "agents", `${agent}.toml`), `name = "${agent}"\n`);
-      }
-
-      writeUserManagedRecords(envRoot.home, [
-        {
-          path: join(envRoot.home, ".claude", "agents", "deep-reasoner.md"),
-          sha256: sha256Text(localContent["deep-reasoner"]),
-        },
-        {
-          path: join(envRoot.home, ".claude", "agents", "explorer.md"),
-          sha256: sha256Text(localContent["explorer"]),
-        },
-      ]);
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      const claude = report.tools.agent_fleet.hosts.claude;
-      expect(claude.update_status).toBe("up-to-date");
-      expect(claude.drift_agents).toEqual([]);
-      expect(claude.user_managed_agents).toEqual(["explorer", "deep-reasoner"]);
-      expect(claude.synced_agents).toEqual([
-        "harness-evaluator",
-      ]);
-      expect(claude.source_missing_agents).toEqual([]);
-      expect(claude.update_reason).toContain("explorer, deep-reasoner");
-      const codex = report.tools.agent_fleet.hosts.codex;
-      expect(codex.user_managed_agents).toEqual([]);
-
-      const textRes = spawnSync("bash", [SCRIPT, "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(textRes.status).toBe(0);
-      expect(textRes.stdout).toContain("user-managed (receipt): explorer, deep-reasoner");
-      expect(textRes.stdout).not.toContain("updates: drift");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("keeps drift when a receipt entry's sha256 no longer matches the installed file", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-receipt-stale-hash");
-    try {
-      const localContent: Record<string, string> = {};
-      for (const agent of MANAGED_AGENTS) {
-        localContent[agent] = readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8");
-      }
-      const acceptedContent = `${localContent["harness-evaluator"]}\n# accepted customization\n`;
-      localContent["harness-evaluator"] = `${acceptedContent}\n# edited again after acceptance\n`;
-
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        writeFileSync(join(envRoot.home, ".claude", "agents", `${agent}.md`), localContent[agent]);
-        writeFileSync(join(envRoot.home, ".codex", "agents", `${agent}.toml`), `name = "${agent}"\n`);
-      }
-
-      // The record holds the hash of the previously accepted bytes, not the
-      // file's current (further-edited) content, so it must not exempt it.
-      writeUserManagedRecords(envRoot.home, [
-        {
-          path: join(envRoot.home, ".claude", "agents", "harness-evaluator.md"),
-          sha256: sha256Text(acceptedContent),
-        },
-      ]);
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      const claude = report.tools.agent_fleet.hosts.claude;
-      expect(claude.update_status).toBe("drift");
-      expect(claude.drift_agents).toEqual(["harness-evaluator"]);
-      expect(claude.user_managed_agents).toEqual([]);
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("fails closed on a malformed ledger and exempts nothing even if a hash would otherwise match", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-receipt-invalid");
-    try {
-      const localContent: Record<string, string> = {};
-      for (const agent of MANAGED_AGENTS) {
-        localContent[agent] = readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8");
-      }
-      localContent["deep-reasoner"] += "\n# user-managed customization\n";
-
-      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
-      for (const agent of MANAGED_AGENTS) {
-        writeFileSync(join(envRoot.home, ".claude", "agents", `${agent}.md`), localContent[agent]);
-        writeFileSync(join(envRoot.home, ".codex", "agents", `${agent}.toml`), `name = "${agent}"\n`);
-      }
-
-      // The hash matches the current file exactly, but the record's shape is
-      // invalid: the whole ledger must be rejected rather than exempting the
-      // one entry that "would" match.
-      writeUserManagedRecords(
-        envRoot.home,
-        [
-          {
-            path: join(envRoot.home, ".claude", "agents", "deep-reasoner.md"),
-            sha256: sha256Text(localContent["deep-reasoner"]),
-          },
-        ],
-        false
-      );
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      const claude = report.tools.agent_fleet.hosts.claude;
-      expect(claude.update_status).toBe("drift");
-      expect(claude.drift_agents).toEqual(["deep-reasoner"]);
-      expect(claude.user_managed_agents).toEqual([]);
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
+      expect(report.tools).not.toHaveProperty("agent_fleet");
+      expect(report.tools.herdr_skill.status).toBe("present");
+      expect(readFileSync(role, "utf8")).toBe(user);
+    } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+  });
 
   test("resolves and runs no archctx binary unless the recorded selection includes the architecture plugin", () => {
     const cases: Array<{ name: string; plugins: readonly PluginId[] | null; unreadable?: true; caller?: true; providerLoadFails?: true; status: string; reason: string }> = [
@@ -1137,7 +524,6 @@ describe("check-agent-tooling", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-archctx-registry");
     try {
       writeArchctxRepo(envRoot.root, "registry");
-      installFleetForClaude(envRoot.home);
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",
@@ -1308,7 +694,6 @@ describe("check-agent-tooling", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-archctx-missing-model");
     try {
       writeArchctxRepo(envRoot.root, "archcontext");
-      installFleetForClaude(envRoot.home);
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",
@@ -1374,3 +759,37 @@ test.each([
     }
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 }, 20_000);
+
+test("optional Cargo reports the fork build independently of the upstream Cargo version", () => {
+  const fixture = setupFakeEnvironment("check-cargo-fork");
+  try {
+    const check = (...args: string[]) => {
+      const result = spawnSync("bash", [SCRIPT, "--json", ...args], {
+        cwd: ROOT, encoding: "utf8",
+        env: { ...process.env, HOME: fixture.home, PATH: fixture.fakeBin },
+      });
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout).tools.huacnlee_cargo;
+    };
+    const install = "rh run install-huacnlee-cargo";
+    expect(check()).toMatchObject({ required: false, status: "missing", install_command: install });
+    const cargo = (suffix: string) => writeExecutable(fixture.root, join(fixture.fakeBin, "cargo"),
+      `#!/bin/sh\n[ "$CARGO_FORK_AUTO_UPDATE" = 0 ] || exit 1\necho 'cargo 1.102.0 (50f80389b 2026-12-25)${suffix}'\n`);
+    cargo("");
+    expect(check()).toMatchObject({ status: "other", version: null, install_command: install });
+    const fork = (version: string) => cargo(` (huacnlee/cargo ${version}, https://huacnlee.github.io/cargo/)`);
+    fork("invalid");
+    expect(check()).toMatchObject({ status: "unavailable", upgrade_command: null });
+    fork("0.103.0-5");
+    expect(check()).toMatchObject({ status: "present", version: "0.103.0-5", update_status: "update-available", upgrade_command: install });
+    fork("0.103.0-6");
+    expect(check()).toMatchObject({ update_status: "not-checked", upgrade_command: null });
+    expect(check("--check-updates")).toMatchObject({ update_status: "unavailable", latest_version: null });
+    writeExecutable(fixture.root, join(fixture.fakeBin, "curl"), '#!/bin/sh\necho \'{"tag_name":"v0.103.0-10"}\'\n');
+    expect(check("--check-updates")).toMatchObject({ latest_version: "0.103.0-10", upgrade_command: "cargo self-update" });
+    fork("0.103.0-11");
+    expect(check("--check-updates")).toMatchObject({ update_status: "up-to-date", upgrade_command: null });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+}, 15000);

@@ -2,7 +2,7 @@
 // Callers supply already-read inputs; this module has no filesystem or process
 // access. Machine-state text (check title, detail, command, hook mismatch
 // event) passes through `publicAgentConfigText`. Package-owned text (catalog
-// summaries, fleet frontmatter, route ids and matchers) is public and is copied
+// summaries, route ids and matchers) is public and is copied
 // verbatim; the decoder still rejects a path-like value there.
 
 import type { SetupNativeTools } from './native-tools';
@@ -13,7 +13,6 @@ import {
   SETUP_PROJECTION,
   type SetupCheck,
   type SetupCheckStatus,
-  type SetupFleetRole,
   type SetupHookEvent,
   type SetupHookMismatch,
   type SetupHookUsage,
@@ -23,7 +22,7 @@ import {
   type SetupOtherSkill,
   type SetupOverallStatus,
   type SetupSkill,
-  type SetupSnapshotV3,
+  type SetupSnapshotV4,
   type SetupSummary,
 } from './types';
 import type { SkillProjectionRow } from '../skill-surface/projection-state';
@@ -70,14 +69,6 @@ export interface SetupRawRoute {
   readonly hosts?: readonly string[];
 }
 
-/** `parseFrontmatter` output of one agents/fleet/*.md file. */
-export interface SetupRawFleetRole {
-  readonly name: string | undefined;
-  readonly description: string | undefined;
-  readonly model: string | undefined;
-  readonly effort: string | undefined;
-}
-
 export interface SetupProjectionInput {
   readonly collected_at: string;
   readonly setup_status: SetupOverallStatus;
@@ -92,13 +83,11 @@ export interface SetupProjectionInput {
   readonly skill_catalog: ReadonlyMap<string, SetupRawCatalogPackage> | null;
   /** One root per SETUP_HOSTS entry, in that order. */
   readonly skill_roots: readonly SetupRawSkillRoot[];
+  readonly huacnlee_cargo?: SetupSnapshotV4['huacnlee_cargo'];
   readonly native_tools: SetupNativeTools;
   /** The install ledger selection; null when the ledger is missing or invalid. */
   readonly install_selection: 'all' | readonly string[] | null;
   readonly routes: readonly SetupRawRoute[];
-  readonly fleet_roles: readonly SetupRawFleetRole[];
-  /** `tooling.tools.agent_fleet.hosts` exactly as the tooling report gave it. */
-  readonly fleet_hosts: unknown;
   /** `summarizeHookUsage` output; null when the collector found no repository root. */
   readonly hook_usage: SetupHookUsage | null;
 }
@@ -197,47 +186,7 @@ function hooks(routes: readonly SetupRawRoute[]): SetupHookEvent[] {
     .filter(event => event.routes.length > 0);
 }
 
-/** Reads `{ <host>: { installed_agents: string[], missing_agents: string[] } }`; anything else reports nothing for that host. */
-function fleetMembership(value: unknown): Map<SetupHost, { installed: Set<string>; missing: Set<string> }> {
-  const out = new Map<SetupHost, { installed: Set<string>; missing: Set<string> }>();
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
-  const strings = (list: unknown): string[] | null =>
-    (Array.isArray(list) && list.every(item => typeof item === 'string') ? list as string[] : null);
-  for (const host of ['claude', 'codex'] as const) {
-    const entry = (value as Record<string, unknown>)[host];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const installed = strings((entry as Record<string, unknown>).installed_agents);
-    const missing = strings((entry as Record<string, unknown>).missing_agents);
-    if (installed !== null && missing !== null) out.set(host, { installed: new Set(installed), missing: new Set(missing) });
-  }
-  return out;
-}
-
-function fleet(input: SetupProjectionInput): SetupFleetRole[] {
-  const membership = fleetMembership(input.fleet_hosts);
-  const seen = new Set<string>();
-  const roles: SetupFleetRole[] = [];
-  for (const role of input.fleet_roles) {
-    if (role.name === undefined || seen.has(role.name)) continue;
-    seen.add(role.name);
-    const state = (host: SetupHost): 'installed' | 'missing' | null => {
-      const facts = membership.get(host);
-      if (facts?.installed.has(role.name!)) return 'installed';
-      if (facts?.missing.has(role.name!)) return 'missing';
-      return null;
-    };
-    roles.push({
-      name: role.name,
-      description: packageText(role.description),
-      model: packageText(role.model),
-      effort: packageText(role.effort),
-      hosts: { claude: state('claude'), codex: state('codex'), pi: null, antigravity: null },
-    });
-  }
-  return roles;
-}
-
-export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshotV3 {
+export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshotV4 {
   const checks = new Map(input.checks.map(check => [check.id, check]));
   const problems: SetupCheck[] = [];
   for (const check of input.checks) {
@@ -262,10 +211,10 @@ export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshot
     hosts: SETUP_HOSTS.map(host => hostFacts(host, input, checks)),
     skills: skills(input),
     skill_roots: skillRoots(input),
+    huacnlee_cargo: input.huacnlee_cargo ?? null,
     native_tools: input.native_tools,
     install_selection: input.install_selection === null || input.install_selection === 'all' ? input.install_selection : [...input.install_selection],
     hooks: hooks(input.routes),
     hook_usage: input.hook_usage,
-    fleet: fleet(input),
   };
 }

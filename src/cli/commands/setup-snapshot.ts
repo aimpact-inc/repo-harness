@@ -2,41 +2,26 @@
 // runs in the collector's child process (setup-check-child.ts), never in the
 // `operator serve` event loop: the builder is synchronous and spawns its own
 // probes. It reads only the builder result, the skill catalog that the skill
-// projection check reads, the route registry, the packaged agent fleet, and
-// the entry names of each host skill root and bounded global native tool metadata. It never runs the fleet install
+// projection check reads, the route registry, and
+// the entry names of each host skill root and bounded global native tool metadata. It never runs an install
 // script, never reads credential files and never changes a host skill root.
 
-import { lstatSync, readdirSync, readFileSync, readlinkSync, type BigIntStats } from 'node:fs';
+import { lstatSync, readdirSync, readlinkSync, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { skillProjectionSourceRoot, type DoctorPorts } from './doctor';
 import { buildSetupCheck, type SetupCheckBuild } from './setup-check';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../hook/event-telemetry';
 import { ROUTES } from '../hook/route-registry';
 import { resolveRepoRoot } from '../hook/runtime';
-import { projectSetupSnapshot, type SetupRawCatalogPackage, type SetupRawFleetRole, type SetupRawSkillRoot } from '../../core/setup/projection';
-import { SETUP_HOSTS, type SetupHookUsage, type SetupOtherSkill, type SetupSnapshotV3 } from '../../core/setup/types';
+import { projectSetupSnapshot, type SetupRawCatalogPackage, type SetupRawSkillRoot } from '../../core/setup/projection';
+import { SETUP_HOSTS, type SetupHookUsage, type SetupOtherSkill, type SetupSnapshotV4 } from '../../core/setup/types';
 import { antigravitySkillRoot, hostSkillRoot, stagedSkillRoot } from '../../effects/host-skill-roots';
 import { checkAntigravityPath } from '../../effects/host-config/gate';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import { readSetupNativeTools } from '../../effects/setup/native-tools';
 import { readHookUsage } from '../../effects/setup/hook-usage';
-import { parseFrontmatter } from '../../effects/terminal/task-role-profiles';
-
-/** The packaged fleet source, the same package-relative path the tooling check reads. */
-export const SETUP_FLEET_SOURCE_DIR = fileURLToPath(new URL('../../../agents/fleet/', import.meta.url));
-
-export function readFleetRoles(directory: string = SETUP_FLEET_SOURCE_DIR): SetupRawFleetRole[] {
-  return readdirSync(directory)
-    .filter(file => file.endsWith('.md'))
-    .sort()
-    .flatMap((file) => {
-      const role = parseFrontmatter(readFileSync(join(directory, file), 'utf8'));
-      return role === null ? [] : [{ name: role.name, description: role.description, model: role.model, effort: role.effort }];
-    });
-}
 
 /** Catalog packages from the package root the skill projection check reads. Null when the catalog is unreadable. */
 function skillCatalog(env: NodeJS.ProcessEnv): Map<string, SetupRawCatalogPackage> | null {
@@ -195,16 +180,19 @@ export function readHostSkillRoots(env: NodeJS.ProcessEnv, antigravityOptedIn: b
 export function projectSetupBuild(build: SetupCheckBuild, options: {
   readonly env: NodeJS.ProcessEnv;
   readonly collected_at: string;
-  readonly fleet_dir?: string;
   readonly hook_usage?: SetupHookUsage | null;
-}): SetupSnapshotV3 {
+}): SetupSnapshotV4 {
   const doctorCheck = (id: string) => build.doctor.checks.find(check => check.id === id);
   const codexVersion = doctorCheck('codex-cli-version')?.version;
   const piVersion = doctorCheck('pi-cli-version')?.version;
   const agyVersion = doctorCheck('agy-cli-version')?.version;
   const antigravityOptedIn = build.report.checks.some(check => check.id === 'status.adapter.antigravity' && (check.status === 'ok' || check.status === 'warn'));
-  const tools = build.tooling?.tools as Record<string, { hosts?: unknown }> | undefined;
+  const cargo = build.tooling?.tools?.huacnlee_cargo;
   return projectSetupSnapshot({
+    huacnlee_cargo: cargo?.status === 'present' && cargo.version
+      ? { status: 'present', version: cargo.version, upgrade: cargo.update_status === 'update-available' }
+      : cargo?.status === 'other' || cargo?.status === 'missing' || cargo?.status === 'unavailable'
+        ? { status: cargo.status } : null,
     collected_at: options.collected_at,
     setup_status: build.report.status,
     summary: build.report.summary,
@@ -222,8 +210,6 @@ export function projectSetupBuild(build: SetupCheckBuild, options: {
     native_tools: readSetupNativeTools(options.env),
     install_selection: build.status.installState.recorded === true ? build.status.installState.selection : null,
     routes: ROUTES,
-    fleet_roles: readFleetRoles(options.fleet_dir),
-    fleet_hosts: tools?.agent_fleet?.hosts ?? null,
     hook_usage: options.hook_usage ?? null,
   });
 }
@@ -240,7 +226,7 @@ function hookUsageAt(cwd: string, nowMs: number): SetupHookUsage | null {
 }
 
 /** Run the setup check builder exactly as `rh setup check --target both` does (no --check-updates). */
-export function collectSetupSnapshotNow(ports: DoctorPorts, options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv; readonly now?: () => number } = {}): SetupSnapshotV3 {
+export function collectSetupSnapshotNow(ports: DoctorPorts, options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv; readonly now?: () => number } = {}): SetupSnapshotV4 {
   const env = options.env ?? process.env;
   const build = buildSetupCheck(ports, { cwd: options.cwd, target: 'both', checkUpdates: false });
   const now = (options.now ?? Date.now)();

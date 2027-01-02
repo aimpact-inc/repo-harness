@@ -15,7 +15,7 @@ through `ownerForInstallPath`.
 
 | Owner | Surfaces |
 |---|---|
-| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
+| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture`. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
 | `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
@@ -111,7 +111,7 @@ candidate runtime keep the recorded profile. `--profile local` switches back.
 | `local` | any | the selection | `hc` and the Herdr skill are core |
 | `cloud` | `claude` only | `architecture,product`; `--plugins` and `--no-plugins` are refused | not installed; remote-only |
 
-The cloud profile installs the CLI, the agent fleet, the core skills,
+The cloud profile installs the CLI, the core skills,
 Mermaid, `repo-harness-product`, and the architecture skills. It installs no
 hook adapters. A switch from `local` to `cloud` reverts only the Claude
 hook entries and status line proved by a ledger write or an exact
@@ -342,7 +342,7 @@ Host path ownership lives in the host-config ledger
 (`~/.repo-harness/config/ledger.json`, protocol 5), not in the state. Each
 path record has an `owner` (`core` or an enabled plugin), a `host` (`claude`,
 `codex`, `pi`, `staged` or `bin`, from the path before links are followed), a
-`kind` (`created`, or `user_managed` for a fleet file that the user keeps), a
+`kind` (`created` or `user_managed`), a
 `baseline`, and `committed`: the file hash, the link text, the tree hash, or
 the Herdr marker proof. The key is the path with its parent links followed and
 the leaf kept. A record outside the root of its host fails closed. `--state`
@@ -499,19 +499,9 @@ target files, an optional command, and the verification surface, so the Agent
 executes each one deliberately. An unreadable state, a retired protocol
 included, gives the action `install-state.repair` with the typed error.
 
-## Codex Delegation Authority
+## Host-native delegation
 
-Adapter installation has no delegation-mode prompt or config write. Codex fleet
-delegation is explicit. Authorization comes from the current user turn,
-applicable `AGENTS.md`, or an explicitly invoked skill. No hook answers
-`/delegate` or `/parallel`. Hook prompt classification and SessionStart
-standing authorization are not authorities.
-
-At runtime, Codex uses native `spawn_agent` with the exact installed
-`agent_type` and `fork_turns="none"`. Missing or mismatched native role/model
-evidence fails closed without an App-thread, `codex-exec`, or main-thread fleet
-fallback. Existing `delegation.mode` keys in user config are inert because the
-runtime no longer reads them; no compatibility parser or migration shim is kept.
+Host-native child-agent tools and permissions belong to the harness and its user configuration. RH installs no global agent roles or delegation grants. A helper does not acquire a Worker or acceptance seat by its role name.
 
 ### One-time legacy PM recovery after attested cutover
 

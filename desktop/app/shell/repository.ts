@@ -19,6 +19,7 @@ export function currentRepository(store: OperatorStore): string | null {
 
 /** Opens a repository on the page that is open, or in its Progress list from a page for all repositories. */
 export function openRepository(store: OperatorStore, id: string): void {
+  if (!store.repositories().some(repo => repo.repository_id === id)) return;
   if (store.code()) {
     store.setCode({ repositoryId: id, binding: null });
     return;
@@ -28,8 +29,16 @@ export function openRepository(store: OperatorStore, id: string): void {
     store.openConversation(id);
     return;
   }
-  if (shownRepository(store) === id) return;
-  store.selectRepo(id);
+  if (shownRepository(store) === id) {
+    store.selectRepo(id);
+    return;
+  }
   // A document or a module of the last repository has no meaning in this one.
-  store.navigate(REPOSITORY_PAGES.has(workspace) ? { workspace, module: null, item: null } : boardRepositoryLocation(id));
+  if (REPOSITORY_PAGES.has(workspace)) {
+    store.selectRepo(id);
+    store.navigate({ workspace, module: null, item: null });
+  } else {
+    // The explicit Progress route records the selection itself.
+    store.navigate(boardRepositoryLocation(id));
+  }
 }

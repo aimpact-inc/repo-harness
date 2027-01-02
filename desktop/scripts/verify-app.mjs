@@ -35,7 +35,7 @@ const env = {
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
 };
 
-const PAGES = ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment"];
+const PAGES = ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"];
 const LIGHT = "light-1440x900-en";
 const DARK = "dark-920x620-zh";
 

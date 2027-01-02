@@ -1,0 +1,118 @@
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { MailboxStore } from '../../src/effects/board/mailbox-store';
+import { projectFactoryWorkers, readFactoryTerminals } from '../../src/effects/board/factory-live';
+import { decodeFactoryLive } from '../../src/core/board/bbs/factory';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import type { HcTerminal } from '../../src/effects/terminal/herdr-core';
+
+const at = '2027-01-01T00:00:00.000Z';
+const terminal = (address: string, issue: number, repository = '101'): HcTerminal => ({
+  address, name: 'private terminal title', state: 'live', turn: 1, pid: 22, foreground: null, reason: null,
+  labels: { [RH_LABEL.repository]: repository, [RH_LABEL.seat]: 'worker-claude-high', [RH_LABEL.issue]: String(issue), [RH_LABEL.notify]: 'on' },
+  status: { app: 'claude', state: 'working', msg: 'private status message' },
+});
+
+test('Factory reads the actual SQLite PM claim and worker assignment separately from Herdr', () => {
+  const store = new MailboxStore(':memory:');
+  const scope = { repository_id: '101', pm_id: 'pm', repo_key: 'checkout', config_revision: 'sha256:'+'a'.repeat(64) };
+  try {
+    expect(store.readFactoryPmState(scope)).toBe('idle');
+    store.acceptPmInput(scope, 'request-1', JSON.stringify({ text: 'private prompt' }), at);
+    expect(store.readFactoryPmState(scope)).toBe('queued');
+    expect(store.readFactoryPmState({ ...scope, pm_id: 'replacement' })).toBe('unknown');
+    const attempt = randomUUID();
+    expect(store.claimPmInput(scope, attempt, at)).not.toBeNull();
+    expect(store.readFactoryPmState(scope)).toBe('running');
+    expect(store.settlePmInput(scope, 'request-1', attempt, { state: 'deferred', reason: 'cancelled_before_submission', cleanup: 'confirmed', retry_at: at }, at)).toBe(true);
+    expect(store.readFactoryPmState(scope)).toBe('deferred');
+    const next = randomUUID(); store.claimPmInput(scope, next, at);
+    expect(store.settlePmInput(scope, 'request-1', next, { state: 'unknown', reason: 'native_outcome_unknown', cleanup: 'unknown' }, at)).toBe(true);
+    expect(store.readFactoryPmState(scope)).toBe('unknown');
+    const add = (id: string, issue: number, address: string | null, session: string, repository_id = '101') =>
+      store.registerAssignment({ repository_id, thread_id: `issue:${issue}`, role: 'worker', assignment_id: id,
+        session_id: session, host: 'claude', native_session_id: null, hc_address: address, created_at: at }, randomUUID());
+    add('assigned', 1, null, 'launch:test');
+    add('bound', 2, 't2', 'session-two');
+    add('wrong-label', 3, 't3', 'session-three');
+    add('foreign', 4, 't4', 'session-four', '202');
+    const source = { observed_at: at, terminals: [terminal('t2', 2), terminal('t3', 999), terminal('t4', 4, '202')] };
+    const bindings = store.listFactoryWorkerBindings('101');
+    const workers = projectFactoryWorkers(bindings, source);
+    expect(workers).toMatchObject([
+      { id: 'assigned', state: 'assigned', observed_at: null, status: null },
+      { id: 'bound', state: 'observed', observed_at: at, issue: 2, status: 'working' },
+      { id: 'wrong-label', state: 'unobserved', status: null },
+    ]);
+    expect(projectFactoryWorkers(bindings, null).find(row => row.id === 'bound')).toMatchObject({ state: 'unobserved', status: null });
+    const factory = { observed_at: at, repositories: [{ repository_id: '101', operator_repository_id: 'repo_0123456789abcdef',
+      pm: { state: 'unknown', observed_at: at }, workers, workers_observed_at: at }] };
+    expect(JSON.stringify(factory)).not.toMatch(/private|session-two|foreign|request-1/u);
+    expect(decodeFactoryLive(factory)).toEqual(factory as ReturnType<typeof decodeFactoryLive>);
+    expect(() => decodeFactoryLive({ ...factory, repositories: [{ ...factory.repositories[0], workers_observed_at: null }] })).toThrow('bbs_invalid');
+    add('ambiguous', 5, 't2', 'session-five');
+    expect(projectFactoryWorkers(store.listFactoryWorkerBindings('101'), source).find(row => row.id === 'bound')?.status).toBeNull();
+    expect(projectFactoryWorkers(bindings, { observed_at: at, terminals: [{ ...terminal('t2', 2), state: 'finished' }] }).find(row => row.id === 'bound')?.status).toBeNull();
+  } finally { store.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('one scoped hc snapshot closes the stream; unavailable hc is unknown', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-factory-hc-'));
+  try {
+    const executable = join(home, 'hc');
+    writeFileSync(executable, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='events --json --label repo-harness.notify=on')process.exit(1);\nconsole.log(JSON.stringify(${JSON.stringify({ seq: 1, terminals: [terminal('t2', 2)] })}));setInterval(()=>{},1000);\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: home };
+    const snapshot = await readFactoryTerminals(env, new AbortController().signal);
+    expect(snapshot?.terminals.map(row => row.address)).toEqual(['t2']);
+    expect(snapshot?.observed_at).toBeString();
+    writeFileSync(executable, `#!${process.execPath}\nprocess.exit(1);\n`, { mode: 0o755 });
+    expect(await readFactoryTerminals(env, new AbortController().signal)).toBeNull();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(`Factory PM observation follows the registered checkout configuration without provider reads (separate git-dir=${separate})`, async () => {
+  const { realpathSync, mkdirSync } = await import('node:fs');
+  const { gitExecFileSync } = await import('../../src/effects/git/runner');
+  const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
+  const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
+  const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
+  const { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } = await import('../../src/effects/repo-registry');
+  const { repoHarnessHome } = await import('../../src/effects/repo-harness-home');
+  const { projectFactoryHome } = await import('../../src/effects/board/factory-live');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-project-')));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'),
+    REPO_HARNESS_GH_BIN: join(home, 'nonexistent-gh') };
+  const store = new MailboxStore(':memory:');
+  try {
+    const path = join(home, 'project'); mkdirSync(path);
+    gitExecFileSync(['init', '-q', ...(separate ? ['--separate-git-dir', join(home, 'project-git')] : []), path], { env });
+    gitExecFileSync(['-C', path, 'remote', 'add', 'origin', 'https://github.com/example/factory.git'], { env });
+    mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
+    writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{"version":1}');
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
+    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    const operator_repository_id = repoHarnessRepoIdFor(path);
+    const common = resolveGitCommonDirectory(path, undefined, undefined, env);
+    if (separate) expect(common).toBe(realpathSync(join(home, 'project-git')));
+    const repo_key = hostConfigRepositoryKey(common);
+    const configDir = join(repoHarnessHome(env), 'repos', repo_key); mkdirSync(configDir, { recursive: true });
+    const pm = { repository_database_id: 101, repository: 'example/factory', pm_id: 'pm', bot_id: null,
+      brains: [{ harness: 'pi' as const, model: 'example/model' }] };
+    const configPath = join(configDir, 'config.json');
+    const card: import('../../src/core/board/bbs').BbsHomeV1['repositories'][number] = {
+      repository_id: '101', operator_repository_id, freshness: 'unknown', parents: [], active_assignments: null,
+      unread: null, held_slots: null, open_issues: null, owner_waits: null, next_check_at: null };
+    const bbs = { status: '', repositories: [card], owner_waits: [], recent_merges: [], next_check_at: null };
+    const read = () => projectFactoryHome(store, bbs, null, env, at).repositories[0]!.pm;
+    expect(read().state).toBe('unobserved');
+    writeFileSync(configPath, JSON.stringify({ pm }));
+    expect(read()).toEqual({ state: 'idle', observed_at: at });
+    store.acceptPmInput({ repository_id: '101', pm_id: pm.pm_id, repo_key, config_revision: projectPmConfigRevision(pm) }, 'request', '{}', at);
+    expect(read().state).toBe('queued');
+    writeFileSync(configPath, JSON.stringify({ pm: { ...pm, repository_database_id: 202 } }));
+    expect(read()).toEqual({ state: 'unobserved', observed_at: null });
+  } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});

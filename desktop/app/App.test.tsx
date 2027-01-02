@@ -392,7 +392,9 @@ describe("New project dialog", () => {
     expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
     expect(initProjectCommand("Bad Name", "C")).toBeNull();
-    expect(initProjectCommand("my-app", "L")).toBeNull();
+    expect(initProjectCommand("my-app", "L")).toBe("rh run init-project my-app L");
+    expect(initProjectCommand("my-app", "M")).toBe("rh run init-project my-app M");
+    expect(initProjectCommand("my-app", "N")).toBeNull();
     for (const plan of STACK_PLANS) {
       expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
     }
@@ -412,6 +414,14 @@ describe("New project dialog", () => {
     await app.press("id:new-project-plan-F");
     expect(app.shows("id:new-project-structure-only")).toBe(false);
     expect(app.texts()).toContain("rh run init-project my-app F");
+
+    await app.press("id:new-project-plan-L");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app L");
+
+    await app.press("id:new-project-plan-M");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app M");
 
     await app.type("id:new-project-name", "Bad Name");
     expect(app.texts()).toContain(translate("en", "newProject.nameInvalid"));
@@ -475,19 +485,18 @@ describe("Batch 3B pure helpers", () => {
   test("setSeatRuntime updates runtime and resets unsupported options safely", () => {
     const ranges: SeatsSettingsV1["ranges"] = {
       runtimes: [
-        { id: "claude", enabled: true, effort: true, fleet: true },
-        { id: "codex", enabled: true, effort: true, fleet: true },
+        { id: "claude", enabled: true, effort: true },
+        { id: "codex", enabled: true, effort: true },
       ],
       efforts: ["low", "high"],
       agy_models: null,
-      roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
         CURRENT_ROLE_SEAT_IDS.map((id) => [
           id,
-          { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+          { models: [], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
-      worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
+      worker: { models: [], tools: ["read", "shell"] },
     };
     const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
@@ -527,6 +536,11 @@ describe("Batch 3B pure helpers", () => {
 
   test("itemStage derives the stage accurately", () => {
     const minBoard = {
+      repository: "example/repo",
+      parent: { number: 1 },
+      plan: { status: "absent", truncated: false },
+      merge_hold: { status: "none" },
+      items: [],
       pull_requests: [
         {
           number: 99,
@@ -535,6 +549,7 @@ describe("Batch 3B pure helpers", () => {
           closes: [10],
           refs: [],
           merge_readiness: { ready: true },
+          merge_hold: { status: "none" },
         },
       ],
     } as unknown as BoardV1;
@@ -542,6 +557,7 @@ describe("Batch 3B pure helpers", () => {
       number: 10,
       state: "open" as const,
       pull_requests: [99],
+      merge_hold: { status: "none" },
     } as unknown as BoardV1["items"][number];
     expect(itemStage(minBoard, item)).toBe("ready");
 
@@ -607,6 +623,12 @@ describe("Batch 3B workspaces headless UI", () => {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
+    await app.press("id:tools-tab-cli");
+    expect(app.shows("id:tool-row-huacnlee-cargo")).toBe(true);
+    expect(app.texts()).toContain("Active fork 0.103.0-5");
+    expect(app.texts()).toContain("rh run install-huacnlee-cargo");
+    expect(app.texts()).toContain("rh run check-agent-tooling --check-updates");
+    await app.press("id:tools-tab-skills");
     await app.press("id:tools-scope-project");
     expect(app.shows("id:project-tool-declarations")).toBe(true);
     expect(app.shows("id:skill-row-think")).toBe(false);
@@ -650,6 +672,38 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-notify");
     expect(app.shows("id:notify-section")).toBe(true);
     expect(app.shows("id:hc-section")).toBe(true);
+  });
+
+  test("Tools removes only the selected native MCP declaration after confirmation", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:toggle-setup-state");
+    await app.press("id:switch-tools");
+    await app.press("id:tools-tab-cli");
+    expect(app.shows("id:cargo-recommendation")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs")).toBe(false);
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe("");
+    await app.press("id:tools-tab-mcp");
+    expect(app.shows("id:cargo-recommendation")).toBe(false);
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-codex-docs")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-pi-pi-docs")).toBe(false);
+    await app.press("id:mcp-remove-global-claude-claude-user-docs");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs-cancel");
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe("");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs-confirm");
+    expect(app.texts("id:tools-removal-receipt")).toContain("claude:global:claude-user-docs");
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs-removed")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-codex-docs")).toBe(true);
+    await app.press("id:tools-scope-project");
+    await app.press("id:mcp-remove-project-codex-codex-project-mcp");
+    await app.press("id:mcp-remove-project-codex-codex-project-mcp-confirm");
+    const receipt = app.texts("id:tools-removal-receipt").join("");
+    expect(receipt).toMatch(/^codex:.*:codex-project-mcp$/);
+    await app.press("id:tools-tab-cli");
+    expect(app.shows("id:cargo-recommendation")).toBe(true);
+    expect(app.shows("id:project-tool-declarations")).toBe(false);
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe(receipt);
   });
 
   test("Tools groups only proven staged links; an independent same-name entry and unknown source stay separate", async () => {
@@ -747,16 +801,28 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-seats");
     expect(app.shows("id:save-seats-settings")).toBe(false);
     expect(app.shows("id:seats-save-blocked")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "seats.override.change"));
+    // Each row says what is set in words. The retired control seats have no row, and no control shows before a press.
+    expect(app.shows("id:seat-gatekeeper")).toBe(true);
+    expect(app.shows("id:seat-orchestrator")).toBe(false);
+    expect(app.shows("id:seat-council")).toBe(false);
+    expect(app.texts()).toContain(translate("en", "seats.review.off"));
+    expect(app.texts()).not.toContain(translate("en", "seats.field.model"));
+    await app.press("id:seat-gatekeeper");
+    for (const field of ["seats.field.runtime", "seats.field.model", "seats.field.effort", "seats.override.change"] as const) {
+      expect(app.texts()).toContain(translate("en", field));
+    }
+    expect(app.texts()).not.toContain(translate("en", "seats.tools.title"));
+    await app.press("id:seat-gatekeeper-more");
+    expect(app.texts()).toContain(translate("en", "seats.tools.title"));
+    // A temporary route says so on its row, and one press goes back to the saved setting.
+    expect(app.shows("id:seat-gatekeeper-temporary")).toBe(false);
+    expect(app.texts()).toContain(translate("en", "seats.override.badge"));
+    await app.press("id:seat-reviewer");
+    expect(app.texts()).toContain(translate("en", "seats.override.active", { route: "Opus high · Claude Code" }));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
-    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.orchestrator.short")}]`)).toBe(false);
-    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.council.short")}]`)).toBe(false);
-    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.gatekeeper.short")}]`)).toBe(true);
-    // The id of a worker seat states its route, so its editor has no runtime, model or effort choice.
-    expect(app.texts()).toContain(translate("en", "seats.field.effort"));
-    expect(app.texts()).not.toContain(translate("en", "seats.field.harness"));
-    await app.press("id:seat-picker >> role:button[worker-opus-high]");
-    expect(app.texts()).toContain("claude · opus · high");
+    // The model of a worker is its name, so its row has no runtime, model or effort choice.
+    await app.press("id:seat-workers");
+    await app.press("id:seat-worker-opus-high");
     expect(app.texts()).not.toContain(translate("en", "seats.field.effort"));
     expect(app.texts()).toContain(translate("en", "seats.field.harness"));
     const lean = `role:button[${translate("en", "seats.harness.lean")}]`;
@@ -765,12 +831,34 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(`${translate("en", "seats.savebar.target")} · ${translate("en", "seats.savebar.dirty", { count: 1 })}`);
     // The disabled Antigravity runtime still blocks a save after a guidance-only edit.
     expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
+    // A removed worker stays in the list until the save, and comes back with its tiers.
+    await app.press("id:seat-worker-opus-high-remove");
+    expect(app.texts()).toContain(translate("en", "seats.workers.removed"));
+    await app.press(`role:button[${translate("en", "seats.workers.restore")}]`);
+    expect(app.texts()).not.toContain(translate("en", "seats.workers.removed"));
+    expect(app.texts()).toContain("Deep, Normal");
+    // A tier takes a worker that exists, or a new one.
     expect(app.texts()).toContain(translate("en", "seats.routing.empty"));
-    await app.press(`id:route-fast >> role:button[${translate("en", "seats.routing.add", { seat: "worker-opus-high" })}]`);
+    await app.press("id:route-fast");
+    await app.press("id:route-fast-add");
+    await app.press("id:route-fast-add-worker-opus-high");
     expect(app.texts()).not.toContain(translate("en", "seats.routing.empty"));
+    await app.press("id:route-fast-add");
+    await app.press("id:route-fast-new");
+    // No model is preset, so nothing can be added before the owner picks one.
+    expect(app.accessibility("id:new-worker-add")?.disabled).toBe(true);
+    await app.press("id:new-worker-model");
+    await app.press("id:new-worker-model-opus");
+    await app.press("role:button[high]");
+    expect(app.texts()).toContain(translate("en", "seats.new.listed"));
+    expect(app.accessibility("id:new-worker-add")?.disabled).toBe(true);
+    await app.press("role:button[low]");
+    await app.press("id:new-worker-add");
+    expect(app.shows("id:new-worker-add")).toBe(false);
+    expect(app.shows("id:seat-worker-opus-low")).toBe(true);
     expect(app.texts()).toContain(
       translate("en", "seats.savebar.notEnabled", {
-        seats: "worker-neon-high",
+        seats: "Gemini Neon high · Antigravity (agy)",
         runtime: translate("en", "seats.runtime.agy"),
       }),
     );

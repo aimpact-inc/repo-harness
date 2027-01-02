@@ -1,11 +1,11 @@
 import { unavailableSetupSnapshot } from '../../core/setup/decode';
-import type { SetupSnapshotV3 } from '../../core/setup/types';
+import type { SetupSnapshotV4 } from '../../core/setup/types';
 import type { BotAccessCacheV1 } from './bot-access';
 import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
 import { machineNameOf, OPERATOR_MACHINE_LOAD_ROUTE, OPERATOR_MACHINES_PATH } from '../../core/operator/machines';
-import { createMachinesReader } from './machines';
+import { createOperatorMachinesReader } from './machines';
 import { type OperatorRead, rejectQuery, errorBody, sendJson, sendRefusal } from './http-helpers';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage } from './language-settings-route';
@@ -30,20 +30,20 @@ function refuseSeatRead({ request, response, headOnly }: OperatorRead, error: un
 
 export function createEnvironmentRead(
   options: Pick<OperatorServerOptions, 'read_quota' | 'env' | 'language_settings'>,
-  readSetupCache: () => SetupSnapshotV3,
+  readSetupCache: () => SetupSnapshotV4,
   readAgentRuntimes: () => AgentRuntimesCacheV1,
   readBotAccess: () => BotAccessCacheV1,
   environmentChatHost: () => EnvironmentChatHost,
   isClosed: () => boolean,
 ) {
   let quotaBusy = false;
-  const machines = createMachinesReader(options.env ?? process.env);
+  const machines = createOperatorMachinesReader(options.env ?? process.env);
   return async (read: OperatorRead): Promise<boolean> => {
     const { request, response, headOnly, url } = read;
     const { pathname } = url;
     if (pathname === OPERATOR_SETUP_PATH) {
       if (rejectQuery(read, 'Setup accepts no query selectors.')) return true;
-      let setupSnapshot: SetupSnapshotV3;
+      let setupSnapshot: SetupSnapshotV4;
       try {
         setupSnapshot = readSetupCache();
       } catch {

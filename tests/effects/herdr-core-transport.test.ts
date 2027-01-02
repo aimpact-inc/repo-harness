@@ -5,7 +5,7 @@ import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_CONFLICT_CODE, HerdrSpaceConflictError, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
-  buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppCommand, herdrAppDo,
+  buildHerdrSeatPlacement, executeHerdrSeatPlacement, runSeatWithoutApp, herdrAppCommand, herdrAppDo,
   herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
@@ -14,9 +14,10 @@ import {
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
+  hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
-import { createMachinesReader } from '../../src/effects/operator/machines';
+import { createMachinesReader, createOperatorMachinesReader } from '../../src/effects/operator/machines';
+import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
@@ -237,17 +238,6 @@ posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separatel
   const observed = boardHostPorts({ env: host.env }).seatTerminals('1186405141');
   expect(observed.status === 'observed' && observed.terminals.map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd })))
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
-});
-
-posixTest('capacity keeps the terminal and repository for local workers only', () => {
-  const labels = { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '42' };
-  const terminals = ['t4', 'mini/t4'].map(address => ({ ...TERMINAL, address, labels }));
-  const { env } = fake('ok', { jsonrpc: '2.0', id: 1, result: { terminals } });
-  const observation = hcReadCapacityObservation({ env }, ['mini'], () => new Map());
-  expect(observation?.workers[0]).toMatchObject({ machine: null, address: 't4', repository_id: '42' });
-  expect(observation?.workers[1]).toMatchObject({ machine: 'mini', status: 'idle' });
-  expect(observation?.workers[1]).not.toHaveProperty('address');
-  expect(observation?.workers[1]).not.toHaveProperty('repository_id');
 });
 
 posixTest('hcListTerminals batches full terminals over hc connect, filters remotes, strips secrets, and fails closed', () => {
@@ -1863,6 +1853,11 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
   const tabPlacement = buildHerdrSeatPlacement({ space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', focus: false, baseTabName: '#42', tabs: [] });
   expect(tabPlacement).toEqual({ command: 'tab.new', tabName: '#42', args: { name: '#42', space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', focus: false } });
 
+  const withoutAppLive = fake('ok', { address: 't21', state: 'live', cwd: worktree });
+  expect(runSeatWithoutApp(tabPlacement, { [RH_LABEL.repository]: "1" }, { env: withoutAppLive.env })).toEqual({ terminal: 't21' });
+  const withoutAppFinished = fake('ok', { address: 't21', state: 'finished', cwd: worktree });
+  expect(() => runSeatWithoutApp(tabPlacement, { [RH_LABEL.repository]: "1" }, { env: withoutAppFinished.env })).toThrow('already ended before launch was confirmed');
+
   // executeHerdrSeatPlacement runs hc run --bg --keep --no-parent --cwd <worktree> --label herdr.space=... --label herdr.tab=... for local splits.
   const ok = fake('ok', { address: 't21', state: 'live', cwd: worktree });
   expect(executeHerdrSeatPlacement(splitPlacement, { env: ok.env })).toEqual({ space: 'sp1', tab: 'tb1', terminal: 't21' });
@@ -2019,7 +2014,7 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     expect(boardHostPorts({ env }).liveChildParents([parentKeep, parentFree]))
       .toEqual({ status: 'observed', parents: new Set([parentKeep]) });
 
-    // Also verify real `hc connect` batch listing for seats, watchers, and capacity inventory on the same isolated core.
+    // Also verify real `hc connect` batch listing for seats and watchers on the same isolated core.
     const seatAddr = hcRunRaw([
       '--no-parent',
       '--label', 'repo-harness.repository=1186405141',
@@ -2039,9 +2034,6 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     const seats = boardHostPorts({ env }).seatTerminals('1186405141');
     expect(seats.status === 'observed' && seats.terminals.map(row => [row.address, row.labels.seat, row.labels.issue]))
       .toEqual([[seatAddr, 'worker-opus-high', '4051']]);
-    const capacity = hcReadCapacityObservation({ env }, [], () => new Map());
-    expect(capacity?.local_inventory_complete).toBe(true);
-    expect(capacity?.workers).toMatchObject([{ machine: null, issue: '4051' }]);
   } finally {
     spawnSync('hc', ['server', 'stop'], { env, encoding: 'utf8' });
   }
@@ -2187,16 +2179,30 @@ process.stdin.once('data', chunk => {
   const set = (hosts: readonly string[], cores: number | null, ms = 0) => {
     writeFileSync(list, JSON.stringify(hosts)); writeFileSync(load, JSON.stringify({ cores, ms }));
   };
-  const reader = createMachinesReader({ PATH: `${bin}:/bin:/usr/bin` });
+  const env = { PATH: `${bin}:/bin:/usr/bin`, HOME: root, USERPROFILE: root, REPO_HARNESS_HOME: join(root, 'rh') };
+  const reader = createMachinesReader(env);
+  const browser = createOperatorMachinesReader(env, createMachinesReader(env), () => 'owner-key', async (_env, key, op) => {
+    expect(key).toBe('owner-key');
+    return { ok: true, result: op.op === 'machine_report' ? await reader.report() : await reader.load(String(op.name)) };
+  });
+  const pm = createPmResourcesReader(env, reader.report);
+  let standaloneCalls = 0;
+  const unavailable = createOperatorMachinesReader(env, {
+    report: reader.report, load: name => { standaloneCalls++; return reader.load(name); },
+  }, () => 'owner-key', async () => ({ ok: false, error: 'mailbox_client_timeout' }));
+  await expect(unavailable.load('mini')).rejects.toThrow('machines_observation_unavailable');
+  expect(standaloneCalls).toBe(0);
   const shown = async () => {
     const { herdr } = await reader.report();
     return herdr.state === 'ready' ? herdr.machines.map(machine => [machine.host, machine.load?.cores ?? null]) : herdr.state;
   };
   set(['a'], 16);
+  expect(await browser.report().then(r=>r.herdr.state)).toBe('ready');
   expect(await shown()).toEqual([['a', null]]);
-  const [one, two] = await Promise.all([reader.load('mini'), reader.load('mini')]);
+  const [one, two] = await Promise.all([browser.load('mini'), reader.load('mini')]);
   expect(one).toBe(two);
   expect(await shown()).toEqual([['a', 16]]);
+  expect((await pm(new AbortController().signal))?.machines?.herdr.machines[0]?.load?.cores).toBe(16);
   // A reading that fails keeps the one before it.
   set(['a'], null);
   expect((await reader.load('mini')).reading).toBeNull();

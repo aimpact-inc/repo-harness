@@ -44,6 +44,18 @@ describe("Architecture page", () => {
     expect(app.shows("id:arch-canvas-node-namespace.store")).toBe(true);
   });
 
+  test("the real parent-board sequence renders a connected frame and each branch note", async () => {
+    const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch");
+    await app.press("id:arch-base-sequence");
+    await app.press("id:arch-flow-flow.board.attention");
+    expect(app.shows("id:arch-canvas-group-alternatives")).toBe(true);
+    expect(app.shows("id:arch-canvas-group-fragment:success")).toBe(true);
+    expect(app.shows("id:arch-canvas-group-fragment:unavailable")).toBe(true);
+    expect(app.shows("id:arch-canvas-group-terminal:success")).toBe(true);
+    expect(app.shows("id:arch-canvas-group-terminal:unavailable")).toBe(true);
+  });
+
   test("the inspector keeps its text when the language changes after a base map switch", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");

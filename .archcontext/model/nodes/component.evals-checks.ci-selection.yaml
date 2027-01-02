@@ -10,8 +10,7 @@ responsibilities:
   - "Select full or documentation coverage from the event, the checked-out subject and the complete Git diff."
   - "Plan the affected-test shards once in the selection job, weighted by the durations that the daily run on main caches."
   - "Run the affected, governance, functional and genuine machine verification lanes and report CI results."
-  - "Run LedgerEnforcement on every PR and require its success in Required / CI, including documentation-only changes."
-  - "Check immutable Mistake pattern keys, cumulative Seen and promotion obligations against the Lessons Retro contract; a consolidation preserves the obligations of the replaced entries."
+  - "Validate current ADRs and feature-tree contracts on every PR, including documentation-only changes."
   - "Reject unknown coverage and verify selected test execution from the actual result inventory."
 source:
   include:
@@ -20,7 +19,6 @@ source:
     - .github/**
     - scripts/check-ci.sh
     - scripts/check-changelog-released-sections.ts
-    - scripts/check-ledger-enforcement.ts
     - scripts/check-feature-tree.ts
     - scripts/changelog-fragments.ts
     - scripts/check-protected-paths.ts

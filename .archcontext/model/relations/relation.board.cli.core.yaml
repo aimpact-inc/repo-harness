@@ -3,4 +3,4 @@ id: relation.board.cli.core
 kind: calls
 source: component.board.cli
 target: component.board.core
-intent: "Read shared board protocols, policies and attention findings"
+intent: "Read shared board protocols, policies and observed state"

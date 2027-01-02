@@ -7,7 +7,6 @@ import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
-import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createQuotaController } from "../features/board/quota-api";
 import { createHomeFeed } from "../features/home/home-feed";
@@ -43,6 +42,8 @@ export interface AppControllerProps {
 
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
+  // A host can already be ready at startup. Start the local read before any registry effect.
+  const repositoryHydrated = props.skipNativeStart ? Promise.resolve() : store.hydrateRepository();
   const dock = signal<DockCommands | null>(null);
   const openedShell = signal<OpenedShell | null>(null);
   const rail = createRailCollapseController();
@@ -89,14 +90,16 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   },publish:value=>questionSnapshot.set(value)});
   const questionViews={scope:questionScope,rows:questions,reload:feed.reload};
   cleanup(()=>feed.dispose());
+  const factoryActive=signal(false);
   const homeFeed = createHomeFeed({
+    factoryActive,
     origin, hostEpoch:questionScope, questions,
     refreshTick: store.refreshTick, registryRead:store.registryRead,
     repositories: () => questionScope()!==null?store.registryObservation()!.repositories:null,
     devActivity: store.devActivity,
-    readBbsHome:async()=>{
+    readBbsHome:async(factory)=>{
       const host=readyHost();if(!currentHost(host))return {state:"refused",code:"server_unavailable"};
-      const reply=await fetchBbsHome();return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
+      const reply=await fetchBbsHome(factory);return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
     },
   });
   const home=homeFeed.view;
@@ -113,15 +116,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     return () => clearTimeout(timer);
   });
 
-  const projects = createOpenProjects(store);
   const selectedRepository=computed(()=>currentRepository(store));
   const threads = createThreadFacts({
-    origin, repositoryId:selectedRepository, openProjects: projects.ids, refreshTick: store.refreshTick, questions,
+    origin, repositoryId:selectedRepository, refreshTick: store.refreshTick, questions,
   });
   effect(()=>{
     const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
     feed.update(questionScope(),[
-      ...projects.ids().map(id=>({id,interval:BOARD_CACHE_POLL_MS})),
       ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
       ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
     ]);
@@ -201,6 +202,21 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       });
   };
 
+  const repairInstallation = () => {
+    const code = status().errorCode;
+    if (props.skipNativeStart || (status().phase !== "ready" && (status().phase !== "error" ||
+      (code !== "install_state_protocol_retired" && code !== "clean_install_failed")))) return;
+    hostStatus.set({ phase: "starting" });
+    void OperatorHost.repairInstallation()
+      .then(next => { if (!disposed) hostStatus.set(next); })
+      .catch(() => {
+        if (!disposed) hostStatus.set({
+          phase: "error", errorCode: "clean_install_failed",
+          nextAction: t("desktop.repairFailed"),
+        });
+      });
+  };
+
   if (!props.skipNativeStart) {
     let seq = OperatorHost.statusSeq();
     void (async () => {
@@ -223,7 +239,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       rail.hydrate(),
     ]);
     // The first read of the repositories must not choose before the stored choice is known.
-    void store.hydrateRepository().then(() => {
+    void repositoryHydrated.then(() => {
       if (!disposed) launchHost();
     });
   }
@@ -276,16 +292,19 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   onRefresh={refreshData}
                 />
                 <View class="flex-1 flex-row min-h-0">
-                  <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} quota={quota} />
+                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} />
                   <WorkspaceHost
                     store={store}
                     origin={origin()}
                     home={home()}
+                    onFactoryLiveActive={factoryActive.set}
                     threads={threads.selected()}
                     quota={quota}
                     questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
+                    onboardingHost={props.skipNativeStart?undefined:readyHost}
+                    onRepairInstallation={props.skipNativeStart ? undefined : repairInstallation}
                   />
                 </View>
               </View>
@@ -296,6 +315,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
         <StartupErrorView
           status={status()}
           onRetry={launchHost}
+          onRepair={props.skipNativeStart ? undefined : repairInstallation}
         />
       </If>
     </View>

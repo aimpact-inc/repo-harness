@@ -94,6 +94,7 @@ export interface GoalDraft {
 }
 
 export interface PmChat {
+  readonly repositoryId: string | null;
   /** The last conversation that was read. */
   readonly view: Accessor<PmThreadView | null>;
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
@@ -117,6 +118,7 @@ export interface PmChat {
   /** The saved goal and the PM admission are separate facts. */
   readonly goalFollowUp: Accessor<boolean | null>;
   readonly setDraft: (text: string) => void;
+  readonly offerDraft: (text: string) => boolean;
   /** An empty message points at the last pressed box. A begun message collects every pressed box. */
   readonly quote: (id: string) => void;
   readonly unquote: (id: string) => void;
@@ -146,7 +148,7 @@ const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => 
   return [];
 });
 
-export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void): PmChat {
+export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null): PmChat {
   const kept = drafts.get(key);
   const view = signal<PmThreadView | null>(null);
   const before = signal<number | null>(null);
@@ -263,8 +265,13 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
   const proveDisposition=(receipt:PmInputReceipt,own:PendingDisposition)=>receipt.repository_id===own.repository_id&&receipt.pm_id===own.pm_id&&matchesUnknownDecision(receipt,own.id,own.target);
   return {
-    view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
+    offerDraft: (text) => {
+      if (ended || !text.trim() || untracked(() => pending() || busy() || draft().trim() || quotes().length || goalDraft() || pendingDisposition())) return false;
+      set(() => draft.set(text));
+      return true;
+    },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
       const [now, text] = untracked(() => [quotes(), draft()] as const);

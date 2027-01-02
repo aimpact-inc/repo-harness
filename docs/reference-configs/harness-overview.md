@@ -8,20 +8,20 @@ layers hold every workflow fact, and each fact has one source. The user-level
 | Layer | Question | Source |
 | --- | --- | --- |
 | Flow | Who acts, when, and in what order | [EDD](agentic-development-flow.md), with the project PM and BBS for collaborative work |
-| Roles | Which seat runs which model, and which sub-agents it may call | The `seats` section of `~/.repo-harness/config.json`; sub-agent roles in `agents/fleet/` |
+| Roles | Which seat runs which model | The `seats` section of `~/.repo-harness/config.json` |
 | Tools | How an action runs | Herdr, the review and publication commands, `contract-worktree` |
 
 ## Flow
 
 The [EDD SOP](agentic-development-flow.md) owns the engineering lifecycle, including intent, evidence, work, verification, review, publication and reclaim. The GitHub issue and PR hold task identity, scope, evidence and status. Direct Development needs no coordination issue when no handoff or multi-writer ownership exists. The project PM and the retained `rh board` and `rh mail` commands coordinate actual work within their separate boundaries. The dedicated PM CLI/MCP and standalone Bot dispatch adapters are retired; the configured project PM executor remains distinct from those retired entrypoints.
 
-Durable product behavior lives in `docs/spec.md` and the [feature tree](feature-tree.md). The optional [whiteboard](whiteboard.md) holds current direction, assumptions and choices, not a second history. ADRs hold durable decisions and the current architecture model holds structure. Repeated mistakes belong in `tasks/lessons.md`.
+Durable product behavior lives in `docs/spec.md` and the [feature tree](feature-tree.md). The optional [whiteboard](whiteboard.md) holds current direction, assumptions and choices, not a second history. ADRs hold durable decisions and the current architecture model holds structure. Repeated mistakes should be corrected in the owning architecture, types or checks; `tasks/lessons.md` is optional advisory memory.
 
 ## Roles
 
 The roles in the [EDD SOP](agentic-development-flow.md#bot-and-worker) are responsibilities, not permissions or a separate runtime. A Herdr seat is an actual process; a sub-agent runs inside a seat; a GitHub claim binds one task or PR. The PM coordinates; a Worker owns changes; a Verifier observes behavior; a Reviewer evaluates a candidate and its evidence. Model choice is advice, not a gate.
 
-`rh seats argv <seat>` prints the launch arguments of actual worker and review seats. `agents/fleet/` holds the permitted sub-agent roles. The existing receipt-bearing board path uses [Review by risk](agentic-development-flow.md#review-by-risk), including Low skip or independent seat claims. High alone does not require two reviews. Each review records `model_relation` as evidence, not a merge condition. Old review launches must settle or reconcile under their actual binding before changing the launch packet; no alias revives old authority.
+`rh seats argv <seat>` prints the launch arguments of actual worker and review seats. The existing receipt-bearing board path uses [Review by risk](agentic-development-flow.md#review-by-risk), including Low skip or independent seat claims. High alone does not require two reviews. Each review records `model_relation` as evidence, not a merge condition. Old review launches must settle or reconcile under their actual binding before changing the launch packet; no alias revives old authority.
 
 ## Tools
 

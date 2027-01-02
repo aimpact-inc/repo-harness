@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { darwinTest } from '../helpers/darwin-test';
+const darwinOnly = test.skipIf(process.platform !== 'darwin');
 import { restCheckPages } from '../helpers/publication-merge-fake-gh';
 import { commitAll, initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 import {
@@ -228,7 +228,7 @@ describe('network-denied sandbox plan', () => {
 });
 
 describe('generated-artifact regeneration on the merge tree', () => {
-  darwinTest('a stale generated file that the PR edited fails closed, so the author pushes the regeneration', () => {
+  darwinOnly('darwin: a stale generated file that the PR edited fails closed, so the author pushes the regeneration', () => {
     const created = staleGeneratedFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root, policy: policy(),
@@ -240,7 +240,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual(['gen.txt']);
   });
 
-  darwinTest('an input-only change that leaves the generated file stale fails closed', () => {
+  darwinOnly('darwin: an input-only change that leaves the generated file stale fails closed', () => {
     const created = staleGeneratedFixture({ prTouchesGenerated: false });
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root, policy: policy(),
@@ -250,7 +250,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual(['gen.txt']);
   });
 
-  darwinTest('a base-only change that the PR did not regenerate fails closed', () => {
+  darwinOnly('darwin: a base-only change that the PR did not regenerate fails closed', () => {
     const created = divergedBaseFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root, policy: policy(),
@@ -259,7 +259,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual(['gen.txt']);
   });
 
-  darwinTest('a base-only change regenerated on the PR head passes', () => {
+  darwinOnly('darwin: a base-only change regenerated on the PR head passes', () => {
     const created = divergedBaseFixture({ prCommitsRegenerated: true });
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root, policy: policy(),
@@ -268,7 +268,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual(['gen.txt']);
   });
 
-  darwinTest('a generated file that is already current passes without a change', () => {
+  darwinOnly('darwin: a generated file that is already current passes without a change', () => {
     const created = fixture((repo, writeFile) => {
       writeFile('input.txt', 'one\n');
       writeFile('gen.txt', 'one\n');
@@ -291,7 +291,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual([]);
   });
 
-  darwinTest('a conflict outside the declared generated paths stays a normal conflict', () => {
+  darwinOnly('darwin: a conflict outside the declared generated paths stays a normal conflict', () => {
     const created = fixture((repo, writeFile) => {
       writeFile('human.txt', 'a\n');
       writeFile('gen.txt', 'one\n');
@@ -329,7 +329,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     return { ...created, base: git(created.repo, 'rev-parse', 'HEAD'), head };
   }
 
-  darwinTest('a mixed file keeps the PR human entries and regenerates the pinned field', () => {
+  darwinOnly('darwin: a mixed file keeps the PR human entries and regenerates the pinned field', () => {
     const created = mixedFixture();
     const mixed = [{ path: 'manifest.json', preserve_from_pr: ['/entries'] }];
     const check = observeGeneratedArtifacts({
@@ -341,7 +341,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.regenerated_paths).toEqual(['manifest.json']);
   });
 
-  darwinTest('a mixed file without a rule fails closed and names the lost human content', () => {
+  darwinOnly('darwin: a mixed file without a rule fails closed and names the lost human content', () => {
     const created = mixedFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root,
@@ -353,7 +353,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.message).toContain('change-1');
   });
 
-  darwinTest('a timeout is a typed blocker that names the declared budget', () => {
+  darwinOnly('darwin: a timeout is a typed blocker that names the declared budget', () => {
     const created = staleGeneratedFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root,
@@ -363,7 +363,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.message).toContain('100ms');
   });
 
-  darwinTest('a failing command is a typed blocker with the exit code and output', () => {
+  darwinOnly('darwin: a failing command is a typed blocker with the exit code and output', () => {
     const created = staleGeneratedFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root,
@@ -374,7 +374,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.message).toContain('boom');
   });
 
-  darwinTest('a network attempt is denied by the sandbox and fails closed', () => {
+  darwinOnly('darwin: a network attempt is denied by the sandbox and fails closed', () => {
     const created = staleGeneratedFixture();
     const command = `${process.execPath} -e "require('node:net').connect({host:'1.1.1.1',port:443})"`;
     const check = observeGeneratedArtifacts({
@@ -384,7 +384,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.code).toBe('generated_artifacts_network_attempt');
   });
 
-  darwinTest('a change outside the declared paths fails closed with the exact diff', () => {
+  darwinOnly('darwin: a change outside the declared paths fails closed with the exact diff', () => {
     const created = staleGeneratedFixture();
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root,
@@ -395,7 +395,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.message).toContain('+++ b/other.txt');
   });
 
-  darwinTest('a generator that changes a declared path on every run is unstable', () => {
+  darwinOnly('darwin: a generator that changes a declared path on every run is unstable', () => {
     const created = staleGeneratedFixture({ prTouchesGenerated: false });
     const check = observeGeneratedArtifacts({
       repo_root: created.repo, base_sha: created.base, head_sha: created.head, tmp_root: created.root,
@@ -405,7 +405,7 @@ describe('generated-artifact regeneration on the merge tree', () => {
     expect(check.failure?.message).toContain('"gen.txt"');
   });
 
-  darwinTest('a missing base commit is unavailable and names the SHA', () => {
+  darwinOnly('darwin: a missing base commit is unavailable and names the SHA', () => {
     const created = staleGeneratedFixture();
     const missing = 'f'.repeat(40);
     const check = observeGeneratedArtifacts({
@@ -478,7 +478,7 @@ function readinessInput(created: Fixture & { base: string; head: string }, polic
 }
 
 describe('readiness wiring for generated artifacts', () => {
-  darwinTest('a failing regeneration blocks readiness with the command failure', () => {
+  darwinOnly('darwin: a failing regeneration blocks readiness with the command failure', () => {
     const created = staleGeneratedFixture();
     const policyText = JSON.stringify({ publication: { acceptance_merge: 'on', generated_artifacts: {
       paths: ['gen.txt'], command: 'exit 4', timeout_ms: 10_000,
@@ -489,7 +489,7 @@ describe('readiness wiring for generated artifacts', () => {
     expect(verdict.blockers.find((blocker) => blocker.code === 'generated_artifacts_command_failed')?.detail).toContain('exit 4');
   });
 
-  darwinTest('a clean regeneration leaves a ready verdict', () => {
+  darwinOnly('darwin: a clean regeneration leaves a ready verdict', () => {
     const created = divergedBaseFixture({ prCommitsRegenerated: true });
     const policyText = JSON.stringify({ publication: { acceptance_merge: 'on', generated_artifacts: {
       paths: ['gen.txt'], command: 'sh regen.sh', timeout_ms: 10_000,
@@ -499,7 +499,7 @@ describe('readiness wiring for generated artifacts', () => {
     expect(verdict.ready).toBe(true);
   });
 
-  darwinTest('a malformed generated-artifact block blocks readiness with the fix', () => {
+  darwinOnly('darwin: a malformed generated-artifact block blocks readiness with the fix', () => {
     const created = staleGeneratedFixture();
     const policyText = JSON.stringify({ publication: { acceptance_merge: 'on', generated_artifacts: {
       paths: ['gen.txt'], command: 'sh regen.sh', timeout_ms: 0,

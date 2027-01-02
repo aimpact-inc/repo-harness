@@ -151,6 +151,20 @@ export async function readProjectPmSettings(registrationId: string, env: NodeJS.
   throw new PmConfigurationError('project_unverified', 'Project authorization could not be confirmed during the read.');
 }
 
+/** Native discovery observes the one verified checkout, without holding the registry lock during external model listing. */
+export async function observeProjectPmSettings<T>(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  observe: (checkout: string) => Promise<T>): Promise<{ settings: ProjectPmSettingsView; observation: T }> {
+  const project = await ownerProject(registrationId, env, signal);
+  const before = project.withCurrent(() => view(project, scopedDocument(project)));
+  if (before === null) throw new PmConfigurationError('project_unverified', 'Project authorization changed before discovery.');
+  const observation = await observe(project.checkout);
+  signal.throwIfAborted();
+  const settings = project.withCurrent(() => view(project, scopedDocument(project)));
+  if (settings === null) throw new PmConfigurationError('project_unverified', 'Project authorization changed during discovery.');
+  if (settings.config_revision !== before.config_revision) throw stale();
+  return { settings, observation };
+}
+
 /** The owner edits choices, not project identity, the execution profile, or any other config section. */
 export async function applyProjectPmSettings(registrationId: string, request: ProjectPmSettingsRequest, env: NodeJS.ProcessEnv,
   signal: AbortSignal, authority: PmConfigurationAuthority = {}): Promise<ProjectPmSettingsResult> {

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -1541,4 +1541,49 @@ describe('runArchctxIndexSeed and worktree/store I2 boundaries', () => {
       .toThrow('must be a regular file, not a symlink or directory');
   });
 
+});
+
+function modelFilesUnder(root: string): string[] {
+  return readdirSync(root)
+    .map((name) => join(root, name))
+    .flatMap((path) => statSync(path).isDirectory() ? modelFilesUnder(path) : [path])
+    .sort();
+}
+
+function modelYamlFiles(directory: string): Record<string, unknown>[] {
+  return modelFilesUnder(directory)
+    .filter((path) => path.endsWith('.yaml') || path.endsWith('.yml'))
+    .map((path) => Bun.YAML.parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
+}
+
+describe('repo-harness architecture model consumer', () => {
+  test('has one reviewed component and at least one reviewed relation/required flow for every capability', () => {
+    const modelRoot = join(PACKAGE_ROOT, '.archcontext', 'model');
+    const nodes = modelYamlFiles(join(modelRoot, 'nodes'));
+    const capabilities = nodes.filter((node) => node.kind === 'capability');
+    const components = nodes.filter((node) => node.kind === 'component');
+    const relations = modelYamlFiles(join(modelRoot, 'relations'));
+    const flows = modelYamlFiles(join(modelRoot, 'flows'));
+
+    expect(capabilities.length).toBeGreaterThan(0);
+    expect(new Set(capabilities.map((node) => node.id)).size).toBe(capabilities.length);
+    expect(new Set(components.map((node) => node.parent))).toEqual(new Set(capabilities.map((node) => node.id)));
+    // Structure, not inventory: a model change needs no edit here.
+    for (const entries of [nodes, relations, flows]) {
+      expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
+    }
+    expect(relations.length).toBeGreaterThan(0);
+    expect(flows.every((flow) => flow.schemaVersion === 'archcontext.flow/v1')).toBe(true);
+    expect(flows.every((flow) => flow.applicability === 'required')).toBe(true);
+    expect(new Set(flows.map((flow) => flow.capabilityId))).toEqual(new Set(capabilities.map((node) => node.id)));
+  });
+
+  test('authors no repository architecture policy or host projection preferences', () => {
+    const policy = JSON.parse(readFileSync(join(PACKAGE_ROOT, '.ai', 'harness', 'policy.json'), 'utf8'));
+    expect(policy.context.capability_source).toBe('archcontext');
+    expect(policy.tooling).toBeUndefined();
+    // Projection preferences live in ~/.repo-harness/config.json. The generated
+    // repository architecture keys had no reader and adoption retires them.
+    expect(policy.architecture).toBeUndefined();
+  });
 });

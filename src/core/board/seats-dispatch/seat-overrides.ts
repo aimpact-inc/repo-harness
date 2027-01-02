@@ -1,6 +1,6 @@
 // Owner-authorized seat route overrides (#3641): stored in `~/.repo-harness/config.json#seat_overrides`
 // beside `seats`. Base catalog routes stay in `seats`; active overrides overlay runtime, model and effort
-// in the single seat resolver without widening tool or fleet authority.
+// in the single seat resolver without widening tool authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
 import { hasRetiredOverrideNote, isHistoricalControlSeat, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
@@ -95,7 +95,7 @@ export type SeatOverrideValidationCode =
   | 'seat_model_retired'
   | 'seat_effort_invalid'
   | 'seat_tool_not_allowed'
-  | 'seat_fleet_not_allowed';
+;
 
 /** Structured validation failure for override write requests. Never includes submitted free-text values. */
 export class SeatOverrideValidationError extends Error {
@@ -494,21 +494,14 @@ function agyOverrideTools(id: SeatId, baseTools: readonly SeatTool[]): readonly 
 function assertRuntimePreservesRestrictions(id: SeatId, base: SeatConfigV1, targetRuntime: SeatRuntime): void {
   if (targetRuntime === base.runtime) return;
 
-  // Claude enforces shell-off (omits Bash/Monitor/TaskStop) and empty fleet (omits Agent).
-  // Codex and Pi downgrade both to instructions_only.
+  // Claude enforces shell-off (omits Bash/Monitor/TaskStop).
+  // Codex and Pi downgrade this to instructions_only.
   if (base.runtime === 'claude' && (targetRuntime === 'codex' || targetRuntime === 'pi')) {
     if (!base.tools.includes('shell')) {
       throw new SeatOverrideValidationError(
         'seat_tool_not_allowed',
         `seat_overrides.${id}.runtime`,
         `The ${id} seat enforces shell off on claude, which ${targetRuntime} cannot enforce. Keep claude or update the seat tools in Settings before authorizing a ${targetRuntime} override.`,
-      );
-    }
-    if (base.fleet.length === 0) {
-      throw new SeatOverrideValidationError(
-        'seat_fleet_not_allowed',
-        `seat_overrides.${id}.runtime`,
-        `The ${id} seat enforces an empty sub-agent fleet on claude, which ${targetRuntime} cannot enforce. Keep claude before authorizing a ${targetRuntime} override.`,
       );
     }
   }
@@ -524,7 +517,7 @@ function assertRuntimePreservesRestrictions(id: SeatId, base: SeatConfigV1, targ
   }
 }
 
-/** Overlay one owner-authorized route override onto a configured base seat without widening tool or fleet grants. */
+/** Overlay one owner-authorized route override onto a configured base seat without widening tool grants. */
 export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, override: Pick<SeatRouteOverrideV1, 'runtime' | 'model' | 'effort'>): SeatConfigV1 {
   assertRuntimePreservesRestrictions(id, base, override.runtime);
   const tools = override.runtime === 'agy' ? agyOverrideTools(id, base.tools) : base.tools;
@@ -534,7 +527,6 @@ export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, overri
     advisor_model: override.runtime === 'claude' ? base.advisor_model : null,
     effort: override.effort,
     tools,
-    fleet: override.runtime === 'agy' ? Object.freeze([]) : base.fleet,
   });
 }
 

@@ -91,7 +91,7 @@ describe("init-project settings runtime", () => {
   test("create_project fails closed on an unknown plan code", () => {
     const cwd = mkdtempSync(join(tmpdir(), "init-project-plan-"));
     try {
-      for (const plan of ["vite-tanstack", "monorepo", "remix", "L", "c"]) {
+      for (const plan of ["vite-tanstack", "monorepo", "remix", "N", "c"]) {
         const res = spawnSync(
           "/bin/bash",
           ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo ${plan} bun >/dev/null; create_project`],

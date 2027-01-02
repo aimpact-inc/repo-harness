@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { rmSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { rankMachines, type MachineCandidate } from '../../src/core/board/seats-dispatch/machine-choice';
-import { dispatchOnMachine, type MachineDispatchInput, type MachineDispatchPorts } from '../../src/effects/board/seats-dispatch/machine-dispatch';
-import { HerdrCoreError, type HcMachineRun } from '../../src/effects/terminal/herdr-core';
+import { join } from 'node:path';
+import { registeredReposFixture, writeRegistry, git } from '../helpers/registered-repos';
+import { registeredCheckout, originRepository, dispatchOnMachine, type MachineDispatchInput, type MachineDispatchPorts } from '../../src/effects/board/seats-dispatch/machine-dispatch';
+import { hcMachineExecAsync, HerdrCoreError, type HcMachineRun } from '../../src/effects/terminal/herdr-core';
 import { initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 
 const GIB = 1024 ** 3;
@@ -109,14 +111,80 @@ describe('dispatch on another machine', () => {
     expect((none.result as Error).message).toMatch(/nothing was started.*off: it is unreachable.*this machine: quota used up.*big: no seat is free/u);
   });
 
+  test('an eligible local unit does not depend on remote topology', async () => {
+    expect(await dispatchOnMachine({
+      repo_root: root, machine: 'auto', issues: [7], args: [], dry_run: false, localRefusal: async () => null,
+      ports: { load: async () => load(20), machines: async () => { throw new Error('remote topology unavailable'); } },
+    })).toEqual({ machine: null });
+  });
+
   test('a lost answer after the start request is unknown, not a refusal', async () => {
     const ended = (code: number, stderr = '', stdout = ''): HcMachineRun => ({ code, stdout, stderr });
-    for (const start of [new HerdrCoreError('hc', 'timeout'), ended(143), ended(1, 'Killed: 9\n'), ended(0, '', 'no result')]) {
+    for (const start of [new HerdrCoreError('hc', 'timeout'), ended(143), ended(1, 'Killed: 9\n'), ended(1, '{"message":"unrelated shell output"}\n'), refused('ambiguous failure'), ended(0, '', 'no result')]) {
       const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 1 } });
       expect((lost.result as Error).message).toContain('launch_unknown on box');
       expect(lost.calls.map(call => call.name)).toEqual(['box', 'box']);
     }
-    const said = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: refused('git fetch failed; nothing was started') } } });
+    const said = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: ended(1, JSON.stringify({ ok: false, error: 'DispatchError', message: 'git fetch failed; nothing was started', kind: 'repo-harness.dispatch-refusal', disposition: 'not_started' })) } } });
     expect((said.result as Error).message).toBe('box: git fetch failed; nothing was started');
   });
+});
+
+(process.platform === 'win32' ? test.skip : test)('remote receiver admits only its own writable registration; actual machine.exec never replays an unknown launch', async () => {
+  const target = registeredReposFixture(join(root, 'remote'));
+  const local = registeredReposFixture(join(root, 'local'));
+  const make = (f: ReturnType<typeof registeredReposFixture>) => {
+    const repo = join(f.root, 'repo'); mkdirSync(repo);
+    git(f, repo, 'init', '-q', '-b', 'main');
+    git(f, repo, 'remote', 'add', 'origin', 'git@github.com:O/R.git');
+    mkdirSync(join(repo, '.ai', 'harness'), {recursive: true});
+    writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}');
+    writeRegistry(f, [repo]);
+    return repo;
+  };
+  const here = make(local), there = make(target);
+  const setWritable = () => {const doc = JSON.parse(readFileSync(target.registry,'utf8')); doc.repos[0].accessMode='read_write'; writeFileSync(target.registry, JSON.stringify(doc));};
+  expect(() => registeredCheckout('o/r', target.env)).toThrow('read only');
+  expect(() => registeredCheckout('o/r', local.env)).toThrow('read only');
+  expect(originRepository(there, {...target.env, GIT_DIR: join(here,'.git')})).toBe('o/r');
+  setWritable();
+  expect(registeredCheckout('o/r', target.env)).toBe(there);
+  expect(() => registeredCheckout('o/r', local.env)).toThrow('read only');
+  writeRegistry(target,[there]);
+  const bin = join(root,'mock-hc'); mkdirSync(bin); const log=join(bin,'calls.jsonl');
+  const module = join(import.meta.dir,'../../src/effects/board/seats-dispatch/machine-dispatch.ts');
+  const env = {HOME:local.env.HOME, PATH: `${bin}:/usr/bin:/bin`, REPO_HARNESS_HOME: local.env.REPO_HARNESS_HOME, CF_ACCESS_CLIENT_SECRET:'fixture-secret-never-wire'};
+  const targetEnv = { HOME: target.env.HOME, REPO_HARNESS_HOME:target.env.REPO_HARNESS_HOME, PATH:'/usr/bin:/bin', GIT_CONFIG_NOSYSTEM:'1' };
+  writeFileSync(join(bin,'hc'), `#!${process.execPath}
+import {registeredCheckout} from ${JSON.stringify(module)};
+import {appendFileSync} from 'node:fs';
+let data='';
+process.stdin.on('data',chunk=>{
+ data+=chunk;
+ if(!data.includes('\\n'))return;
+ const req=JSON.parse(data);
+ appendFileSync(${JSON.stringify(log)},JSON.stringify(req)+'\\n');
+ const argv=req.params.argv;
+ let code=0,stdout='',stderr='';
+ try {
+   const checkout=registeredCheckout(argv[argv.indexOf('--repository')+1],${JSON.stringify(targetEnv)});
+   if(argv.includes('--dry-run')) stdout=JSON.stringify({kind:'repo-harness.dispatch-result',text:'#7 ready on worker-a: route\\n',started:[],checkout});
+   else {code=1;stderr=JSON.stringify({message:'unrelated shell output after possible start'});}
+ }catch(e){code=1;stderr=JSON.stringify({ok:false,error:'DispatchError',message:e.message,kind:'repo-harness.dispatch-refusal',disposition:'not_started'});}
+ const val={code,stdout:Buffer.from(stdout).toString('base64'),stderr:Buffer.from(stderr).toString('base64'),timed_out:false,truncated:false,ms:1};
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,result:val})+'\\n');
+});
+process.stdin.on('end',()=>process.exit(0));
+`,{mode:0o755});
+  chmodSync(join(bin,'hc'),0o755);
+  const ports: MachineDispatchPorts={machines:async()=>({local_seats:0,machines:[machine('box'),machine('next')]}),
+    load:async name=> load(name===null?1:name==='box'?50:40), exec:(name,argv,t)=>hcMachineExecAsync(name,argv,t,{env}),space:()=>null};
+  const input:MachineDispatchInput={repo_root:here,machine:'box',issues:[7],args:['--parent','5','--issues','7'],dry_run:false,localRefusal:async()=>null,env,ports};
+  await expect(dispatchOnMachine(input)).rejects.toThrow('read only');
+  const calls=()=>readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  expect(calls().map(call=>[call.method,call.params.on,call.params.argv.includes('--dry-run')])).toEqual([['machine.exec','box',true]]);
+  setWritable();
+  await expect(dispatchOnMachine({...input,machine:'auto'})).rejects.toThrow('launch_unknown on box');
+  expect(calls().map(call=>[call.method,call.params.on,call.params.argv.includes('--dry-run')])).toEqual([['machine.exec','box',true],['machine.exec','box',true],['machine.exec','box',false]]);
+  expect(readFileSync(log,'utf8')).not.toContain('fixture-secret-never-wire');
 });
