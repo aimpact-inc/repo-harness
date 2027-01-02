@@ -17,6 +17,8 @@ export interface ChatFacts {
   /** Why `seats` is null: the first read still runs, or the last one failed. */
   readonly seatsRead: "reading" | "ready" | "unavailable";
   readonly titles: ReadonlyMap<number, string>;
+  /** Exact issue references from the same board read, for evidence attribution. */
+  readonly issueEvidence?: readonly { readonly url: string; readonly title: string }[];
 }
 
 /** The facts of the selected repository, for the conversation. */
@@ -119,9 +121,10 @@ export function createThreadFacts(source: ThreadFactsSources): ThreadFactsReads 
     poll(SLOW_READ_MS, [...numbers.keys()], async (origin, id, abort) => {
       const boards = await Promise.all(numbers.get(id)!.map((parent) => fetchBoard(origin, { repository_id: id, parent }, abort)));
       if (abort.aborted) return;
+      const items = boards.flatMap(read => read.state === "ok" ? read.board.items : []);
       keep(id, {
-        titles: new Map(boards.flatMap((read) =>
-          read.state === "ok" ? read.board.items.map((item) => [item.number, item.title] as const) : [])),
+        titles: new Map(items.map(item => [item.number, item.title] as const)),
+        issueEvidence: items.map(({ url, title }) => ({ url, title })),
       });
     });
   });

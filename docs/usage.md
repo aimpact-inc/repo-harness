@@ -642,11 +642,37 @@ state: `supervisor_not_running`, `supervisor_key_unreadable`,
 means that no registered repository has an observed journal that the service can
 verify.
 
+### Desktop day of the factory
+
+The Desktop Home reads the day of all registered projects through
+`GET /api/v1/factory/day?date=YYYY-MM-DD`. The answer comes from records on this
+computer only: the changes between the saved Dev Activity snapshots, the recorded
+worker starts and the registry. The route never reads GitHub, and one request
+covers all projects.
+
+The snapshots come from the background reads of Dev Activity, which share the
+one GitHub pace of the app. Home adds no read to them, so a project without
+current work can be up to one hour behind.
+
+The Operator keeps the changes in
+`~/.repo-harness/operator/factory-record.json` for 8 days. A change has a time
+only when the two answers of GitHub around it are at most 90 minutes apart. Otherwise it
+changes the state of the work from the time of the second answer, and the day
+shows no moment for it. A project that cannot be read keeps its record. Checks and
+reviews are recorded from the first run of this version on. Merges of the last
+7 days come with the first snapshot. `previous` names the last earlier day with a
+record. `merges_complete` is true when an answer of GitHub proves that the day holds each
+merge of the owner's own pull requests: for a finished day an answer from after
+its end, for today one from the last 90 minutes. It proves nothing about checks,
+reviews, worker starts or other authors. A worker start that names only an issue
+has no end, because no record proves one.
+
 ### Desktop conversation
 
 Open a registered repository in **Bot** mode to talk to its persistent project
-PM. The left panel is the PM's main Thread; the other panel lists that
-project's current Worker and review seat observations. Select a Worker to
+PM. A press on the project in the sidebar opens it. The PM's main Thread is
+the page; the panel at the right lists that project's current Worker and
+review seat observations, and you can drag its width. Select a Worker to
 read its current transcript or quote its evidence back to the PM. A Worker
 whose source cannot be verified is shown as unavailable. Switch to **Code**
 to work with the actual native terminals; return to **Bot** for the project

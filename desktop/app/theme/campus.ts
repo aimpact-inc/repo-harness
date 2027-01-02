@@ -13,6 +13,7 @@ export const campus = {
   ink: "#14202E",
   warm: "#FFD98A",
   danger: "#DC2626",
+  trouble: "#FFA08F",
   red: "#A54B15",
   green: "#4CC38A",
   blue: "#6FA8E6",

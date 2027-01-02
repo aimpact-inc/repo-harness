@@ -13,7 +13,7 @@ import { isPrivateBoardText } from '../../core/security/public-board-text';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
 import {
-  addChange, boardLines, chosenText, firstBoard, isSettled, localSnapshot, localText, reportToCome, sharedSnapshot, WHITEBOARD_PM, withIssue, withoutFirst, withoutSettled, withReport,
+  addChange, boardLines, chosenText, firstBoard, isSettled, localSnapshot, localText, reportToCome, sharedSnapshot, WHITEBOARD_PM, withIssue, withoutFirst, withoutSettled, withReport, unresolvedPatch,
   type GoalFollowUp, type LocalBoardV1, type LocalChange,
 } from '../../core/operator/whiteboard-local';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
@@ -34,8 +34,8 @@ export type WhiteboardChange =
   | { readonly ok: false; readonly code: 'changed'; readonly text: string }
   | { readonly ok: false; readonly code: 'same' | 'private' | DirectionUnavailableReason };
 
-/** `sent`: GitHub has it. `waiting`: it goes there later by itself. `off`: it is not on the board, and the owner sees its words. */
-export type WhiteboardOutcome = { readonly state: 'sent'; readonly report: string } | { readonly state: 'waiting'; readonly issue: string } | { readonly state: 'off' };
+/** `sent`: GitHub has it. `waiting`: queued locally. `unknown`: a submission is unconfirmed. `off`: it is not on the board, and the owner sees its words. */
+export type WhiteboardOutcome = { readonly state: 'sent'; readonly report: string } | { readonly state: 'waiting' | 'unknown'; readonly issue: string } | { readonly state: 'off' };
 
 export interface WhiteboardStore {
   /** The board of this machine, without GitHub. Null when this machine has none yet. */
@@ -186,6 +186,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
       }
       const change = board.pending[0];
       if (change === undefined) break;
+      if (unresolvedPatch(board, change) !== null) break;
       // Each write is checked, also one that is tried again: the text in the file is what becomes public.
       const { report: text, fault } = publicReport(board, change);
       if (text === null || fault !== null) {
@@ -197,10 +198,19 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
         if (!await report(board, github, change, text, signal)) break;
         continue;
       }
-      // One try for each change in an exchange. After a lost answer the read above says whether GitHub has it.
+      // Record the exact submission before transport. A lost answer remains unknown across reads and restarts.
       if (edited.has(change.id)) break;
       edited.add(change.id);
+      const patch = { at: now().toISOString(), issue: board.issue.url, before: boardLines(board.issue.body), after: change.after };
+      const marked = await file.update(github, held => held && held.pending[0]?.id === change.id && held.pending[0].after === change.after
+        ? { ...held, pending: [{ ...held.pending[0], patch }, ...held.pending.slice(1)] } : null);
+      if (marked?.pending[0]?.patch?.at !== patch.at || marked.pending[0].patch.after !== patch.after) break;
       const answer = await submit('PATCH', `repos/${github}/issues/${board.issue.number}`, { body: change.after }, '{number, title, url: .html_url, updated_at, body: (.body // "")}', signal);
+      if (answer.state === 'refused') {
+        await file.update(github, held => held && held.pending[0]?.id === change.id
+          ? { ...held, pending: [{ ...held.pending[0], patch: null }, ...held.pending.slice(1)] } : null);
+        break;
+      }
       try {
         const issue = decodeDirectionIssue(answer.state === 'done' ? answer.value : null);
         await file.update(github, held => held && withIssue(held, issue, null, context()));
@@ -274,7 +284,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
         const changeId = randomUUID();
         const stand = reportToCome(board.issue.url, changeId);
         const after = finishBoard(before, draft(stand), { pm: WHITEBOARD_PM, checked: now(), report: stand });
-        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, unanswered: false, again: 0, goal };
+        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, patch: null, unanswered: false, again: 0, goal };
         const { report: words, fault } = publicReport({ ...board, issue: { ...board.issue, body: before } }, change);
         if (words === null || fault === 'private') {
           result = { ok: false, code: words === null ? 'same' : 'private' };
@@ -292,7 +302,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
       if (github === undefined) return false;
       let found = false;
       await file.update(github, (board) => {
-        if (board?.pending[0]?.id === choiceId && board.pending[0].unanswered && keep === 'mine') {
+        if (board?.pending[0]?.id === choiceId && board.pending[0].unanswered && unresolvedPatch(board, board.pending[0]) === null && keep === 'mine') {
           found = true;
           return { ...board, pending: board.pending.map((each, at) => (at === 0 ? { ...each, posted_at: null, unanswered: false } : each)) };
         }
@@ -307,7 +317,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
         const stand = reportToCome(board.issue.url, changeId);
         const after = finishBoard(before, chosenText(board, choice, changeId), { pm: WHITEBOARD_PM, checked: now(), report: stand });
         const reason: BoardReason = { why: 'Two versions of this existed, and the owner chose this one.', decided_by: 'owner', affects: 'nothing' };
-        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, unanswered: false, again: 0, goal: choice.key === 'goal' };
+        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, patch: null, unanswered: false, again: 0, goal: choice.key === 'goal' };
         return publicReport({ ...board, issue: { ...board.issue, body: before } }, change).report === null ? rest : addChange(rest, change);
       });
       return found;
@@ -315,6 +325,8 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     outcome(id, changeId) {
       const { github } = nameOf(id);
       const board = github === undefined ? null : file.read(github);
+      const pending = board?.pending.find(each => each.id === changeId);
+      if (board && pending && (unresolvedPatch(board, pending) !== null || (pending.posted_at !== null && pending.report === null))) return { state: 'unknown', issue: board.issue.url };
       const landed = board?.landed.find(each => each.id === changeId);
       if (landed !== undefined) return { state: 'sent', report: landed.report };
       return board?.pending.some(each => each.id === changeId) ? { state: 'waiting', issue: board.issue.url } : { state: 'off' };

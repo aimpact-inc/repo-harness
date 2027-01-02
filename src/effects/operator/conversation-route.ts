@@ -2,9 +2,7 @@ import type { JsonValue } from '../../core/evidence/types';
 import { isRepositoryOnboardingToolAction } from '../../core/operator/repository-onboarding';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { operatorId } from '../../core/board/bbs/contract';
-import { MAILBOX_FEEDBACK_MAX_BYTES } from '../../core/board/mailbox';
 import { decodeReaders } from '../../core/evidence/decode-readers';
-import { sha256Hex } from '../../core/evidence/sha256';
 import { CONVERSATION_READ_MODES, createOperatorConversation, type ConversationPorts } from './conversation';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import type { OperatorErrorResponseV1 } from './server';
@@ -14,7 +12,6 @@ import { OperatorWriteRefusal, runOperatorWrite } from './write-run';
 export const OPERATOR_CONVERSATION_READ_PATH = '/api/v1/conversation/read';
 export const OPERATOR_CONVERSATION_OBSERVE_PATH = '/api/v1/conversation/observe';
 export const OPERATOR_CONVERSATION_CLOSE_PATH = '/api/v1/conversation/close';
-export const OPERATOR_CONVERSATION_FEEDBACK_ROUTE = /^\/api\/v1\/conversation\/feedback$/u;
 export const OPERATOR_CONVERSATION_FOCUS_ROUTE = /^\/api\/v1\/conversation\/focus$/u;
 export const OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE = /^\/api\/v1\/conversation\/shell-open$/u;
 export const OPERATOR_CONVERSATION_SHELL_END_ROUTE = /^\/api\/v1\/conversation\/shell-end$/u;
@@ -34,30 +31,19 @@ export function createOperatorConversationRoute(options: {
   let sequence = 0;
   let selected = 0;
 
-  function action(id: 'conversation_feedback' | 'conversation_focus', path: RegExp): OperatorWriteRoute {
-    const feedback = id === 'conversation_feedback';
-    return {
-      id, path,
-      decode(fields) {
-        const keys = feedback ? ['repository_id', 'binding', 'body'] : ['repository_id', 'binding'];
-        const args = d.obj(fields, keys, 'conversation');
-        const repositoryId = operatorId(args.repository_id);
-        const binding = d.match(args.binding, /^binding_[a-f0-9]{64}$/u, 'binding');
-        const body = feedback ? d.match(args.body, /\S/u, 'body') : undefined;
-        if (body !== undefined && (body.includes('\0') || Buffer.byteLength(body) > MAILBOX_FEEDBACK_MAX_BYTES)) throw invalid();
-        const submit = service.prepare(repositoryId, binding, body);
-        return {
-          operation: id, target: `conversation:${repositoryId}`,
-          // The audit binds the text to the UUID without receiving the message or any terminal address.
-          input: { binding, body_sha256: body === undefined ? null : sha256Hex(body) },
-          execute: async () => {
-            await submit();
-            return { status: 200, body: { status: feedback ? 'sent' : 'focused' } };
-          },
-        };
-      },
-    };
-  }
+  const focus: OperatorWriteRoute = {
+    id: 'conversation_focus', path: OPERATOR_CONVERSATION_FOCUS_ROUTE,
+    decode(fields) {
+      const args = d.obj(fields, ['repository_id', 'binding'], 'conversation');
+      const repositoryId = operatorId(args.repository_id);
+      const binding = d.match(args.binding, /^binding_[a-f0-9]{64}$/u, 'binding');
+      const submit = service.prepare(repositoryId, binding);
+      return {
+        operation: 'conversation_focus', target: `conversation:${repositoryId}`, input: { binding, body_sha256: null },
+        execute: async () => { await submit(); return { status: 200, body: { status: 'focused' } }; },
+      };
+    },
+  };
 
   const shellOpen: OperatorWriteRoute = {
     id: 'conversation_shell_open', path: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
@@ -88,8 +74,7 @@ export function createOperatorConversationRoute(options: {
   };
 
   const writeRoutes = [
-    action('conversation_feedback', OPERATOR_CONVERSATION_FEEDBACK_ROUTE),
-    action('conversation_focus', OPERATOR_CONVERSATION_FOCUS_ROUTE),
+    focus,
     shellOpen, shellEnd,
   ];
 

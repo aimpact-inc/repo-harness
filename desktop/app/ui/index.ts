@@ -16,4 +16,6 @@ export * from "./markdown";
 export * from "./sidebar-group-trigger";
 export * from "./dock-area";
 export * from "./segmented-control";
+export * from "./thread-line";
 export { ItemSeparator, Separator } from "./separator";
+export * from "./choice-card";

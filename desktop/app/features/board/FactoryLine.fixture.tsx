@@ -29,10 +29,10 @@ const factory=(unknown:boolean):NonNullable<HomeView["factory"]>=>({observed_at:
   workers_observed_at:unknown?null:at,
 }]});
 const home: HomeView = {
-  updated: "12:00", gap: null, reading: false, waiting: null, running: null, stats: [], waits: [], nextCheck: null, merges: [],
+  updated: "12:00", gap: null, reading: false, waiting: null, running: null, waits: [],
   repositories: [
-    { id: "repo_0123456789abcdef", name: "repo-harness", state: "active", count: 2, doing: null, workers: [], progress: null, observed: null },
-    { id: "repo_fedcba9876543210", name: "Mobile", state: "stale", count: null, doing: null, workers: [], progress: null, observed: "11:30" },
+    { id: "repo_0123456789abcdef", name: "repo-harness", state: "active", count: 2, observed: null },
+    { id: "repo_fedcba9876543210", name: "Mobile", state: "stale", count: null, observed: "11:30" },
   ],
   unreported: [{ id: "repo_1111111111111111", name: "Offline" }],
 };
@@ -63,7 +63,7 @@ mount(() => {
       questions={{scope:()=>scope,rows:()=>snapshot().rows,reload:feed.reload}}
       onOpen={navigate}
     />}>
-      <HomePage view={home} repositories={registered} onNavigate={navigate} onOpenChat={()=>undefined} />
+      <HomePage view={home} repositories={registered} origin="http://127.0.0.1:43123" onNavigate={navigate} onOpenProject={()=>undefined} />
     </If>
   </View>
   );

@@ -2234,7 +2234,7 @@ describe('local Operator conversation grants', () => {
     };
   }
 
-  test('a fresh registration opens without a watch and loses access if the remote changes during feedback', async () => {
+  test('a fresh registration opens without a watch and loses access if the remote changes during roster read', async () => {
     const { daemon, fakes, socketPath, terminal } = setup();
     const { env } = daemon;
     const path = terminal.cwd;
@@ -2267,7 +2267,7 @@ console.log(JSON.stringify({ id: 100 }));
 
       const getGate = join(daemon.home, 'remote-change');
       writeHcConfig(fakes.hcConfig, { terminals: [terminal], getGate });
-      const pending = rpc(socketPath, key, feedback(orch));
+      const pending = rpc(socketPath, key, roster);
       try {
         await waitForValue(() => existsSync(getGate + '.started'));
         remote('set-url', 'origin', 'https://github.com/example/other.git');
@@ -2283,9 +2283,9 @@ console.log(JSON.stringify({ id: 100 }));
       writeHcConfig(fakes.hcConfig, { terminals: [terminal] });
       expect(await rpcOk(socketPath, reopened.key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
       writeHcConfig(fakes.hcConfig, { terminals: [] });
-      expect(await rpc(socketPath, reopened.key, feedback(orch))).toMatchObject({ ok: false, error: 'mail_assignment_not_current' });
+      expect(await rpcOk(socketPath, reopened.key, roster)).toEqual({ targets: [] });
       writeHcConfig(fakes.hcConfig, { terminals: [terminal] });
-      expect(await rpc(socketPath, reopened.key, roster)).toMatchObject(unbound);
+      expect(await rpcOk(socketPath, reopened.key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
     });
   });
 
@@ -2342,7 +2342,7 @@ console.log(JSON.stringify({ id: 100 }));
       expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
         .toMatchObject({ targets: [{ seat: orch.assignment }] });
       for (const caller of [orch.key, launch.key, home.key, supervisor]) {
-        for (const request of [roster, observe, revoke, feedback(orch), ...(caller === supervisor ? [] : [grant])]) {
+        for (const request of [roster, observe, revoke, ...(caller === supervisor ? [] : [grant])]) {
           expect(await rpc(socketPath, caller, request)).toMatchObject(denied);
         }
       }
@@ -2411,86 +2411,20 @@ console.log(JSON.stringify({ id: 100 }));
     });
   });
 
-  test('feedback uses ordinary deduplicated recipient mail and never accepts a destination or an authority field', async () => {
+  test('the retired feedback IPC cannot enqueue mail even for a valid historical assignment and grant', async () => {
     const { daemon, bbs, socketPath } = setup();
-    await withService(daemon, { bbs, wake: { mailDebounceMs: 20 } }, async service => {
+    await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
       const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
       await bindHost(socketPath, orch);
-      const other = await register(socketPath, supervisor, { ...bbsSeat, repository_id: '101' });
-      const { key, repository_id } = await rpcOk<Grant>(socketPath, supervisor, grant);
-      expect(repository_id).toBe('100');
+      const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
+      expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
       const request = feedback(orch);
-      const { body, message_id } = request;
-      for (const change of [
-        { recipient: other.assignment }, { repository_id: '101' }, { purpose: 'report' }, { sender: 'supervisor' },
-        { sender_assignment_id: 'supervisor' }, { sender_session_id: 'supervisor' }, { answer: true },
-        { expected_assignment_id: undefined }, { expected_session_id: undefined }, { message_id: undefined },
-        { body: ' \t' }, { body: 'a\0b' }, { body: '界'.repeat(1366) },
-      ]) expect(await rpc(socketPath, key, { ...request, ...change })).toMatchObject(invalid);
-      expect(await rpc(socketPath, key, { ...request, message_id: '/bad' })).toMatchObject({ error: 'mail_message_id_invalid' });
-      for (const change of [{ expected_session_id: 'stale' }, { expected_assignment_id: other.assignment.assignment_id }]) {
-        expect(await rpc(socketPath, key, { ...request, ...change })).toMatchObject(denied);
-      }
-      const before = await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' });
-      expect(await mailboxClientRequestAsync(daemon.env, key, request)).toEqual({ ok: true, result: { message_id, state: 'queued' } });
-      const wake = await waitForValue(() => wakeSnapshot(daemon).wakes.find(w => w.message_id === message_id));
-      expect(await rpcOk(socketPath, key, request)).toEqual({ message_id, state: 'queued' });
-      expect(await rpc(socketPath, key, { ...request, body: 'different' })).toMatchObject({ error: 'mail_message_conflict' });
-      const inbox = await rpcOk<MessageList>(socketPath, orch.key, { op: 'list_inbox' });
-      expect(inbox.messages).toHaveLength(1);
-      expect(inbox.messages[0]).not.toHaveProperty('body');
-      expect(inbox.messages[0]).toMatchObject({ message_id, purpose: 'feedback', sender_assignment_id: 'desktop-feedback',
-        sender_role: null, sender_thread_id: null, recipient: { repository_id, assignment_id: orch.assignment.assignment_id } });
-      expect(await rpcOk(socketPath, orch.key, { op: 'read', message_id })).toMatchObject({
-        body, sender_session_id: 'desktop-feedback', recipient_session_id: orch.assignment.session_id,
-      });
-      for (const op of ['read', 'inspect_message', 'acknowledge', 'supersede_message']) {
-        expect(await rpc(socketPath, other.key, { op, message_id })).toMatchObject(denied);
-      }
-      expect(await rpcOk(socketPath, supervisor, { op: 'inspect_message', message_id })).toEqual({ exists: true, state: 'queued' });
-      // A notice with identical text must not coalesce with ordinary feedback waiting for its first wake.
-      expect(service.sendBoardNotice(repository_id, pane.hc_address, body, { role: 'orchestrator' })).toEqual({ status: 'sent' });
-      const notices = await rpcOk<MessageList>(socketPath, orch.key, { op: 'list_inbox', cursor: inbox.cursor });
-      expect(notices.messages).toHaveLength(1);
-      expect(notices.messages[0]).toMatchObject({ sender_assignment_id: 'supervisor', purpose: 'report' });
-      expect(await rpcOk(socketPath, orch.key, { op: 'claim_wake' })).toEqual({
-        wake_id: wake.wake_id, message_id, text: '[rh-wake]', mode: 'native', reason: null,
-      });
-      await rpcOk(socketPath, orch.key, { op: 'acknowledge', message_id });
-      await rpcOk(socketPath, orch.key, { op: 'process_message', message_id });
-      expect(await rpcOk(socketPath, key, request)).toEqual({ message_id, state: 'processed' });
-      expect((await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' })).actions).toEqual(before.actions);
-    });
-  });
-
-  test('the service queues feedback for an orchestrator launched with an issue or PR label until its host exits', async () => {
-    const { daemon, fakes, bbs, socketPath, terminal } = setup();
-    await withService(daemon, { bbs }, async () => {
-      const supervisor = daemon.supervisorKey();
-      for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
-        const launch = { repositoryId: pane.repository_id, ...item };
-        const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
-          ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1', ...historicalOrchestratorAddress(launch.repositoryId),
-        });
-        const labeled = { ...terminal, labels: historicalOrchestratorLabels(launch) };
-        writeHcConfig(fakes.hcConfig, { terminals: [labeled] });
-        await bindHost(socketPath, orch);
-        const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
-        expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
-        const request = feedback(orch);
-        expect(await rpcOk(socketPath, key, request)).toEqual({ message_id: request.message_id, state: 'queued' });
-        // The same host started by hand in the leftover login shell is another process and never bound.
-        writeHcConfig(fakes.hcConfig, { terminals: [{ ...labeled, foreground: { ...labeled.foreground, pid: labeled.foreground.pid + 1000 } }] });
-        expect(await rpc(socketPath, key, feedback(orch))).toMatchObject({ ok: false, error: 'mail_assignment_not_current' });
-        // The refusal ended that grant. A new one still sees no target while the leftover shell is in front.
-        const reopened = await rpcOk<Grant>(socketPath, supervisor, grant);
-        expect(await rpcOk(socketPath, reopened.key, roster)).toEqual({ targets: [] });
-        const shell = { ...labeled.foreground, argv: ['/bin/zsh', '-li'] };
-        writeHcConfig(fakes.hcConfig, { terminals: [{ ...labeled, foreground: shell }] });
-        expect(await rpc(socketPath, reopened.key, feedback(orch))).toMatchObject({ ok: false, error: 'mail_assignment_not_current' });
-        expect((await rpcOk<MessageList>(socketPath, orch.key, { op: 'list_inbox' })).messages).toMatchObject([{ message_id: request.message_id }]);
-      }
+      expect(await rpc(socketPath, key, request)).toMatchObject(denied);
+      expect(await rpc(socketPath, supervisor, request)).toMatchObject(invalid);
+      expect(await rpcOk(socketPath, orch.key, { op: 'list_inbox' })).toMatchObject({ messages: [] });
+      expect(service.readBbsCounts('100')?.unread).toBe(0);
+      expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
     });
   });
 
@@ -2516,7 +2450,7 @@ console.log(JSON.stringify({ id: 100 }));
     });
   });
 
-  test('rechecks the registration, revision, mapping and checkout during issuance and feedback', async () => {
+  test('rechecks the registration, revision, mapping and checkout during issuance and roster read', async () => {
     const { daemon, bbs, socketPath, fixture, mapping } = setup();
     const original = fixture.scope;
     const replacement = { ...bbsRepo, registration_id: 'new' };
@@ -2544,7 +2478,7 @@ console.log(JSON.stringify({ id: 100 }));
         bbs.verifyCheckouts = verify;
         const fresh = await rpcOk<Grant>(socketPath, supervisor, grant);
         bbs.verifyCheckouts = invalidate;
-        expect(await rpc(socketPath, fresh.key, feedback(orch))).toMatchObject(unbound);
+        expect(await rpc(socketPath, fresh.key, roster)).toMatchObject(unbound);
         fixture.scope = original;
         mapping.set('100', operator);
         mapping.set('101', 'repo_1111111111111111');
@@ -2629,23 +2563,23 @@ console.log(JSON.stringify({ id: 100 }));
       store.registerAssignment({ ...pane, host: 'pi', assignment_id, created_at: new Date().toISOString() }, 'synthetic-digest');
       const read = createConversationReader(store, daemon.env);
       await read.bound(store.findActiveTarget(assignment_id, pane.session_id)!);
-      expect(await read(pane.repository_id, false, new AbortController().signal)).toMatchObject([{ seat: { assignment_id } }]);
+      expect(await read(pane.repository_id, new AbortController().signal)).toMatchObject([{ seat: { assignment_id } }]);
       const getGate = join(daemon.home, 'clear-during-get');
       writeHcConfig(fakes.hcConfig, { terminals: [terminal], getGate });
-      const pending = read(pane.repository_id, false, new AbortController().signal);
+      const pending = read(pane.repository_id, new AbortController().signal);
       try {
         await waitForValue(() => existsSync(getGate + '.started'));
         store.bindSession(assignment_id, 'after-clear');
       } finally { writeFileSync(getGate, ''); }
       expect(await pending).toEqual([]);
       await read.bound(store.findActiveTarget(assignment_id, 'after-clear')!);
-      expect(await read(pane.repository_id, false, new AbortController().signal)).toMatchObject([
+      expect(await read(pane.repository_id, new AbortController().signal)).toMatchObject([
         { seat: { assignment_id, session_id: 'after-clear' }, native_session_id: 'after-clear' },
       ]);
     } finally { store.close(); }
   });
 
-  test('a late live-pane check cannot send after session replacement, redispatch or grant loss', async () => {
+  test('a late live-pane check cannot publish stale roster after session replacement or grant loss', async () => {
     const { daemon, fakes, bbs, socketPath, terminal } = setup();
     await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
@@ -2654,7 +2588,7 @@ console.log(JSON.stringify({ id: 100 }));
         const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
         const getGate = join(daemon.home, loss);
         writeHcConfig(fakes.hcConfig, { terminals: [terminal], getGate });
-        const pending = rpc(socketPath, key, feedback(orch));
+        const pending = rpc(socketPath, key, roster);
         try {
           await waitForValue(() => existsSync(getGate + '.started'));
           if (loss === 'clear') await rpcOk(socketPath, orch.key, { op: 'bind_session', source: 'clear', session_id: 'new' });

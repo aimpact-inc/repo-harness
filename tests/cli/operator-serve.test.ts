@@ -308,7 +308,7 @@ describe('operator serve command and HTTP boundary', () => {
     ]);
   });
 
-  test('conversation dispatch requires native POST before reading, closing, sending or focusing', async () => {
+  test('conversation dispatch requires native POST before reading, closing or focusing and refuses retired feedback', async () => {
     // Run the real request listener without opening a socket or reaching a host service.
     let http!: Server;
     using listen = spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
@@ -351,7 +351,7 @@ describe('operator serve command and HTTP boundary', () => {
       using log = spyOn(process.stderr, 'write').mockReturnValue(true);
       const replies = [];
       for (const [action, fields] of Object.entries({
-        read: { ...selection, mode: 'open' }, close: selection, feedback: { ...target, body }, focus: target,
+        read: { ...selection, mode: 'open' }, close: selection, focus: target,
       })) {
         for (const [method, headers, status, code] of [
           ['GET', native, 405, 'method_not_allowed'],
@@ -370,6 +370,21 @@ describe('operator serve command and HTTP boundary', () => {
           if (method === 'HEAD') expect(reply.content).toBe('');
           else expect(JSON.parse(reply.content)).toMatchObject({ error: { code } });
         }
+      }
+      // The old endpoint is no longer registered. GET/HEAD report a missing
+      // route; POST follows the same generic refusal as all unregistered writes.
+      for (const [method, status, code] of [
+        ['GET', 404, 'not_found'],
+        ['HEAD', 404, 'not_found'],
+        ['POST', 405, 'method_not_allowed'],
+      ] as const) {
+        const reply = await dispatch('feedback', { ...target, body }, method, native);
+        replies.push(reply);
+        expect(reply.status, `${method} retired feedback`).toBe(status);
+        expect(reply.sent['Cache-Control']).toBe('no-store');
+        if (method === 'POST') expect(reply.sent.Allow).toBe('GET, HEAD');
+        if (method === 'HEAD') expect(reply.content).toBe('');
+        else expect(JSON.parse(reply.content)).toMatchObject({ error: { code } });
       }
       expect(access).not.toHaveBeenCalled();
       expect(dismiss).not.toHaveBeenCalled();

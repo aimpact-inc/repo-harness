@@ -1,8 +1,6 @@
 import { computed, signal, Storage, Text, View } from "nsh";
 import {
   DEFAULT_LOCATION,
-  PM_LOCATION,
-  sidebarWorkspace,
   WORKSPACES,
   type SidebarWorkspace,
   type Workspace,
@@ -38,7 +36,6 @@ export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
 const WORKSPACE_LABEL_KEY: Readonly<Record<SidebarWorkspace, OperatorMessageKey>> = {
   home: "nav.home",
-  chat: "nav.chat",
   board: "nav.board",
   docs: "nav.docs",
   environment: "nav.environment",
@@ -49,7 +46,6 @@ const WORKSPACE_LABEL_KEY: Readonly<Record<SidebarWorkspace, OperatorMessageKey>
 
 const WORKSPACE_ICON: Readonly<Record<SidebarWorkspace, IconName>> = {
   home: "house",
-  chat: "messages-square",
   board: "square-kanban",
   docs: "book-open",
   environment: "wrench",
@@ -133,12 +129,6 @@ export function NavRail(props: NavRailProps) {
   const isCollapsed = computed(() => props.rail.collapsed(code() ? "code" : props.store.location().workspace));
 
   const selectWorkspace = (ws: SidebarWorkspace) => {
-    if (ws === "chat") {
-      const id=props.store.selectedRepoId();
-      if(id!==null) props.store.openProjectPm(id);
-      else props.store.navigate(PM_LOCATION);
-      return;
-    }
     const loc: WorkspaceLocation =
       ws === "board" ? DEFAULT_LOCATION : { workspace: ws, module: null, item: null };
     props.store.navigate(loc);
@@ -146,8 +136,8 @@ export function NavRail(props: NavRailProps) {
 
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
     const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
-    const isActive = () => sidebarWorkspace(props.store.location().workspace) === entry.id;
-    const badge = () => (entry.id === "chat" ? waitingLabel(props.home) : null);
+    const isActive = () => props.store.location().workspace === entry.id;
+    const badge = () => (entry.id === "home" ? waitingLabel(props.home) : null);
     const button = () => (
       <SidebarMenuButton
         testID={`nav-item-${entry.id}`}
@@ -213,10 +203,10 @@ export function NavRail(props: NavRailProps) {
           </SidebarGroup>
           <SidebarSeparator class="mb-2" />
         </If>
-        <If when={!isCollapsed()} else={<View class="flex-1" />}>
-          <If when={code()} else={
-            <ChatList store={props.store} reported={props.home.repositories} />
-          }>
+        <If when={code()} else={
+          <ChatList store={props.store} reported={props.home.repositories} collapsed={isCollapsed()} />
+        }>
+          <If when={!isCollapsed()}>
             <CodeRail store={props.store} reported={props.home.repositories} chats={props.chats} />
           </If>
         </If>

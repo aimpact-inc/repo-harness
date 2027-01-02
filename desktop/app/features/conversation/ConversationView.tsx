@@ -1,12 +1,8 @@
-import { platform, Text, View } from "nsh";
-import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
+import { Text, View } from "nsh";
 import { refusalText } from "../../api/refusal-text";
 import { t } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Badge,
   Button,
   Empty,
@@ -14,21 +10,13 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-  Icon,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupTextarea,
   ResizablePanel,
   ResizablePanelGroup,
   Spinner,
 } from "../../ui";
-import { feedbackProblem } from "./conversation-api";
 import {
   conversationStopped,
-  messageText,
-  opening,
   type ActionState,
-  type Composer,
   type ConversationProblem,
 } from "./conversation-state";
 import { ConversationThread } from "./ConversationThread";
@@ -38,23 +26,14 @@ import { ThreadsPane, type ThreadsPaneProps } from "./ThreadsPane";
 
 /** Both panes still hold a line of text beside each other in the smallest window. */
 const PANE_MIN_WIDTH = 280;
-const QUOTE_BAR_CHARS = 40;
 
 export interface ConversationViewProps extends ThreadsPaneProps {
   /** Why there is no conversation. Null without a conversation means that the first read still runs. */
   readonly problem: ConversationProblem | null;
   readonly stale: boolean;
-  readonly composer: Composer;
-  readonly draftMoved: boolean;
-  readonly canSend: boolean;
   readonly focus: ActionState;
   readonly canFocus: boolean;
   readonly onReconnect: () => void;
-  readonly onDraft: (text: string) => void;
-  readonly onAdoptDraft: () => void;
-  readonly onClearDraft: () => void;
-  readonly onSend: () => void;
-  readonly onClearQuote: () => void;
   readonly onOpenPane: () => void;
 }
 
@@ -88,125 +67,6 @@ export function ProblemNote(props: { readonly problem: ConversationProblem; read
         </EmptyContent>
       </If>
     </Empty>
-  );
-}
-
-function ComposerNote(props: ConversationViewProps) {
-  const send = () => props.composer.send;
-  const refused = () => {
-    const state = send();
-    return state.state === "refused" && !props.draftMoved ? state.refusal : null;
-  };
-  // A result belongs to the session that got the message. A later session does not show it as its own.
-  const sentHere = () =>
-    send().state === "done" && props.composer.binding === props.conversation?.orchestrator?.binding;
-  return (
-    <View class="gap-2">
-      <If when={props.draftMoved}>
-        <Alert testID="conversation-draft-moved" variant="warning" live>
-          <AlertTitle>{t("conversation.moved")}</AlertTitle>
-          <AlertDescription>{t("conversation.moved.body")}</AlertDescription>
-          <View class="flex-row flex-wrap gap-2">
-            <Button testID="conversation-draft-keep" size="sm" variant="outline" onPress={props.onAdoptDraft}>
-              {t("conversation.moved.keep")}
-            </Button>
-            <Button testID="conversation-draft-discard" size="sm" variant="ghost" onPress={props.onClearDraft}>
-              {t("conversation.moved.clear")}
-            </Button>
-          </View>
-        </Alert>
-      </If>
-      <If when={send().state === "unknown"}>
-        <Alert testID="conversation-send-unknown" variant="warning" live>
-          <AlertTitle>{t("conversation.send.unknown")}</AlertTitle>
-          <AlertDescription>{t("conversation.send.unknown.body")}</AlertDescription>
-          <Button
-            testID="conversation-send-clear"
-            size="sm"
-            variant="outline"
-            class="self-start"
-            onPress={props.onClearDraft}
-          >
-            {t("conversation.send.clear")}
-          </Button>
-        </Alert>
-      </If>
-      <If when={refused()}>
-        {(refusal) => (
-          <Alert testID="conversation-send-refused" variant="destructive" live>
-            <AlertTitle>{t("conversation.send.refused")}</AlertTitle>
-            <AlertDescription>{refusalText(refusal().code, CONVERSATION_REFUSALS)}</AlertDescription>
-          </Alert>
-        )}
-      </If>
-      <If when={sentHere()}>
-        <Alert testID="conversation-sent" variant="success" live>
-          <AlertTitle>{t("conversation.sent")}</AlertTitle>
-        </Alert>
-      </If>
-    </View>
-  );
-}
-
-function ComposerBox(props: ConversationViewProps) {
-  const running = () => props.composer.send.state === "running";
-  const held = () => running() || props.composer.send.state === "unknown";
-  const invalid = () => {
-    const problem = feedbackProblem(messageText(props.composer));
-    return problem === "blank" || feedbackProblem(props.composer.text) === "blank" ? null : problem;
-  };
-  return (
-    <View class="gap-2 border-t border-border pt-3">
-      <ComposerNote {...props} />
-      <If when={props.composer.quote}>
-        {(quote) => (
-          <View testID="conversation-quote" class="flex-row items-center gap-2 border-l-2 border-primary pl-2">
-            <Text class="min-w-0 flex-1 text-xs text-muted-foreground line-clamp-1">
-              {t("conversation.quote", { who: quote().who, text: opening(quote().text, QUOTE_BAR_CHARS) })}
-            </Text>
-            <Button
-              testID="conversation-quote-clear"
-              size="icon-sm"
-              variant="ghost"
-              accessibilityLabel={t("conversation.quote.clear")}
-              disabled={held()}
-              onPress={props.onClearQuote}
-            >
-              <Icon name="x" />
-            </Button>
-          </View>
-        )}
-      </If>
-      <InputGroup invalid={invalid() !== null} disabled={held()}>
-        <InputGroupTextarea
-          testID="conversation-input"
-          autoCorrect={platform.os !== "windows"}
-          value={props.composer.text}
-          placeholder={t("conversation.field")}
-          accessibilityLabel={t("conversation.field")}
-          accessibilityHint={t("conversation.field.hint")}
-          disabled={held()}
-          invalid={invalid() !== null}
-          class="min-h-10 max-h-40"
-          onChange={(event) => props.onDraft(event.value)}
-        />
-        <InputGroupAddon align="block-end" class="justify-end">
-          <Button testID="conversation-send" size="sm" loading={running()} disabled={!props.canSend} onPress={props.onSend}>
-            {t(running() ? "conversation.sending" : "conversation.send")}
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
-      <If
-        when={invalid()}
-        else={<Text class="text-xs text-muted-foreground">{t("conversation.field.hint")}</Text>}
-      >
-        {(problem) => (
-          <Text role="alert" class="text-xs text-danger-text">
-            {t(`conversation.field.${problem()}`, { max: MAILBOX_FEEDBACK_MAX_BYTES })}
-          </Text>
-        )}
-      </If>
-    </View>
   );
 }
 
@@ -266,11 +126,9 @@ function OrchestratorPane(props: ConversationViewProps) {
             workers={props.conversation?.workers ?? []}
             titles={props.facts.titles}
             onOpenThread={props.onPickWorker}
-            onQuote={(text) => props.onQuote(t("conversation.orchestrator"), text)}
           />
         )}
       </If>
-      <ComposerBox {...props} />
     </View>
   );
 }

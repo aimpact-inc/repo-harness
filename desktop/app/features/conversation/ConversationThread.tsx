@@ -1,4 +1,4 @@
-import { Image, type JSX, List, Scroll, signal, Text, View } from "nsh";
+import { computed, Image, type JSX, List, Scroll, signal, Text, View } from "nsh";
 import { LiveAnswer, StatusPill, StepTimeline, type RunState } from "dev-ui";
 import type {
   ConversationActivityV1,
@@ -12,7 +12,7 @@ import type {
 } from "@rh/core/operator/conversation";
 import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
-import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion } from "../../ui";
+import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion, QuotedAbove } from "../../ui";
 
 export const TOOL_ICON: Readonly<Record<ConversationToolSummary, IconName>> = {
   read: "book-open",
@@ -343,13 +343,15 @@ const messageWords = (message: ConversationSpokenMessageV1): string =>
   message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
 
 /** Shows over the message while the pointer or the keyboard focus is in it. */
-function MessageActions(props: { readonly id: string; readonly text: string; readonly onQuote: (text: string) => void }) {
+function MessageActions(props: { readonly id: string; readonly text: string; readonly onQuote?: (text: string) => void }) {
   return (
     <View class={`absolute right-0 top-0 flex-row rounded-md border border-border bg-popover opacity-0 group-hover:opacity-100 focus-within:opacity-100 ${motion.popup}`}>
-      <Button testID={`conversation-quote-${props.id}`} size="sm" variant="ghost" onPress={() => props.onQuote(props.text)}>
-        <Icon name="reply" />
-        {t("conversation.quote.reply")}
-      </Button>
+      <If when={props.onQuote !== undefined}>
+        <Button testID={`conversation-quote-${props.id}`} size="sm" variant="ghost" onPress={() => props.onQuote?.(props.text)}>
+          <Icon name="reply" />
+          {t("conversation.quote.reply")}
+        </Button>
+      </If>
       <CopyButton testID={`conversation-copy-${props.id}`} size="sm" variant="ghost" value={props.text} />
     </View>
   );
@@ -359,7 +361,7 @@ function Message(props: {
   readonly message: ConversationSpokenMessageV1;
   readonly opened: Readonly<Record<string, boolean>>;
   readonly onOpenChange: (key: string, open: boolean) => void;
-  readonly onQuote: (text: string) => void;
+  readonly onQuote?: (text: string) => void;
 }) {
   return (
     <View class={`group ${props.message.role === "user" ? "flex-row justify-end pl-10" : ""}`}>
@@ -398,16 +400,24 @@ function Message(props: {
   );
 }
 
-/** A worker reported. The row quotes the thread of the report, and opens it while the thread is in the read. */
-function ReportRow(props: { readonly report: ConversationReportV1; readonly name: string; readonly onOpen: (() => void) | undefined }) {
-  return (
-    <View class="border-l-2 border-border pl-1">
+interface ReportRowProps {
+  readonly report: ConversationReportV1;
+  readonly name: string;
+  readonly onOpen: (() => void) | undefined;
+  /** What stands above and below the row: another report, or the message that answers it. */
+  readonly above: ConversationMessageV1 | undefined;
+  readonly below: ConversationMessageV1 | undefined;
+}
+
+/** A worker reported. The row quotes the thread of the report, and opens it while the thread is in the read. Its line turns down into the answer. */
+function ReportRow(props: ReportRowProps) {
+  const row = () => (
       <Item
         testID={`conversation-${props.report.id}`}
         size="sm"
         accessibilityLabel={`${t("conversation.role.report")}: ${props.name}`}
         onPress={props.onOpen}
-        class="min-h-8 gap-2 px-2 py-1"
+        class="min-h-8 min-w-0 flex-1 gap-2 px-2 py-1"
       >
         <Icon name="mail" class="size-4 shrink-0 text-muted-foreground" />
         <Text class="shrink-0 text-xs text-muted-foreground">{t("conversation.role.report")}</Text>
@@ -418,7 +428,11 @@ function ReportRow(props: { readonly report: ConversationReportV1; readonly name
           <Icon name="arrow-right" class="size-4 shrink-0 text-muted-foreground" />
         </If>
       </Item>
-    </View>
+  );
+  return (
+    <If when={answered(props.below)} else={row()}>
+      <QuotedAbove continues={props.above?.role === "report"}>{row()}</QuotedAbove>
+    </If>
   );
 }
 
@@ -429,8 +443,11 @@ interface TranscriptProps {
   readonly titles: ReadonlyMap<number, string>;
   readonly onOpenThread: (threadId: string) => void;
   /** Starts a message to the orchestrator that quotes this text. */
-  readonly onQuote: (text: string) => void;
+  readonly onQuote?: (text: string) => void;
 }
+
+/** A report hangs on the next row while that is the answer, or one more report. */
+const answered = (below: ConversationMessageV1 | undefined) => below?.role === "assistant" || below?.role === "report";
 
 const reportOf = (entry: ConversationMessageV1) => (entry.role === "report" ? entry : null);
 const spokenOf = (entry: ConversationMessageV1) => (entry.role === "report" ? null : entry);
@@ -440,9 +457,11 @@ function Transcript(props: TranscriptProps) {
   const opened = signal<Readonly<Record<string, boolean>>>({});
   const openerOf = ({ thread_id }: ConversationReportV1) =>
     props.workers.some((worker) => worker.thread_id === thread_id) ? () => props.onOpenThread(thread_id) : undefined;
+  const rows = computed(() => joinSteps(props.thread.messages));
+  const beside = (id: string, by: number) => rows()[rows().findIndex((row) => row.id === id) + by];
   return (
     <List
-      each={joinSteps(props.thread.messages)}
+      each={rows()}
       keyExtractor={(message) => message.id}
       estimatedItemSize={96}
       initialScrollAtEnd
@@ -463,10 +482,16 @@ function Transcript(props: TranscriptProps) {
       }
     >
       {(entry) => (
-        <View class="pb-4">
+        <View class={entry().role === "report" && answered(beside(entry().id, 1)) ? "" : "pb-4"}>
           <If when={reportOf(entry())}>
             {(report) => (
-              <ReportRow report={report()} name={threadName(report().issue, props.titles)} onOpen={openerOf(report())} />
+              <ReportRow
+                report={report()}
+                name={threadName(report().issue, props.titles)}
+                onOpen={openerOf(report())}
+                above={beside(report().id, -1)}
+                below={beside(report().id, 1)}
+              />
             )}
           </If>
           <If when={spokenOf(entry())}>
