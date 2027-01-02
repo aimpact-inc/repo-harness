@@ -251,9 +251,9 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
+  readonly prepareConversation?: (signal: AbortSignal) => Promise<void>;
   /** The one durable PM client. Missing service never starts a resident host. */
   readonly pm_queue?: PmSupervisorClient;
-  readonly prepareConversation?: (signal: AbortSignal) => Promise<void>;
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
