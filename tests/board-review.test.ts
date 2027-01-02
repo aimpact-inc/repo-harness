@@ -236,6 +236,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
     writeReviewInputFile: () => '/tmp/w/.repo-harness/review-input/1-1.md',
     resolveSpace: () => ({ id: 's', tabs: [] }),
     seatTerminals: () => [],
+    scopeSources: [{kind:'parent',issue:100,url:'https://github.com/example/repo/issues/100',comments:page()}],
     placePane: placement => { if (placement.command === 'tab.new') tabs.push(placement.args); },
     launch: async seat => ({ argv: ['agent'], tab: 'review', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
     ...overrides,
@@ -2041,7 +2042,8 @@ test('review-input writer refuses symlinks escaping worktree and production work
     expect(reviewInput).toContain('Use the current exact receipt for both success and failure.');
     expect(reviewInput).toContain('issues/10#issuecomment-21');
     expect(reviewInput).toContain('issues/10#issuecomment-22');
-    expect(reviewInput).toContain('Current work intent: "refactor"');
+    expect(reviewInput).toContain('Observed work intent (linked scope incomplete): "refactor"');
+    expect(reviewInput).toContain('parent/sibling sources parent #1 are unavailable or truncated');
     expect(reviewInput).not.toContain('Unauthorized injected instruction');
     expect(placed).toHaveLength(1);
     const launchedArgv = placed[0]!.command === 'tab.new' ? placed[0]!.args.argv as readonly string[] : placed[0]!.argv;
@@ -2634,7 +2636,54 @@ test('linked sibling scope changes affect their named issue but never replace it
   expect(ownSection).not.toContain('Sibling result');
   expect(ownSection).toContain('Scope change: https://github.com/example/repo/issues/11#issuecomment-3');
   expect(ownSection).toContain('Current work intent: "refactor"');
-  expect(render(true).split('### Issue #11')[0]).toContain('Scope observation incomplete: comments of linked issues #11');
+  const partial=render(true).split('### Issue #11')[0]!;
+  expect(partial).toContain('Scope observation incomplete: comments of linked issues #11');
+  expect(partial).toContain('Observed work intent (linked scope incomplete): "refactor"');
+  expect(partial).not.toContain('Current work intent:');
+});
+
+test('child-only PR sees parent and other sibling targeted scope, not foreign same-number instructions; missing source is explicit', async () => {
+  const current=pr(1,{closes:[10],refs:[context.parent],tier:'medium',dual_review:false});
+  const decisions=planReview({board:board([current]),comments:new Map([[1,page()]]),gatekeeper:GATEKEEPER,reviewer:DEFAULT_SEATS_CONFIG.reviewer});
+  const makeComment=(url:string,id:number,body:string):BoardCommentV1=>({
+    url:`${url}#issuecomment-${id}`,created_at:`2027-01-01T00:00:0${id}Z`,body,author_association:'OWNER',
+  });
+  const ownUrl='https://github.com/example/repo/issues/10';
+  const parentUrl='https://github.com/example/other/issues/10';
+  const siblingUrl='https://github.com/example/repo/issues/11';
+  const own=makeComment(ownUrl,1,'**Instruction from the PM**\n\nWork intent: fix\n\nGoal: Original child goal');
+  const foreign=makeComment(parentUrl,2,'**Instruction from the PM**\n\nWork intent: feature\n\nGoal: Foreign parent must not replace child');
+  const change=(affects:number,intent:string,text:string)=>`repo-harness scope change\nRe: coordinator decision\nChanged: ${text}\nWhy: clarified intent\nAffects: #${affects}\nWork intent: ${intent}`;
+  const parentChange=makeComment(parentUrl,3,change(10,'refactor','Replace old path'));
+  const siblingChange=makeComment(siblingUrl,4,change(10,'simplification','Drop redundant internal logic'));
+  const unrelated=makeComment(siblingUrl,5,change(99,'feature','Unrelated private direction'));
+  const docs:string[]=[];const reads:number[]=[];
+  const p=ports({
+    pullRequests:new Map([[1,current]]),
+    readIssueBody:issue=>{reads.push(issue);return {status:'observed',issue,title:'Child',body:'## Original source\nKeep the independent acceptance proof.',comments:{status:'observed',page:page(own)}};},
+    scopeSources:[
+      {kind:'parent',issue:10,url:parentUrl,comments:page(foreign,parentChange)},
+      {kind:'sibling',issue:11,url:siblingUrl,comments:page(siblingChange,unrelated)},
+    ],
+    writeReviewInputFile:(_path,_pr,_round,content)=>{docs.push(content);return '/tmp/w/.repo-harness/review-input/1-1.md';},
+  });
+  const result=await executeReview(decisions,context,p);
+  expect(result.started.length).toBeGreaterThan(0);
+  expect(reads).toEqual([10]); // parent/sibling threads already observed by Board, no fanout
+  expect(docs[0]).toContain('Original child goal');
+  expect(docs[0]).toContain('Keep the independent acceptance proof.');
+  expect(docs[0]).toContain(parentChange.url);
+  expect(docs[0]).toContain(siblingChange.url);
+  expect(docs[0]).toContain('Current work intent: "simplification"');
+  expect(docs[0]).not.toContain('Foreign parent must not replace child');
+  expect(docs[0]).not.toContain('Unrelated private direction');
+  await executeReview(decisions,context,{...p,scopeSources:[
+    {kind:'parent',issue:10,url:parentUrl,comments:null},
+    {kind:'sibling',issue:11,url:siblingUrl,comments:{...page(siblingChange),truncated:true}},
+  ]});
+  expect(docs[1]).toContain(`parent/sibling sources ${parentUrl}, ${siblingUrl} are unavailable or truncated`);
+  expect(docs[1]).toContain('Observed work intent (linked scope incomplete): "simplification"');
+  expect(docs[1]).not.toContain('Current work intent:');
 });
 
 test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213 secret-patterns hardening without truncating Markdown Acceptance sections', () => {

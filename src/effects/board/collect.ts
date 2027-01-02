@@ -270,6 +270,12 @@ export async function collectBoardThrough(input: BoardCollectAsyncInput, residen
   return (await readBoard(input, resident)).board;
 }
 
+/** The same Board read, retaining actual parent and sibling threads for review contract evidence. */
+export async function collectBoardForReview(input: BoardCollectAsyncInput): Promise<{ readonly board: BoardV1; readonly parent: BoardParentReadV1 }> {
+  const read = await readBoard(input, undefined);
+  return { board: read.board, parent: read.parent };
+}
+
 export interface BoardObservationV1 {
   readonly repository_id: number;
   readonly board: BoardV1;

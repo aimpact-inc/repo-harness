@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isParentLink, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../../core/board/board-contract';
-import { collectBoard, type BoardCollectInput } from '../collect';
+import { collectBoardForReview, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
 import { readIssueComments, readRepositoryId } from '../github-reads';
 import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
@@ -26,6 +26,7 @@ import {
   renderReviewInputDocument,
   type ReviewIssueReadV1,
   type ReviewIssueCommentsV1,
+  type ReviewScopeSourceV1,
   type ReviewOpenThreadsStateV1,
   type ReviewTextReadV1,
 } from '../../../core/board/acceptance-gate/review-input';
@@ -144,6 +145,8 @@ export interface ReviewPorts {
   readonly commentPages?: ReadonlyMap<number, BoardCommentPageV1>;
   /** Board PR projections keyed by PR number, used to populate CI status and closed issue links. */
   readonly pullRequests?: ReadonlyMap<number, BoardPullRequestV1>;
+  /** Parent and sibling scope threads observed by the same board read. */
+  readonly scopeSources?: readonly ReviewScopeSourceV1[];
   /** Read a PR body for the offline review input file. */
   readonly readPullRequestBody?: (pr: number) => ReviewTextReadV1;
   /** Read a linked issue body and its distinct comment thread for the offline review input. */
@@ -574,6 +577,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       closed_issues: closedIssues,
       referenced_issues: referencedIssues,
       issue_reads: issueReads,
+      scope_sources: ports.scopeSources ?? [{kind: 'parent', issue: context.parent, url: context.parent_repository ? `https://github.com/${context.parent_repository}/issues/${context.parent}` : `parent #${context.parent}`, comments: null}],
       pr_body: prBody,
       comments: ports.commentPages?.get(decision.pr) ?? null,
       open_threads: openThreads,
@@ -870,6 +874,7 @@ async function runReviewLocked(
   input: ReviewInput,
   repositoryId: string,
   board: BoardV1,
+  scopeSources: readonly ReviewScopeSourceV1[],
   env: NodeJS.ProcessEnv,
 ): Promise<ReviewResultV1> {
   if(input.expected_head_sha!==undefined&&(input.pr===undefined||!/^[0-9a-f]{40}$/u.test(input.expected_head_sha)
@@ -921,6 +926,7 @@ async function runReviewLocked(
         ...input.ports,
         commentPages: comments,
         pullRequests,
+        scopeSources,
         seatTerminals: () => seatTerminals,
         closingIssues,
         launch: input.launch,
@@ -937,7 +943,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
   const env = input.env ?? process.env;
   const repositoryId = String(readRepositoryId(input));
   const result = await withReviewLock(repositoryId, async () => {
-    const board = await collectBoard({
+    const { board, parent } = await collectBoardForReview({
       repo_root: input.repo_root,
       parent: input.parent,
       ...(input.parent_repository === undefined ? {} : { parent_repository: input.parent_repository }),
@@ -950,7 +956,12 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
       ...(input.archctx === undefined ? {} : { archctx: input.archctx }),
       ...(input.now === undefined ? {} : { now: input.now }),
     });
-    return runReviewLocked(input, repositoryId, board, env);
+    const scopeSources: ReviewScopeSourceV1[] = [
+      { kind:'parent', issue:parent.parent.number, url:parent.parent.url, comments:parent.parent.comments },
+      ...parent.sub_issues.map(issue => ({ kind:'sibling' as const, issue:issue.number, url:issue.url, comments:issue.comments })),
+      ...(parent.foreign_sub_issues ?? []).map(issue => ({kind:'foreign-sibling' as const, issue:issue.number, url:issue.url, comments:null})),
+    ];
+    return runReviewLocked(input, repositoryId, board, scopeSources, env);
   }, env);
   if (result === null) throw new BoardCollectError(REVIEW_LOCK_CONTENTION_MESSAGE);
   return result;

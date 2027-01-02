@@ -2151,6 +2151,52 @@ test('dispatch packet presents the current write-access PM App instruction and t
   expect(doc).not.toContain('L2 skeleton');
 });
 
+test('bundled worker derives each issue contract from sibling and parent scope changes without replacing its own instruction', () => {
+  const record = (issue: number, id: number, body: string): BoardCommentV1 => ({
+    body, url: `https://github.com/o/r/issues/${issue}#issuecomment-${id}`,
+    created_at: `2027-01-01T00:00:0${id}Z`, author_association: 'OWNER',
+  });
+  const instruction = (issue: number, id: number, work_intent: 'fix' | 'feature', goal: string, modules: string[]) =>
+    record(issue, id, renderInstruction({
+      work_intent, goal: { text: goal, source: `https://github.com/o/r/issues/${issue}` },
+      limits: [], done_when: [], modules,
+    }));
+  const scope = (issue: number, id: number, affected: number, workIntent: string, modules: string) =>
+    record(issue, id, [
+      'repo-harness scope change', 'Re: coordinator decision', 'Changed: target intent amended',
+      'Why: owner clarification', `Affects: #${affected}`, `Work intent: ${workIntent}`, `Modules: ${modules}`,
+    ].join('\n'));
+  const doc = renderDispatchInputDocument({
+    parent: 9, lead_issue: 10, bundle_issues: [10, 11], route_class: 'deep', tier: 'medium', branch: 'feat/10',
+    claim_urls: [], adr_paths: [],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [[10, 11]], holds: [], seat_limits: { worker: 1 } },
+    parent_comments: { truncated: false, comments: [scope(9, 4, 11, 'performance', 'capability.parent-target')] },
+    issues: [
+      { status: 'observed', issue: 10, title: 'Own', body: 'Historical 10', comments: { truncated: false, comments: [
+        instruction(10, 1, 'fix', 'Own issue result', ['capability.old-own']),
+      ] } },
+      { status: 'observed', issue: 11, title: 'Sibling', body: 'Historical 11', comments: { truncated: false, comments: [
+        instruction(11, 2, 'feature', 'Sibling result', ['capability.old-sibling']),
+        scope(11, 3, 10, 'refactor', 'capability.sibling-target'),
+      ] } },
+    ],
+  });
+  const own = doc.slice(doc.indexOf('### Issue #10 — observed PM contract'), doc.indexOf('### Issue #11 — observed PM contract'));
+  const sibling = doc.slice(doc.indexOf('### Issue #11 — observed PM contract'), doc.indexOf('## Unit Metadata'));
+  expect(own).toContain('Own issue result');
+  expect(own).not.toContain('Sibling result');
+  expect(own).toContain('Effective observed work intent: refactor');
+  expect(own).toContain('Effective observed modules: capability.sibling-target');
+  expect(own).toContain('https://github.com/o/r/issues/11#issuecomment-3');
+  expect(own).not.toContain('capability.parent-target');
+  expect(sibling).toContain('Sibling result');
+  expect(sibling).not.toContain('Own issue result');
+  expect(sibling).toContain('Effective observed work intent: performance');
+  expect(sibling).toContain('Effective observed modules: capability.parent-target');
+  expect(sibling).toContain('https://github.com/o/r/issues/9#issuecomment-4');
+  expect(sibling).not.toContain('capability.sibling-target');
+});
+
 test('dispatch-input maps every RoutingClass value to its execution mode with A12 time ceiling, dispatched_at redaction, resource posture, and SHA-256 ownership integrity', () => {
   const baseInput = {
     parent: 4200,

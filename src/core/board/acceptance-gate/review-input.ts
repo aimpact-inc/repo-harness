@@ -1,5 +1,5 @@
 import { ACCEPTANCE_RECORD_HEADER, type BoardRequiredCheckV1 } from '../board-contract';
-import { readPmWorkContract } from '../pm-work-intent';
+import { readPmWorkContract, PM_INSTRUCTION_HEADER, SCOPE_CHANGE_CONFIRMED_HEADER } from '../pm-work-intent';
 import { sha256Hex } from '../../evidence/sha256';
 import { acceptanceReviewRound, isReviewThreadId } from '../../review/review-publish';
 import type { InstallProfile } from '../../skill-surface/plugin-manifest';
@@ -80,6 +80,14 @@ export type ReviewIssueReadV1 =
   | { readonly status: 'observed'; readonly issue: number; readonly title: string | null; readonly body: string; readonly comments?: ReviewIssueCommentsV1 }
   | { readonly status: 'unavailable'; readonly issue: number; readonly reason: string };
 
+/** Observed scope evidence from the board read; not another issue body or instruction authority. */
+export interface ReviewScopeSourceV1 {
+  readonly kind: 'parent' | 'sibling' | 'foreign-sibling';
+  readonly issue: number;
+  readonly url: string;
+  readonly comments: BoardCommentPageV1 | null;
+}
+
 export interface ReviewInputDocumentV1 {
   readonly pr: number;
   readonly round: number;
@@ -89,6 +97,7 @@ export interface ReviewInputDocumentV1 {
   readonly closed_issues: readonly number[];
   readonly referenced_issues?: readonly number[];
   readonly issue_reads: readonly ReviewIssueReadV1[];
+  readonly scope_sources?: readonly ReviewScopeSourceV1[];
   readonly pr_body: ReviewTextReadV1;
   readonly comments?: BoardCommentPageV1 | null;
   readonly open_threads?: ReviewOpenThreadsStateV1;
@@ -185,8 +194,9 @@ function renderProtocolFindingsLines(input: ReviewInputDocumentV1): readonly str
 }
 
 /** Only the same complete, verified issue thread that the PM/worker contract parser reads. */
-function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'observed'}>, linkedComments: readonly BoardCommentV1[], incompleteIssues: readonly number[]): string[] {
+function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'observed'}>, linkedComments: readonly BoardCommentV1[], incompleteIssues: readonly number[], incompleteScopeSources: readonly string[]): string[] {
   const lines = ['', '#### PM Work Contract (issue thread, observed evidence)'];
+  if (incompleteScopeSources.length > 0) lines.push(`Scope observation incomplete: parent/sibling sources ${incompleteScopeSources.join(', ')} are unavailable or truncated; they may affect this issue.`);
   if (read.comments === undefined || read.comments.status === 'unavailable') {
     lines.push(`unknown: ${read.comments?.status === 'unavailable' ? read.comments.reason : 'issue comments not available'}. Read this issue's comments before judging PM intent; do not infer no instruction.`);
     return lines;
@@ -196,8 +206,8 @@ function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'obser
     return lines;
   }
   const contract = readPmWorkContract(linkedComments, read.issue);
-  const scopeIncomplete = incompleteIssues.length > 0;
-  if (scopeIncomplete) lines.push(`Scope observation incomplete: comments of linked issues ${incompleteIssues.map(issue => `#${issue}`).join(", ")} are unavailable or truncated; they may affect this issue.`);
+  const scopeIncomplete = incompleteIssues.length > 0 || incompleteScopeSources.length > 0;
+  if (incompleteIssues.length > 0) lines.push(`Scope observation incomplete: comments of linked issues ${incompleteIssues.map(issue => `#${issue}`).join(", ")} are unavailable or truncated; they may affect this issue.`);
   const instruction=contract.instruction;
   if (!instruction) {
     lines.push('No recognized PM instruction in the complete observed issue thread. Review the issue body and applicable acceptance evidence.');
@@ -205,10 +215,10 @@ function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'obser
     lines.push(`Latest PM instruction: ${instruction.url} (created ${instruction.created_at}; author association ${instruction.author_association})`, '', instruction.body);
   }
   lines.push('', 'Subsequent material scope changes:');
-  if (contract.scope_changes.length === 0) lines.push(scopeIncomplete ? 'None observed in available complete issue threads; other scope changes unknown.' : 'None observed in the complete linked issue threads.');
+  if (contract.scope_changes.length === 0) lines.push(scopeIncomplete ? 'None observed in available scope threads; other scope changes unknown.' : 'None observed in the complete observed scope threads.');
   for (const change of contract.scope_changes) lines.push('', `Scope change: ${change.url} (created ${change.created_at}; author association ${change.author_association})`, '', change.body);
   if (contract.work_intent !== null) lines.push('', `${scopeIncomplete ? 'Observed work intent (linked scope incomplete)' : 'Current work intent'}: ${JSON.stringify(contract.work_intent)}`);
-  else lines.push('', 'Current work intent: not specified by a recognized PM contract.');
+  else lines.push('', scopeIncomplete ? 'Observed work intent is not specified; other scope changes unknown.' : 'Current work intent: not specified by a recognized PM contract.');
   lines.push('', `${scopeIncomplete ? 'Observed modules (linked scope incomplete)' : 'Current declared modules'}: ${contract.modules === null ? 'not specified' : JSON.stringify(contract.modules)}`);
   if (contract.scope_confirmations.length > 0) {
     lines.push('', 'Observed scope confirmations (evidence only):');
@@ -243,12 +253,31 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
     sections.push('', `unavailable: no issues linked on PR #${input.pr}`);
   } else {
     const byNumber = new Map(input.issue_reads.map(read => [read.issue, read] as const));
-    const linkedComments: BoardCommentV1[] = [];
+    const linkedComments = new Map<string, BoardCommentV1>();
+    const incompleteScopeSources: string[] = [];
     const incompleteIssues: number[] = [];
     for (const number of linkedIssues) {
       const read = byNumber.get(number);
-      if (read?.status === 'observed' && read.comments?.status === 'observed' && !read.comments.page.truncated) linkedComments.push(...read.comments.page.comments);
-      else incompleteIssues.push(number);
+      if (read?.status === 'observed' && read.comments?.status === 'observed') {
+        for (const comment of read.comments.page.comments) linkedComments.set(comment.url, comment);
+        if (read.comments.page.truncated) incompleteIssues.push(number);
+      } else incompleteIssues.push(number);
+    }
+    for (const source of input.scope_sources ?? []) {
+      // The actual linked issue thread above is the stronger observation.
+      if (source.kind === 'sibling' && linkedIssues.includes(source.issue)) continue;
+      if (source.comments === null || source.comments.truncated) incompleteScopeSources.push(source.url);
+      for (const comment of source.comments?.comments ?? []) {
+        if (!comment.url.startsWith(`${source.url}#issuecomment-`)) {
+          if (!incompleteScopeSources.includes(source.url)) incompleteScopeSources.push(source.url);
+          continue;
+        }
+        // Parent and other children can describe scope changes/withdrawals,
+        // but never supply a child's PM instruction or its confirmation.
+        const header = comment.body.split(/\r?\n/u, 1)[0]!.trim();
+        if (header === PM_INSTRUCTION_HEADER || header === SCOPE_CHANGE_CONFIRMED_HEADER) continue;
+        if (!linkedComments.has(comment.url)) linkedComments.set(comment.url, comment);
+      }
     }
     for (const issueNumber of linkedIssues) {
       const read = byNumber.get(issueNumber);
@@ -261,7 +290,7 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
         continue;
       }
       sections.push('', `### Issue #${issueNumber}${read.title ? `: ${read.title}` : ''}`);
-      sections.push(...renderIssueWorkContract(read,linkedComments,incompleteIssues));
+      sections.push(...renderIssueWorkContract(read,[...linkedComments.values()],incompleteIssues,incompleteScopeSources));
       sections.push('', '#### Complete original issue body (source context; current PM contract above)', '', read.body === '' ? '(empty issue body)' : read.body);
     }
   }
