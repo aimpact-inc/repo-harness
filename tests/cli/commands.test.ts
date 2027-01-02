@@ -414,6 +414,7 @@ describe("rh commands", () => {
     const program = buildProgram();
     const names = program.commands.map(command => command.name());
     expect(names).not.toContain("capacity");
+    expect(names).not.toContain("events");
     expect(names).toContain("quota");
     expect(names).toContain("herdr");
     const localOnly = localOnlyCommandPaths(program);
@@ -426,7 +427,6 @@ describe("rh commands", () => {
       "board review",
       "board seats",
       "board supervisor",
-      "events",
       "herdr",
     "mail",
       "operator audit-activate",

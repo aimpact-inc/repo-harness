@@ -18,7 +18,7 @@ through `ownerForInstallPath`.
 | `core` | The CLI, the Claude and Codex hook adapters with every hook route, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture`. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
-| `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
+| `peer-runtime` | The guarded command `herdr`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
 | `platform` | `windows-python-first`. |
 | `product` | `repo-harness-product` and `repo-harness-feature-tree`. |

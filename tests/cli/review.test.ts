@@ -38,7 +38,7 @@ function peerGateFixture() {
   const root = tmpWorkspace('peer-gate'), home = join(root, 'home'); roots.push(root);
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
   const probe = join(root, 'probe.ts');
-  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
+  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/]herdr-actions\.ts)|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
   const select = (plugins: readonly PluginId[], selection: PluginSelection = plugins) => recordPluginSelection(env, plugins, selection);
   const run = (args: string[]) => {
     const result = spawnSync(process.execPath, ['--preload', probe, join(import.meta.dir, '../../src/cli/index.ts'), ...args],
@@ -53,7 +53,7 @@ test('peer-runtime guards refuse before loading actions and preserve the recorde
   const f = peerGateFixture();
   const commands = [
     ['herdr', 'notify', 'install'], ['herdr', 'notify', 'start'], ['herdr', 'notify', 'uninstall'],
-    ['herdr', 'notify', 'relay', '--home', f.root], ['events', 'install'],
+    ['herdr', 'notify', 'relay', '--home', f.root],
   ];
   for (const selection of [['operator'], 'all'] as const) {
     f.select(['operator'], selection);
@@ -74,12 +74,20 @@ test('core commands and help load no peer-runtime modules; a selected action loa
     ['status', '--json'], ['doctor', '--json'], ['seats', 'argv', 'worker', '--json'],
     ['review', 'admit', '--request', 'missing.json'], ['review', 'revoke', '--request', 'missing.json'],
     ['review', 'publish', '--pr', '1', '--receipt', 'missing.json', '--seat', 'gatekeeper'],
-    ['herdr', 'notify', 'install', '--help'], ['events', 'install', '--help'],
+    ['herdr', 'notify', 'install', '--help'],
   ]) {
     const result = f.run(args);
     expect(result.error).toBeUndefined();
     expect(result.stderr).not.toContain('install_plugin_unavailable: ');
     expect(result.loaded, args.join(' ')).toEqual([]);
+  }
+  for (const selection of [[], hardDependencyPluginIds()] as const) {
+    f.select(selection);
+    const retired = f.run(['events', 'install']);
+    expect(retired.status).not.toBe(0);
+    expect(retired.stdout).toBe('');
+    expect(retired.stderr).toContain("unknown command 'events'");
+    expect(retired.loaded).toEqual([]);
   }
   f.select(hardDependencyPluginIds(), 'all');
   const selected = f.run(['herdr', 'notify', 'start']);
