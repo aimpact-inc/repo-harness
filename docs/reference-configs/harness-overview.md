@@ -15,7 +15,7 @@ layers hold every workflow fact, and each fact has one source. The user-level
 
 The [EDD SOP](agentic-development-flow.md) owns the engineering lifecycle, including intent, evidence, work, verification, review, publication and reclaim. The GitHub issue and PR hold task identity, scope, evidence and status. Direct Development needs no coordination issue when no handoff or multi-writer ownership exists. The project PM and the retained `rh board` and `rh mail` commands coordinate actual work within their separate boundaries. The dedicated PM CLI/MCP and standalone Bot dispatch adapters are retired; the configured project PM executor remains distinct from those retired entrypoints.
 
-Durable product behavior lives in `docs/spec.md` and the [feature tree](feature-tree.md). The optional [whiteboard](whiteboard.md) holds current direction, assumptions and choices, not a second history. ADRs hold durable decisions and the current architecture model holds structure. Repeated mistakes belong in `tasks/lessons.md`.
+Durable product behavior lives in `docs/spec.md` and the [feature tree](feature-tree.md). The optional [whiteboard](whiteboard.md) holds current direction, assumptions and choices, not a second history. ADRs hold durable decisions and the current architecture model holds structure. Repeated mistakes should be corrected in the owning architecture, types or checks; `tasks/lessons.md` is optional advisory memory.
 
 ## Roles
 
