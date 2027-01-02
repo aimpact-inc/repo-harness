@@ -222,18 +222,21 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 
 ### Seats motion inventory (`app/features/board/SeatsPage.tsx`, the seats area of the Environment page, #4110 batch b2b)
 
+The area answers three questions, each in one card: who writes (the four tiers, each with its workers in order), who reviews (the four review seats, each with one line about its use), and what happens when the quota ends. A row says what is set in words: the runtime tile, the model name and the effort. Ids, tools, launch commands and the advisor are not on the closed page. A press opens the controls of one row in place, and only one row is open. Every edit saves with `Save`, except a temporary route: it takes effect at once, marks its row and keeps the saved setting. `Add worker` in a tier takes a worker that exists or makes a new one from a runtime, a model of the catalog and an effort.
+
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Seat picker; runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Picking another seat | Instant swap of the seat card's content | Identical |
-| Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
-| Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
-| Route order (`↑` `↓` `✕`), add candidate, change and revoke override | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Save and override confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Row of a tier, a review seat, a worker or the worker list: hover, press, open and close | `Item` with `onPress`: `motion.color` wash; the chevron swaps and the controls appear in place | `motion-reduce:transition-none` |
+| Runtime, effort, advisor, guidance and credit-mode choices | `SegmentedControl` `transition-colors` | `motion-reduce:transition-none` |
+| Model menu and `Add worker` menu | `DropdownMenu` | As the kit's menu |
+| Tool and `Use this seat` switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Typed model id and quota threshold fields | `Input` field frame `motion.color` and the focus ring | No transition |
+| Worker order (`↑` `↓` `✕`), remove and keep a worker, temporary route and the way back | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Save and temporary route confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
 | Seats loading | `Spinner` with its label | The spinner stops turning |
-| Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
+| Temporary route and new worker dialogs open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
-| Override, limit, fleet and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
+| Temporary, removed, limit and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
 
 ### Home, project profile, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
 
