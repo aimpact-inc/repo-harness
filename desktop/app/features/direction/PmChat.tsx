@@ -68,7 +68,8 @@ function ResultItem(props: { readonly result: PmResult; readonly facts: WorkFact
     const { kind, key, repository } = props.result;
     if (kind === "question") return t("pm.result.question");
     if (kind === "text") return key;
-    return fact()?.title ?? `${repository} · ${t(`pm.result.${kind}`)}`;
+    const plain = t(`pm.result.${kind}`);
+    return fact() === null ? `${repository} · ${plain}` : fact()!.title ?? plain;
   };
   const id = () => props.result.number ?? props.result.kind;
   const spoken = () => props.result.number !== null ? number() : props.result.kind === "question" ? props.result.key.slice("question:".length) : null;
