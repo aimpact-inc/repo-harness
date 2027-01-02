@@ -45,8 +45,8 @@ describe('the local record of the factory day', () => {
     const done = snapshot(at(10, 41), [merged(1, at(10, 33))]);
     const record = observe(first, first, failed, failed, fixed, passed, done, done);
     expect(kinds(record)).toEqual([
-      ['opened', at(9), true], ['check_started', at(9, 1), true], ['check_failed', at(9, 31), true],
-      ['commit_observed', at(10, 1), true], ['check_started', at(10, 1), true], ['check_passed', at(10, 21), true], ['review_passed', at(10, 21), true],
+      ['opened', at(9), true], ['check_started', at(9, 1), false], ['check_failed', at(9, 31), false],
+      ['commit_observed', at(10, 1), false], ['check_started', at(10, 1), false], ['check_passed', at(10, 21), false], ['review_passed', at(10, 21), false],
       ['merged', at(10, 33), true],
     ]);
     const repo = day(record).repositories[0]!;
@@ -169,7 +169,7 @@ describe('the operator source of the factory day', () => {
     now = new Date(2027, 0, 2, 8, 1);
     const second = createFactoryDay({ env, activity: () => current, now: () => now });
     const today = second.read('2027-01-02');
-    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: true, events: [], workers: [] }] });
+    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: false, events: [], workers: [] }] });
     expect(second.read('2027-01-01').repositories[0]!.events).toHaveLength(1);
     expect(() => second.read('2027-01-03')).toThrow();
     second.close();
@@ -181,10 +181,13 @@ describe('the operator source of the factory day', () => {
     const source = createFactoryDay({ env, activity: () => current, now: () => new Date(2027, 0, 2, 12) });
     const repository = source.read('2027-01-02').repositories[0]!.repository_id;
     const complete = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-02').repositories[0]!.merges_complete; };
-    expect([complete(at(11)), complete(at(10))]).toEqual([true, false]);
+    expect([complete(at(11)), complete(at(10)), complete(at(12))]).toEqual([false, false, true]);
     // A finished day needs an answer from after its end.
     const before = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-01').repositories[0]!.merges_complete; };
     expect([before(at(23, 50, 1)), before(at(0, 5))]).toEqual([false, true]);
+    current = snapshot(at(12), [], repository);
+    // The latest healthy projection has dropped the prefix of the oldest permitted day.
+    expect(source.read('2026-12-26').repositories[0]!.merges_complete).toBe(false);
     source.close();
   });
 

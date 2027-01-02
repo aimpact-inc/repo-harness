@@ -77,7 +77,7 @@ mount(() => {
         origin={online() ? "http://127.0.0.1:43123" : null}
         onAddProject={adding() ? () => route.set("add") : undefined}
         onNavigate={next => route.set(workspaceHash(next))}
-        onOpenProject={(id, at) => route.set(at === null ? `pm:${id}` : `replay:${id}:${new Date(at).getHours()}`)}
+        onOpenProject={id => route.set(`pm:${id}`)}
       />
     </View>
   );

@@ -35,11 +35,11 @@ const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged:
 export const dayEvents = (day: FactoryDayV1, repo: FactoryDayRepositoryV1): readonly FactoryDayEventV1[] =>
   repo.events.filter(event => event.timed && Date.parse(event.at) >= Date.parse(day.from));
 
-export const hasRecords = (day: FactoryDayV1): boolean => day.repositories.some(repo => repo.workers.length > 0 || dayEvents(day, repo).length > 0);
+export const hasRecords = (day: FactoryDayV1): boolean => day.repositories.some(repo => repo.workers.length > 0 || repo.events.some(event => Date.parse(event.at) >= Date.parse(day.from)));
 
 export function dayProjects(day: FactoryDayV1): readonly HomeDayProject[] {
   return day.repositories.map((repo) => {
-    const events = dayEvents(day, repo);
+    const events = repo.events.filter(event => Date.parse(event.at) >= Date.parse(day.from));
     const merged = new Set(events.filter(event => event.kind === "merged").map(event => event.pull_request));
     const moved = new Set(events.filter(event => event.kind !== "closed" && !merged.has(event.pull_request)).map(event => event.pull_request));
     return { id: repo.repository_id, merged: merged.size, moved: moved.size + repo.workers.length, complete: repo.merges_complete };

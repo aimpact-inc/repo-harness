@@ -9,7 +9,7 @@ import { drawCampus, type CampusHit, type CampusWorker } from "../board/campus-d
 import { campusProjection, type CampusScene } from "../board/campus-model";
 import { FLIGHT_MS } from "../board/MergeRocket";
 import { PixelArt } from "../board/PixelArt";
-import { dayCaptions, dayEvents, dayMoments, hasRecords, type HomeMoment, type MomentKind } from "./home-day";
+import { dayCaptions, dayMoments, hasRecords, type HomeMoment, type MomentKind } from "./home-day";
 import { createReelPlayer, dayReel, MOMENT_MS } from "./home-reel";
 
 /** More buildings than this are too small to press. The sidebar has every project. */
@@ -56,8 +56,7 @@ export function HomeFactory(props: {
   /** What the end of the time line is: the present, the last time that the service answered today, or the end of a day. */
   readonly end: "now" | "stopped" | "day";
   readonly height: number;
-  /** `at` is the moment that the picture shows, or null while it rests. */
-  readonly onOpenProject: (id: string, at: number | null) => void;
+  readonly onOpenProject: (id: string) => void;
 }) {
   const project = campusProjection();
   const name = (id: string) => props.projects.find(row => row.id === id)?.name ?? "";
@@ -70,7 +69,7 @@ export function HomeFactory(props: {
   const shown = computed(() => new Set(props.projects.map(row => row.id)));
   const visible = computed((): FactoryDayV1 => ({ ...props.day, repositories: props.day.repositories.filter(repo => shown().has(repo.repository_id)) }));
   const reel = computed(() => dayReel(from(), to(), visible().repositories.flatMap(repo => [
-    ...dayEvents(props.day, repo).map(event => Date.parse(event.at)), ...repo.workers.map(worker => Date.parse(worker.at)),
+    ...repo.events.filter(event => Date.parse(event.at) >= from()).map(event => Date.parse(event.at)), ...repo.workers.map(worker => Date.parse(worker.at)),
   ])));
   const player = createReelPlayer(reel);
   const time = computed(() => (player.atEnd() ? to() : reel().timeAt(player.at())));
@@ -89,7 +88,7 @@ export function HomeFactory(props: {
     // A start on an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture.
     .filter(({ since }) => !player.atEnd() && since <= time() && player.at() - reel().positionOf(since) < MOMENT_MS));
   const waits = (): number[] => props.projects.flatMap((row, i) =>
-    (row.waits.some(since => (since === null ? props.end === "now" && player.atEnd() : since <= time())) ? [i] : []));
+    (row.waits.length > 0 && props.end === "now" && player.atEnd() ? [i] : []));
   /** A state without a time of its own is in its place at once. Only a record with a time moves. */
   const untimed = computed(() => new Set(props.day.repositories.flatMap(repo =>
     repo.events.filter(event => !event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
@@ -134,7 +133,7 @@ export function HomeFactory(props: {
             const { x, y } = event.position;
             const target = hits.filter(hit => Math.abs(x - hit.x) <= hit.radius && Math.abs(y - hit.y) <= hit.radius)
               .sort((a, b) => Math.hypot(x - a.x, y - a.y) - Math.hypot(x - b.x, y - b.y))[0];
-            if (target) props.onOpenProject(target.id, player.atEnd() ? null : time());
+            if (target) props.onOpenProject(target.id);
           }}
           draw={(cx, size) => {
             hits = drawCampus(cx, size.width, size.height, {

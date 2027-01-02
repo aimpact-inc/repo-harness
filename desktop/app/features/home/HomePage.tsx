@@ -17,7 +17,7 @@ export interface HomePageProps {
   readonly onAddProject?: () => void;
   readonly onNavigate: (next: WorkspaceLocation) => void;
   /** A press on a building. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string, at: number | null) => void;
+  readonly onOpenProject: (id: string) => void;
 }
 
 async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {
