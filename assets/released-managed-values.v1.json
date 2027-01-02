@@ -135,42 +135,7 @@
     "customInstructionSentinel": "{{custom-reporting-instruction}}",
     "customInstructionBlocks": [
       "sha256:f206b546e39efa203ddc7dbb23b001e4e8118832ffa2010d7572e06bfe510c76"
-    ],
-    "legacySections": {
-      "# Global Working Rules": [
-        "sha256:9b86e69a416531acc1d8763a2e8a1917f98c4505a56d070304d723da27fe6726"
-      ],
-      "## Artifact Hygiene": [
-        "sha256:7fce90580b4b2c346f7f616514d74c8cce9d9ff957164271384656263a52d470"
-      ],
-      "## Code Optimization Principles": [
-        "sha256:c534b4aef42b1d785c5bdae6155e42a4c29f6475d81acda120eca8b4c7a34971"
-      ],
-      "## Code Ownership": [
-        "sha256:60c7411e79ac9d5b1a58345a39aab514664116cf70dc5eafd00d788cca5aac59"
-      ],
-      "## Completion Summary Rule": [
-        "sha256:cc4288970c37c95a956f7a372ecc18650c967005d421b0d4a2720c722f3e363c"
-      ],
-      "## No Compatibility Fallbacks in Product Code": [
-        "sha256:503577000a821e1e9e425ce3de73485ba61dfaa7427a9c7c0f0b9f12315f2d68"
-      ],
-      "## Progressive Due Diligence": [
-        "sha256:29bdb677066c17aed22473f0b651197450b475032c7df303a293b55dc9fff567"
-      ],
-      "## Reporting": [
-        "sha256:de3ba6db597b769746114822c3d2bca4ebd76e45ba01b7c51e1ac6c7d88fcdef"
-      ],
-      "## Research Delegation": [
-        "sha256:30cba45a948848993f103b5ff5a8a874a08d0284f39ea1ec5d98d3d2d1080d1a"
-      ],
-      "## Sufficiency and Stop Boundaries": [
-        "sha256:901098228f02d1b6134e013bbe16555dcbced3a666ee16c18ce2d7decf52c1a4"
-      ],
-      "## Test Budget": [
-        "sha256:53c61d91746f2516b36baa49e89796b9afb3c06e8f10371805822e9fb6231cbf"
-      ]
-    }
+    ]
   },
   "fleet": {
     "claude/deep-reasoner.md": [

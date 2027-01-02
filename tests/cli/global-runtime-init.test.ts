@@ -3557,7 +3557,7 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(result.exitCode).toBe(0);
     const step = rulesStep(result);
     expect(step?.status).toBe('skipped');
-    expect(step?.detail).toContain(`skipped-legacy:${path} (legacy repo-harness rules without markers; run \`rh update --report-language follow|zh-CN|en\``);
+    expect(step?.detail).toContain(`skipped-not-opted-in:${path}`);
     expect(step?.detail).toContain(`skipped-language:${claudePath} (no readable reporting language in the block or ledger; run \`rh update --report-language`);
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
     expect(readFileSync(claudePath, 'utf-8')).toBe(unrecorded);
@@ -3655,22 +3655,10 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(readFileSync(path, 'utf-8')).toBe(`${mixedLegacy}\n## Added later\n`);
   }));
 
-  test.skipIf(process.getuid?.() === 0)('a failed vault copy before a legacy migration leaves the rules file unwritten and stops update', () => withRulesRuntime(({ home, path, run }) => {
+  test('unmarked user prose appends without a recovery copy', () => withRulesRuntime(({ home, path, run }) => {
     writeFileSync(path, mixedLegacy);
-    mkdirSync(vaultDir(home), { recursive: true });
-    chmodSync(vaultDir(home), 0o500);
-    try {
-      const applied = applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home);
-      expect(applied.status).toBe('failed');
-      expect(applied.detail).toStartWith(`failed:${path} (EACCES`);
-      // In update mode the failed refresh is the last step: no later host write and no user-file notice run.
-      const update = run('en');
-      expect(update.exitCode).toBe(1);
-      expect(update.steps.at(-1)).toMatchObject({ step: 'refresh global working rules', status: 'failed' });
-    } finally {
-      chmodSync(vaultDir(home), 0o700);
-    }
-    expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
+    expect(run('en').exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).toStartWith(mixedLegacy);
   }));
 
   test('a failed install transaction restores both rules files, also a linked target with an adopted block', () => withRulesRuntime(({ home, path }) => {
@@ -3705,66 +3693,24 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(lstatSync(path).isSymbolicLink()).toBe(true);
   }));
 
-  test('a valid block with a released section outside it: the whole file goes to the vault before the migration, and a revert gives it back', () => withRulesRuntime(({ home, path }) => {
+  test('a managed block refresh preserves unmarked user prose', () => withRulesRuntime(({ home, path }) => {
     const block = renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' });
-    const original = `${userBefore}${block}\n${released.get('## Progressive Due Diligence')}\n\n${userAfter}`;
-    const claudePath = join(home, '.claude', 'CLAUDE.md');
-    const target = join(home, 'dotfiles-CLAUDE.md');
-    mkdirSync(join(home, '.claude'), { recursive: true });
+    const outside = `\n${released.get('## Progressive Due Diligence')}\n\n${userAfter}`;
+    const original = `${userBefore}${block}${outside}`;
     writeFileSync(path, original);
-    writeFileSync(target, original);
-    symlinkSync(target, claudePath);
-    expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex', 'claude'], 'en'), home).status).toBe('ok');
-    const ledger = JSON.parse(readFileSync(join(home, '.repo-harness', 'config', 'ledger.json'), 'utf8'));
-    for (const file of [path, target]) {
-      expect(readFileSync(file, 'utf8'), file).not.toBe(original);
-      const backup = String(ledger.files[realpathSync(file)].backup).replace('sha256:', '');
-      expect(readFileSync(join(vaultDir(home), backup), 'utf8'), file).toBe(original);
-    }
-    expect(openHostConfigGate({ env: { HOME: home } }).revert([path, claudePath]).map((entry) => entry.action)).toEqual(['text_removed', 'text_removed']);
-    for (const file of [path, target]) expect(readFileSync(file, 'utf8'), file).toBe(original);
-    expect(lstatSync(claudePath).isSymbolicLink()).toBe(true);
-    if (process.getuid?.() === 0) return;
-    // No vault copy, no migration.
-    const other = `${original}## Later\n`;
-    writeFileSync(path, other);
-    chmodSync(vaultDir(home), 0o500);
-    try { expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home).status).toBe('failed'); }
-    finally { chmodSync(vaultDir(home), 0o700); }
-    expect(readFileSync(path, 'utf8')).toBe(other);
+    expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], 'en'), home).status).toBe('ok');
+    expect(readFileSync(path, 'utf8')).toContain(outside.trimEnd());
+    expect(readFileSync(path, 'utf8')).toStartWith(userBefore);
   }));
 
-  test('a flag migrates the legacy span, keeps every user section, and a second update is a no-op', () => withRulesRuntime(({ home, path, run }) => {
+  test('explicit language appends current rules without rewriting user prose; refresh is a no-op', () => withRulesRuntime(({ path, run }) => {
     writeFileSync(path, mixedLegacy);
-    const migrated = run('zh-CN');
-    expect(migrated.exitCode).toBe(0);
-    expect(rulesStep(migrated)).toMatchObject({
-      status: 'ok',
-      detail: `migrated-legacy:${path} (replaced: Global Working Rules, Sufficiency and Stop Boundaries, Progressive Due Diligence; kept user sections: Model Routing, Herdr 跨 harness 协作, Disk hygiene on the Mac mini)`,
-    });
-    const block = renderGlobalRulesBlock(ROOT, { preset: 'zh-CN', instruction: 'Use Chinese to report to user.' });
-    const expected = `${userBefore}${block}\n${userBetween}${userAfter}\n${workflow}`;
-    const content = readFileSync(path, 'utf-8');
-    expect(content).toBe(expected);
-    for (const removed of ['Rule 0: old wording.', 'Old stop rule.', '### P1: Architecture Map', 'Old map rule.']) {
-      expect(content).not.toContain(removed);
-    }
-
-    const again = run();
-    expect(again.exitCode).toBe(0);
-    expect(rulesStep(again)).toMatchObject({ status: 'ok', detail: `unchanged:${path}` });
-    expect(readFileSync(path, 'utf-8')).toBe(expected);
-
-    // The migration took out text with no ledger record, so the vault holds the file before it and a revert puts it back.
-    expect(openHostConfigGate({ env: { ...process.env, HOME: home } }).revert([path])).toEqual([{ path, action: 'text_removed', baseline: 'proved' }]);
-    expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
-
-    const edited = expected.replace('Rule 0:', 'Old rule 0:');
-    writeFileSync(path, edited);
-    const refresh = rulesStep(run('en'));
-    expect(refresh).toMatchObject({ status: 'ok', detail: expect.stringContaining(`replaced-edited:${path}`) });
-    expect(readFileSync(refresh!.detail!.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
-    expect(readFileSync(path, 'utf8')).toBe(expected);
+    expect(run('zh-CN').exitCode).toBe(0);
+    const installed = readFileSync(path, 'utf8');
+    expect(installed).toStartWith(mixedLegacy);
+    expect(inspectGlobalContext(installed, ROOT).language?.preset).toBe('zh-CN');
+    expect(run().exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(installed);
   }), 60_000);
 
   test('install also refreshes a released block', () => withRulesRuntime(({ path, run }) => {

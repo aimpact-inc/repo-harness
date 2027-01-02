@@ -9,7 +9,7 @@ import { makeOperationId } from "../../core/adoption/operations";
 import { gitignoreManagedBlockOperation, ignoreBlockProof } from "./gitignore-plan";
 import { projectIgnoreBlock, upsertManagedBlock } from "../../core/adoption/managed-block";
 import { minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
-import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
+import { planRetiredProjectSeeds } from "../upgrade/project-retired-seeds";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
@@ -26,6 +26,7 @@ export interface StandardPlanOptions {
   readonly mode: AdoptionMode;
   readonly env?: NodeJS.ProcessEnv;
   readonly requireGlobalWorkflow?: boolean;
+  readonly retireObsoleteSeeds?: boolean;
 }
 
 function safePath(repoRoot: string, path: string): string {
@@ -221,7 +222,8 @@ const RETIRED_AI_SEEDS = new Set([
 ]);
 
 function historicalRetirement(repoRoot: string, autoRetire: boolean): { operations: AdoptionOperation[]; warnings: AdoptionWarning[] } {
-  const plan = planLegacyLeftovers({ scope: "project", skipRootContext: true, cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
+  if (!autoRetire) return { operations: [], warnings: [] };
+  const plan = planRetiredProjectSeeds(repoRoot);
   const warnings: AdoptionWarning[] = [];
   const operations: AdoptionOperation[] = [];
   for (const item of plan.items) {
@@ -305,7 +307,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
     ? [{ code: "unknown-policy-keys", message: `Removed policy keys that no reader uses: ${unknownKeys.join(", ")}`, risk: "medium" }]
     : [];
   if (opts.mode === "minimal") {
-    return { operations, warnings: [...gitignoreWarnings, ...historicalRetirement(opts.repoRoot, false).warnings, ...unknownKeyWarnings] };
+    return { operations, warnings: [...gitignoreWarnings, ...unknownKeyWarnings] };
   }
 
   // Seeding an empty registry into an archcontext-authority repo would
@@ -314,7 +316,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   if (capabilitySourceOf(policy) === "registry") {
     operations.push(writeOperation(opts.repoRoot, ".ai/context/capabilities.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/capabilities.json") ?? { version: 1, capabilities: [] }), "Install canonical empty capability registry when absent", { ifMissing: true }));
   }
-  const retirement = historicalRetirement(opts.repoRoot, opts.mode === "standard");
+  const retirement = historicalRetirement(opts.repoRoot, opts.mode === "standard" && opts.retireObsoleteSeeds !== false);
   operations.push(...retirement.operations);
 
   const warnings: AdoptionWarning[] = [

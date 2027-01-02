@@ -15,7 +15,6 @@ import {
   userExcludesFilePath,
 } from "../../src/effects/adoption/gitignore-plan";
 import { upsertManagedBlock } from "../../src/core/adoption/managed-block";
-import { RETIRED_RUNTIME_IGNORE_RULES } from "../../src/effects/upgrade/legacy-inventory";
 import { RELEASED_PROJECT } from "../helpers/upgrade-fixtures";
 
 describe("gitignore managed block .repo-harness rule", () => {
@@ -178,8 +177,6 @@ describe("gitignore managed block .repo-harness rule", () => {
     const moved = RUNTIME_STATE_IGNORE_CONTENT.split("\n").filter((line) => line && !line.startsWith("#"));
     expect(moved).toContain(".ai/harness/events.jsonl");
     expect(moved.filter((rule) => tracked.has(rule))).toEqual([]);
-    // The inventory reads this list; the template must ignore the same files.
-    expect(RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => !moved.includes(rule))).toEqual([]);
   });
 
   test("removing a block between user lines leaves one blank line, and flags edited content for recovery", () => {
