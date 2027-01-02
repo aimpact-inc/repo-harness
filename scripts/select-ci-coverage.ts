@@ -370,6 +370,12 @@ if (import.meta.main) {
         if (old.status === 0) previousSources.set(file, old.stdout);
       }
       const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, local ? [] : selection.records);
+      // An explicit uncovered result means a known dedicated verification
+      // consumer is missing, unlike ordinary unmapped paths (already routed
+      // to the core suite). Do not publish a shard plan that omits that work.
+      if (coverage.uncovered.length) {
+        throw new Error(`Missing dedicated verification coverage: ${coverage.uncovered.join(', ')}. Restore the actual consumer or select its real replacement.`);
+      }
       for (const path of coverage.dailyOnly) console.log(`daily-only=${path}; not verified by this PR`);
       const tests = coverage.tests;
       // The shard plan is the selection: each verify shard runs one array, and no shard computes a split.

@@ -184,6 +184,66 @@ describe('single affected verification and daily fallback (extended)', () => {
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
+  test('actual PR selector never emits a green empty plan when a dedicated verification consumer is removed', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rh-ci-uncovered-selection-'));
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      if (result.status !== 0) throw Error(result.stderr);
+      return result.stdout.trim();
+    };
+    const write = (path: string, content: string) => {
+      mkdirSync(resolve(repo, path, '..'), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    };
+    const fixture = 'evals/fixtures/current.json';
+    const workflow = '.github/workflows/desktop.yml';
+    const desktop = 'desktop/app/App.tsx';
+    const suite = 'tests/run-skill-evals.test.ts';
+    const selected = join(repo, '.ci-affected-tests.json');
+    const event = join(repo, '.git/event.json');
+    const output = join(repo, '.git/output');
+    try {
+      writeSelectionFixture(write);
+      write(workflow, 'name: Desktop');
+      write(desktop, 'export const current = 1;');
+      write(fixture, '{"value":1}');
+      write(suite, 'export {};');
+      write('src/unmapped.ts', 'export const value = 1;');
+      git('init', '-q');
+      git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
+      git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
+      const scenarios = [
+        { name: 'desktop workflow removed', delete: workflow, change: desktop, contents: 'export const current = 2;', missing: [desktop, workflow] },
+        { name: 'eval consumer removed', delete: suite, change: fixture, contents: '{"value":2}', missing: [fixture] },
+        { name: 'ordinary unmapped source', delete: null, change: 'src/unmapped.ts', contents: 'export const value = 2;', missing: [] },
+      ];
+      for (const scenario of scenarios) {
+        rmSync(selected, { force: true });
+        git('checkout', '-q', '-B', 'candidate', base);
+        if (scenario.delete) git('rm', '-q', scenario.delete);
+        write(scenario.change, scenario.contents);
+        git('add', '.'); git('commit', '-qm', scenario.name);
+        const candidate = git('rev-parse', 'HEAD');
+        const head = git('commit-tree', git('rev-parse', `${candidate}^{tree}`), '-p', base, '-p', candidate, '-m', 'GitHub merge candidate');
+        git('checkout', '-q', '--detach', head);
+        writeFileSync(event, JSON.stringify({ number: 42, pull_request: { number: 42, base: { sha: base }, head: { sha: candidate } } }));
+        writeFileSync(output, '');
+        const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8',
+          env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
+        if (scenario.missing.length) {
+          expect(result.status, scenario.name).not.toBe(0);
+          for (const path of scenario.missing) expect(result.stderr).toContain(path);
+          expect(existsSync(selected)).toBe(false);
+          expect(readFileSync(output, 'utf8')).toBe('');
+        } else {
+          expect(result.status, result.stderr).toBe(0);
+          expect(JSON.parse(readFileSync(selected, 'utf8'))).toEqual([['tests/home.test.ts', suite]]);
+          expect(readFileSync(output, 'utf8')).toContain('mode=affected');
+        }
+      }
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  }, 120_000);
+
   test('local affected shell rejects invalid base arguments before running a gate', () => {
     for (const args of [['affected', '--base'], ['all', '--base', 'origin/main'], ['affected', '--base', '--bad'], ['affected', '--base', 'origin/main', '--extra'],
       ['architecture'], ['architecture', '--base', 'origin/main'], ['architecture-advisory'], ['architecture-advisory', '--base']]) {
