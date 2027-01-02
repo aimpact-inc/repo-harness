@@ -35,7 +35,7 @@ const env = {
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
 };
 
-const PAGES = ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment", "tools"];
+const PAGES = ["home", "whiteboard", "pm", "board", "architecture", "docs", "environment", "tools"];
 const LIGHT = "light-1440x900-en";
 const DARK = "dark-920x620-zh";
 
@@ -50,7 +50,8 @@ const settled = () => {
 };
 const pages = async (label) => {
   for (const page of ${JSON.stringify(PAGES)}) {
-    await app.press("id:nav-item-" + page);
+    // The project row opens the PM. Every other page has its own row.
+    await app.press(page === "pm" ? "id:rail-chats >> role:button" : "id:nav-item-" + page);
     await app.waitUntil(settled, { timeout: 15_000 }).catch(() => {
       throw new Error("The page " + page + " stays empty or keeps loading: " + app.texts("id:workspace-host").join(" | "));
     });
