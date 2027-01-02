@@ -435,6 +435,34 @@ test('an unanswered PATCH is never replayed after restart, changed shared text o
   expect(a.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(2);
 });
 
+test('a pre-marker queued change with no accepted report completes after posting or recovering it', async () => {
+  for (const recover of [false, true]) {
+    const m = machine(); const store = m.start();
+    await store.read('a', signal());
+    const change = await setGoal(store, 'Earlier unsent draft.');
+    if (!change.ok) throw new Error('fixture change refused');
+    if (recover) {
+      m.world.lose = 'POST';
+      await store.read('a', signal());
+      m.world.lose = null;
+      expect(m.world.board('owner/a').comments).toHaveLength(1);
+    }
+    const path = join(m.home, 'operator', 'whiteboard-boards', 'owner__a.json');
+    const before = JSON.parse(readFileSync(path, 'utf8'));
+    expect(before.pending[0].report).toBeNull();
+    delete before.pending[0].patch; // The actual pre-marker disk shape, either queued or report response lost.
+    writeFileSync(path, JSON.stringify(before));
+    const restarted = m.start();
+    await restarted.read('a', signal());
+    expect(restarted.outcome('a', change.id).state).toBe('sent');
+    expect(onGithub(m.world).goal.sentence).toBe('Earlier unsent draft.');
+    expect(m.world.board('owner/a').comments).toHaveLength(1);
+    expect(m.world.calls.filter(call => call.startsWith('POST'))).toHaveLength(1);
+    expect(m.world.calls.filter(call => call.startsWith('PATCH'))).toHaveLength(1);
+    expect(shown(restarted).local).toBeUndefined();
+  }
+});
+
 test('a pre-fix pending report does not prove its body was never submitted, and stays readable', async () => {
   const m = machine(); const store = m.start();
   await store.read('a', signal());

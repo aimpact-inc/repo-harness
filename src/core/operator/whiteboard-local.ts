@@ -122,12 +122,12 @@ export function unresolvedPatch(board: LocalBoardV1, change: LocalChange): NonNu
     : change.patch ?? null;
 }
 
-/** The address of a report takes the place of the one that stood for it. */
+/** The report and the body-not-yet-submitted fact are stored together. A pre-marker record with no report has not reached its body submission. */
 export function withReport(board: LocalBoardV1, changeId: string, report: string): LocalBoardV1 {
   const stand = reportToCome(board.issue.url, changeId);
   return {
     ...board,
-    pending: board.pending.map((each) => ({ ...each, after: each.after.replaceAll(stand, report), ...(each.id === changeId ? { report } : {}) })),
+    pending: board.pending.map((each) => ({ ...each, after: each.after.replaceAll(stand, report), ...(each.id === changeId ? { report, ...(each.report === null && each.patch === undefined ? { patch: null } : {}) } : {}) })),
     choices: board.choices.map((each) => ({ ...each, mine: each.mine?.replaceAll(stand, report) ?? null })),
   };
 }

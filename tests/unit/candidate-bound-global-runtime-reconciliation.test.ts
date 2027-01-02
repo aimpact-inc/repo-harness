@@ -1729,7 +1729,7 @@ function checkpoint(step: string) {
     }
   }, 30_000);
 
-  test.each(['local', 'cloud'] as const)('pinned %s update does not reconstruct the retired CodeGraph request field for an old protocol 3 candidate', (profile) => {
+  test.each(['local', 'cloud'] as const)('pinned %s update does not reconstruct retired request fields for an old protocol 3 candidate', (profile) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-pinned-rollback-')));
     const home = join(root, 'home');
     const cwd = join(root, 'repo');
@@ -1814,6 +1814,7 @@ function checkpoint(step: string) {
       expect(result.stderr).toContain('candidate reconciliation request has invalid shape');
       const captured = JSON.parse(readFileSync(capturedPath, 'utf8'));
       expect(captured.request).not.toHaveProperty('codegraph');
+      expect(captured.request).not.toHaveProperty('obsidian_skills');
       expect(captured.request.host_adapters).toBe(profile === 'local');
       expect(captured.cloudMaintenance).toBe(profile === 'cloud' ? captured.request.transaction_id : undefined);
     } finally {
