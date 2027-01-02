@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#クイックスタート)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#対応エージェント)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#対応エージェント)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -21,15 +21,13 @@
 
 https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
-*動画とイラストは、今後予定しているエージェント連携を含む製品コンセプトです。現在実装済みのホストは下の対応表をご覧ください。*
-
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.ja.svg" alt="粗いアイデアを、本当に必要とされる製品へ。地中の落書きが下書きになり、ユーザーに喜ばれる大きなニンジンに育つ" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.ja.svg" alt="アイデアを出すだけ。仕様書がなくても、エージェントに意図が伝わる。種を一つ植えると、エージェントたちが同じニンジンを思い浮かべる" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.ja.svg" alt="アイデアを出すだけ。仕様書がなくても、エージェントに意図が伝わる。種を一つ植えると、六つのエージェントが同じニンジンを思い浮かべる" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.ja.svg" alt="正解はユーザーが教える。声とニーズを持ち帰れば、製品はそちらへ育つ。葉は日の光の中にいるユーザーのほうへ伸びる" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.ja.svg" alt="試行錯誤はエージェントに。あなたは一枚の絵を見る。100万トークンは任せる。エージェントたちが地中で行き止まりの根を切る" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.ja.svg" alt="試行錯誤はエージェントに。あなたは一枚の絵を見る。100万トークンは任せる。六つのエージェントが地中で行き止まりの根を切る" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.ja.svg" alt="使うほど良くなる。根が深いほど、よく育つ。フィードバックのたびに根は深く、葉は豊かになる" width="100%">
 
@@ -112,6 +110,8 @@ PM はプロジェクトを読み、すでにあるものを伝え、あなた�
 | **Codex** | はい | はい | ユーザー単位の hooks と skills。`/hooks` で承認 |
 | **Antigravity** | はい | 予備として | `rh install --target antigravity` の後、ユーザー単位の hooks と skills |
 | **Pi** | はい | はい | Pi 用の Repo Harness パッケージ |
+| **DeepSeek Harness** | 対応 | | |
+| **Grok** | 対応 | | |
 
 PM になれるエージェントとモデルは、アプリが見つけたものを表示します。権限とログインは各エージェントのもので、Repo Harness は変えません。
 
