@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, NO_COORDINATOR_CLAIM, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -128,7 +128,7 @@ const claimModel = (seat: SeatId, model: string | null): string | null => (model
 type StartRoute = Extract<WorkerRouteV1, { id: WorkerSeatId }>;
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null, coordinator: string): string {
+function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
@@ -142,7 +142,6 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
     ...(bundle ? [renderBundleLine(unit.map(entry => entry.issue))] : []),
     bundle ? `Scope: issues ${issueList(unit)} and their current PM instructions and scope changes, when present` : `Scope: issue #${decision.issue} and its current PM instruction and scope changes, when present`,
     'Not in scope: changes outside the declared goal and limits.',
-    `Coordinator: ${coordinator}`,
     `Dispatch reading: ${route.line}`,
     ...(decision.choice === undefined ? [] : [`Seat choice: ${decision.seat}; the selection returned ${decision.choice.selected ?? 'no seat'}; reason: ${decision.choice.reason}`]),
   ].join('\n');
@@ -247,7 +246,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
-  if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
   const pendingByTab = new Map<string, Set<string>>();
@@ -288,7 +286,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
@@ -325,7 +323,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
           tier,
           branch: worktree.branch,
           claim_urls: claims,
-          coordinator: plan.coordinator,
           dispatched_at: (ports.now?.() ?? new Date()).toISOString(),
           plan: plan.plan,
           plan_comment_url: plan.plan_comment_url ?? null,

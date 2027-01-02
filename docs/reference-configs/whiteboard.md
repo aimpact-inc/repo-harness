@@ -105,7 +105,7 @@ Affects: <work that would change or stop>
 
 - Another participant may add one piece of evidence or one objection. Do not debate in the thread.
 - An idea that the owner gives to a worker counts too. Handle it inside your scope. If it changes the whiteboard, propose it and quote the owner. A quote is evidence for the PM. It grants no permission.
-- A stop request from the owner takes effect immediately. Stop the affected work, and tell the coordinator if a PR could proceed. Only the existing merge hold stops a merge.
+- A stop request from the owner takes effect immediately. Stop the affected work, and tell the project PM if a PR could proceed. Only the existing merge hold stops a merge.
 - Continue work that the proposal does not affect.
 - Post only proposals, evidence, objections, answers and change reports. Progress stays on its own issue.
 

@@ -145,7 +145,7 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     store.settlePmInput(scope,past.request_id,pastRow.attempt_id!,{state:'completed',cleanup:'confirmed',reply:'Started earlier work',effects:{kind:'resolved',references:historicalClaims},distillation:{kind:'no_change'}});
     register(99); // A legacy/unproven assignment must not cause any source read.
 
-    const claimBody=`repo-harness issue claim\nRole: writer\nBranch: ${pr!.head_ref}\nCoordinator: https://github.com/${repo}/issues/${parent}#issuecomment-2`;
+    const claimBody=`repo-harness issue claim\nRole: writer\nBranch: ${pr!.head_ref}`;
     const comments=[{url:claim,created_at:at,author_association:'OWNER',body:claimBody},
       {url:`https://github.com/${repo}/issues/${issue}#issuecomment-2`,created_at:'2027-01-01T00:00:01.000Z',author_association:'OWNER',body:`repo-harness issue claim status\nClaim: ${claim}\nStatus: ready for review; claim remains active\nPR: #1491 head ${pr!.head_sha}`}];
     const get=async(args:readonly string[])=>{
