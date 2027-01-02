@@ -227,6 +227,8 @@ export interface OperatorStore {
   readonly hydrateRepository: () => Promise<void>;
   /** The user's choice in the repository switch. */
   readonly selectRepo: (repoId: string) => void;
+  /** The flat Bot project row opens the persistent PM, never a Worker conversation. */
+  readonly openProjectPm: (repoId: string) => void;
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
   readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
   readonly closeConversation: () => void;
@@ -302,6 +304,14 @@ export function createOperatorStore(storage: LastRepositoryStorage = Storage): O
   };
 
   const hydrateRepository = lastRepository.hydrate;
+
+  const openProjectPm = (repoId: string) => {
+    if (!repositories().some(row => row.repository_id === repoId)) return;
+    batch(() => {
+      navigate(PM_LOCATION);
+      selectRepo(repoId);
+    });
+  };
 
   const openConversation = (repoId: string | null, thread?: ThreadPick) => {
     batch(() => {
@@ -428,6 +438,7 @@ export function createOperatorStore(storage: LastRepositoryStorage = Storage): O
     navigateFragment,
     hydrateRepository,
     selectRepo,
+    openProjectPm,
     openConversation,
     closeConversation,
     refresh,

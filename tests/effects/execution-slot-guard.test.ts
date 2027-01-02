@@ -3,9 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { evaluateBoardAttention } from '../../src/core/board/attention';
 import type { BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../src/core/board/board-contract';
-import { parentWorkerCounts } from '../../src/core/board/seats-dispatch/desk';
+import { isBusySeat, parentWorkerCounts } from '../../src/core/board/seats-dispatch/desk';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
 import { execution } from '../../src/effects/board/board-snapshot/collect-seat-observations';
 import { mailboxExecutionSlotReader, unboundExecutionSlotReader, withExecutionSlots } from '../../src/effects/board/execution-slots';
@@ -118,7 +117,7 @@ test('a process outside the Supervisor reads no lease only when no mailbox ran, 
   }
 });
 
-test('a lease behind an idle status is a running turn for the stall rules', () => {
+test('a lease behind an idle status is an actual running turn in board observations', () => {
   const { register, hold, readSlots } = mailbox();
   hold(register(REPOSITORY, 't1'));
   const { host } = fakeHost([idleWorker('t1'), idleWorker('t2')]);
@@ -136,9 +135,16 @@ test('a lease behind an idle status is a running turn for the stall rules', () =
   };
   const previous = board(NOW);
   expect(previous.seat_liveness).toMatchObject({ status: 'observed', probes: [{ address: 't1', status_ms: null }] });
-  const findings = (current: BoardV1) => evaluateBoardAttention(current, previous).findings
-    .filter(({ rule }) => rule === 'A13' || rule === 'A22').map(({ rule, terminals }) => [rule, ...terminals]);
-  // The idle time before the wake is no stall: only an unchanged turn past the bound is.
-  expect(findings(board(NOW + 60_000))).toEqual([['A13', 't2']]);
-  expect(findings(board(NOW + 600_000)).sort()).toEqual([['A13', 't2'], ['A22', 't1']]);
+  const assertSlots = (current: BoardV1) => {
+    expect(current.execution.status).toBe('observed');
+    if (current.execution.status !== 'observed') throw new Error('execution unavailable');
+    expect(current.execution.terminals.map(terminal => [terminal.address, terminal.execution_slot, isBusySeat(terminal)]))
+      .toEqual([['t1', 'held', true], ['t2', 'free', false]]);
+  };
+  // A lease remains held despite the old idle word, before and after another observation.
+  assertSlots(previous);
+  assertSlots(board(NOW + 600_000));
+  // Unknown is not free or idle.
+  expect(isBusySeat({ status: 'idle', execution_slot: 'unknown' })).toBe(true);
+
 });

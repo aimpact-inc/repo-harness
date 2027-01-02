@@ -52,10 +52,10 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).not.toContain("sync-brain-docs.sh");
     expect(contract.helpers.scripts).toContain("check-deploy-sql-order.sh");
     expect(contract.helpers.scripts).not.toContain("check-architecture-sync.sh");
-    for (const helper of ["install-agent-fleet.sh", "check-agent-tooling.sh", "acceptance-receipt.ts", "verification-plan.ts", "check-context-files.sh"]) {
+    for (const helper of ["check-agent-tooling.sh", "acceptance-receipt.ts", "verification-plan.ts", "check-context-files.sh"]) {
       expect(contract.helpers.scripts).toContain(helper);
     }
-    for (const retired of ["summarize-failures.sh", "harness-trace-grade.sh"]) {
+    for (const retired of ["summarize-failures.sh", "harness-trace-grade.sh", "install-agent-fleet.sh"]) {
       expect(contract.helpers.scripts).not.toContain(retired);
     }
     expect(contract.externalTooling).not.toHaveProperty("waza");

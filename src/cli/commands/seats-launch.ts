@@ -1,8 +1,7 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { parseJsonText } from '../../core/evidence/file-syntax';
-import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
+import { buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -19,11 +18,9 @@ import {
   type SeatConfigV1,
   type SeatId,
 } from '../../core/board/seats-settings';
-import { RETIRED_SEAT_FLEET_ROLES, SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
-import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { piAgentDir } from '../../effects/pi-agent-dir';
-import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
@@ -31,11 +28,9 @@ import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, ex
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
-import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
-import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
-import { SEAT_POOL_REASONS, piUltraSeatRestriction, seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
+import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
@@ -87,31 +82,11 @@ export interface SeatLaunchPreflight {
 }
 
 
-async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string): Promise<string | undefined> {
-  // Pi resolves npm, git and local sources, including trusted project packages.
-  const packages = await runPiAsync(['list'], { ...env, PI_OFFLINE: '1' }, { cwd }).catch(() => '');
-  // Installed paths are indented by four spaces. Pi lists project packages last.
-  for (const line of packages.split(/\r?\n/).reverse()) {
-    if (!line.startsWith('    ')) continue;
-    const path = line.slice(4);
-    if (!isAbsolute(path) || !existsSync(path)) continue;
-    const manifest = join(path, 'package.json');
-    try {
-      const pkg = parseJsonText(readFileSync(manifest, 'utf8'), manifest) as { name?: unknown } | null;
-      if (pkg?.name === 'pi-subagents') return path;
-    } catch {
-      // A listing without a readable package manifest proves no package identity.
-    }
-  }
-  return undefined;
-}
-
-
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
-  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, startedAtMs }: {
+  { planned, preflight, terminal = 'new', prepareRuntime = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, startedAtMs }: {
     readonly planned?: SeatRouteV1; readonly preflight?: SeatLaunchPreflight; readonly terminal?: 'new' | 'existing';
-    readonly prepareFleet?: boolean; readonly checkAvailability?: boolean;
+    readonly prepareRuntime?: boolean; readonly checkAvailability?: boolean;
     readonly configuredOverride?: SeatConfigV1; readonly providerUnavailable: (message: string) => Error;
     readonly platform?: string; readonly startedAtMs?: number;
   }): Promise<{
@@ -144,7 +119,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   let agyProbe: ReturnType<typeof checkedAgyRuntime> | undefined;
   if (initialCandidate.runtime === 'agy') {
-    if (prepareFleet) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env, resolvedAgyProbe);
+    if (prepareRuntime) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env, resolvedAgyProbe);
     else checkAgySeatConfig(runtimeSeat, config, initialCandidate);
   }
   const checkPool = checkAvailability && agyProbe === undefined;
@@ -175,15 +150,13 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');
     }
-    if (prepareFleet) {
+    if (prepareRuntime) {
       agyProbe ??= checkedAgyRuntime(effectiveId, config, effective, env, poolAgyProbe);
       checkAgyLaunchTarget(effectiveId, effective, agyProbe.models, env, cwd);
     } else {
       checkAgySeatConfig(effectiveId, config, effective);
     }
   }
-  const restriction = piUltraSeatRestriction(effective, { platform, zaiEnvAuth: hasInheritedZaiKey(env), piSubAgentModels: seats.pi_sub_agent_models });
-  if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   if (checkPool && effective.runtime !== 'agy') {
     const reason = seatModelBlock(effectiveId, effective, seats, probes);
     if (reason !== null) unavailable(effectiveId, reason);
@@ -202,20 +175,13 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     pr: isReviewSeat(id) ? labels.pr : undefined, release: labels.release, qualifier: labels.qualifier,
   });
   const tab = seatTabName(id, { issue: labels.issue, pr: labels.pr });
-  const agentTypes = effective.runtime === 'claude' && effective.fleet.length > 0
-    ? [...MANAGED_AGENTS, ...RETIRED_SEAT_FLEET_ROLES, ...CLAUDE_BUILTIN_AGENT_TYPES, ...claudeHostAgentTypes(env)]
-    : [];
-  const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
   const piHookExtension = explicitPiExtensions ? installedPiExtension(env) : undefined;
   const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv) : undefined;
-  const piSubagentsExtension = explicitPiExtensions && piRoleDirectory !== undefined
-    ? await installedPiSubagentsExtension(piEnv, cwd)
-    : undefined;
   const agy = effective.runtime === 'agy'
-    ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
+    ? { executable: prepareRuntime ? agyProbe!.installation.command : 'agy', cwd }
     : undefined;
   const extraUnsetEnv = Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)).sort();
-  const liveLaunch = checkAvailability && prepareFleet;
+  const liveLaunch = checkAvailability && prepareRuntime;
   const needsMailbox = launchMailboxAddress(id, labels) !== null;
   if (liveLaunch && needsMailbox) await requireLaunchSupervisor(env);
   if (liveLaunch && needsMailbox && platform === 'linux' && discoverMailboxSocketPath(env) === null) {
@@ -227,8 +193,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
-  const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
-    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
+  const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', {
+    paneName: name ?? undefined, repositoryId: labels.repositoryId, piHookExtension, piProviderExtension, claudeSaving, agy, extraUnsetEnv,
     codexReviewCwd, startedAtMs: effectiveStartedAtMs, routeClass: preflight?.routeClass, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
   });
   const argv = [...launch.argv];
@@ -410,7 +376,7 @@ export function openSeatTab(
 
 /** The structured error line of the seat launch commands. */
 export function writeLaunchError(error: unknown): void {
-  const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
+  const code = error instanceof SeatsCommandError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
     || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError ? error.code : 'seat_launch_failed';

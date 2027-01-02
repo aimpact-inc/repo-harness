@@ -112,7 +112,7 @@ function prepareRepoLaunchEnv(home: string, bin: string): { readonly repo: strin
     repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
   }));
   const seats = JSON.parse(JSON.stringify(DEFAULT_SEATS_CONFIG)) as Record<string, unknown>;
-  seats.workers = { [WORKER]: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['gh', 'mcp', 'net', 'read', 'shell'], fleet: [] } };
+  seats.workers = { [WORKER]: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['gh', 'mcp', 'net', 'read', 'shell'] } };
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
   return {
     repo,

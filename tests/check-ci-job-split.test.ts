@@ -424,17 +424,17 @@ describe('single affected verification and daily fallback', () => {
     expect(await selectAffectedTests(['scripts/smoke.sh'], sources, [])).toEqual(['tests/options.test.ts', 'tests/read.test.ts']);
   });
 
-  test('keeps the real setup fleet consumer and exported directory roots', async () => {
+  test('retired Setup Fleet source edge is gone but exported directory roots stay covered', async () => {
     const sources = new Map([
       ['agents/fleet/example.md', '# Role'],
       ['src/cli/commands/setup-snapshot.ts', readFileSync(join(ROOT, 'src/cli/commands/setup-snapshot.ts'), 'utf8')],
-      ['tests/fleet.test.ts', "import { readFleetRoles } from '../src/cli/commands/setup-snapshot'; readFleetRoles();"],
+      ['tests/setup.test.ts', "import { readHostSkillRoots } from '../src/cli/commands/setup-snapshot'; readHostSkillRoots();"],
       ['src/root.ts', "const DIR = join(import.meta.dir, '../agents/fleet'); export { DIR };"],
       ['tests/export.test.ts', "import { DIR } from '../src/root'; consume(DIR);"],
       ['src/default.ts', "const DIR = join(import.meta.dir, '../agents/fleet'); function read(directory = DIR) { return readdirSync(directory); } export function run(value) { return read(value); }"],
       ['tests/default.test.ts', "import '../src/default';"],
     ]);
-    expect(await selectAffectedTests(['agents/fleet/example.md'], sources, [])).toEqual(['tests/default.test.ts', 'tests/export.test.ts', 'tests/fleet.test.ts']);
+    expect(await selectAffectedTests(['agents/fleet/example.md'], sources, [])).toEqual(['tests/default.test.ts', 'tests/export.test.ts']);
   });
 
   test('a root parameter of an exported entry with no local caller keeps the real global rules consumer', async () => {

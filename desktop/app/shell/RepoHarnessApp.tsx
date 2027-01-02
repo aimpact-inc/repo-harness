@@ -7,7 +7,6 @@ import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
-import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createQuotaController } from "../features/board/quota-api";
 import { createHomeFeed } from "../features/home/home-feed";
@@ -115,15 +114,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     return () => clearTimeout(timer);
   });
 
-  const projects = createOpenProjects(store);
   const selectedRepository=computed(()=>currentRepository(store));
   const threads = createThreadFacts({
-    origin, repositoryId:selectedRepository, openProjects: projects.ids, refreshTick: store.refreshTick, questions,
+    origin, repositoryId:selectedRepository, refreshTick: store.refreshTick, questions,
   });
   effect(()=>{
     const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
     feed.update(questionScope(),[
-      ...projects.ids().map(id=>({id,interval:BOARD_CACHE_POLL_MS})),
       ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
       ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
     ]);
@@ -278,7 +275,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   onRefresh={refreshData}
                 />
                 <View class="flex-1 flex-row min-h-0">
-                  <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} quota={quota} />
+                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} />
                   <WorkspaceHost
                     store={store}
                     origin={origin()}

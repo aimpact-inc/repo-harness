@@ -64,7 +64,6 @@
     "scripts/contract-worktree.sh",
     "scripts/init-project.sh",
     "scripts/inspect-project-state.ts",
-    "scripts/install-agent-fleet.sh",
     "scripts/lib/architecture-plugin.sh",
     "scripts/lib/project-init-lib.sh",
     "scripts/merge-gate.ts",

@@ -149,7 +149,6 @@ export function buildProgram(): Command {
   const { buildSeatsCommand } = require('./commands/seats') as typeof import('./commands/seats');
   const { buildCatchUpCommand } = require('./commands/catch-up') as typeof import('./commands/catch-up');
   const { buildQuotaCommand } = require('./commands/quota') as typeof import('./commands/quota');
-  const { buildCapacityCommand } = require('./commands/capacity') as typeof import('./commands/capacity');
   const { buildRulesCommand } = require('./commands/rules') as typeof import('./commands/rules');
   const { buildArchCommand } = require('./commands/arch') as typeof import('./commands/arch');
   const { buildArchitectureDebtCommand } = require('./commands/architecture-debt') as typeof import('./commands/architecture-debt');
@@ -601,7 +600,6 @@ export function buildProgram(): Command {
   program.addCommand(worktrees);
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
-  program.addCommand(buildCapacityCommand());
   const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
   program.addCommand(buildRulesCommand(loadTierCheckAuthority));
   const arch = buildArchCommand();

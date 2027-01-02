@@ -664,6 +664,7 @@ export interface ArchitectureWorkspaceProps {
   readonly plan?: EntryPlan | null;
   readonly onPlanEnd?: () => void;
   readonly onBoard?: () => void;
+  readonly onAskPm?: import("./ArchitectureStewardPanel").ArchitectureStewardProps["onAskPm"];
   readonly readConditional?: ArchitectureConditionalReader;
   readonly initialDocsStatus?: ArchitectureDocsStatusV2 | null;
   readonly readDocsStatus?: ArchitectureDocsStatusReader;
@@ -869,6 +870,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                           onModule={(id) => props.onModule(id)}
                           onOpenDoc={props.onOpenDoc}
                           onSummary={handleMapSummary}
+                          onAskPm={props.onAskPm}
                         />
                       }
                     />
@@ -944,6 +946,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               plan={props.plan ?? null}
               onPlanEnd={props.onPlanEnd}
               onBoard={props.onBoard}
+              onAskPm={props.onAskPm}
               decisions={() => (
                 <RefactorDecisionsPanel
                   origin={props.origin}

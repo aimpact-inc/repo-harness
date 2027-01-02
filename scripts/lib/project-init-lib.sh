@@ -137,10 +137,6 @@ pi_print_external_tooling_report() {
   fi
 
   local detector_args=(--host both)
-  local check_tooling_updates="${REPO_HARNESS_CHECK_TOOLING_UPDATES:-0}"
-  if [[ "$check_tooling_updates" == "1" ]]; then
-    detector_args+=(--check-updates)
-  fi
 
   if output="$(cd "$repo_dir" && bash "$detector" "${detector_args[@]}" 2>&1)"; then
     if [[ "$mode" == "apply" ]]; then

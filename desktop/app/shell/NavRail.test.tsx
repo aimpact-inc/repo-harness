@@ -2,6 +2,8 @@ import { describe, expect, open, test, type App, type OpenOptions } from "nsh/te
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from "@rh/core/board/seats-dispatch/quota";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
+import type { ArchitectureContractDriftViewV1, PublicArchitectureDriftFindingV1 } from "@rh/core/operator/architecture-steward";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import { sha256Hex } from "@rh/core/evidence/sha256";
@@ -508,7 +510,7 @@ describe("Sidebar", () => {
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
   });
 
-  test("the sidebar groups the chats by project, opens the one in the title bar and asks for no conversation", async () => {
+  test("the Bot rail lists flat project entries and the right edge opens the selected PM directly", async () => {
     const seat = (address: string, label: string, more: object = {}) => ({
       address, name: null, agent: "codex", state: "live", status: "idle", status_kind: "idle", status_msg: null,
       status_ms: 1_000, turn: 1, where: null, branch: null, seat_status: "observed", seat: label, issue: null, pr: null,
@@ -529,37 +531,26 @@ describe("Sidebar", () => {
         ]),
       },
     });
-    await app.waitFor(`text:${zh("rail.chats.none")}`);
-    // A closed project shows its state in place of its chats, and opens without a change of the repository.
-    const project = (id: string) => `rail-project-${id}`;
-    await app.waitUntil(() => says(app, project(FIRST), zh("console.repo.waits", { count: 1 })));
-    expect(app.shows("id:rail-chat-t1")).toBe(false);
-    const before = breadcrumb(app);
-    await app.press(`id:${project(FIRST)}-toggle`);
-    await app.waitFor("id:rail-chat-t2");
-    expect(app.shows("id:rail-chat-t1")).toBe(false);
-    expect(breadcrumb(app)).toEqual(before);
-    expect(says(app, project(FIRST), zh("console.repo.waits", { count: 1 }))).toBe(false);
-    // The other project stays open until the owner closes it.
-    expect(app.shows(`text:${zh("rail.chats.none")}`)).toBe(true);
-    await app.press(`id:${project(SECOND)}-toggle`);
-    await app.waitUntil(() => !app.shows(`text:${zh("rail.chats.none")}`));
-    const top = (address: string) => app.layout(`id:rail-chat-${address}`)!.y;
-    expect(top("t4")).toBeLessThan(top("t2"));
-    expect(says(app, "rail-chat-t4", zh("conversation.state.stuck"))).toBe(true);
-    // Two seats on one issue show their terminals.
-    expect(app.texts()).toContain("t5");
-    expect(app.texts()).not.toContain("t2");
-    // A review seat has no thread in the conversation.
-    expect(app.shows("id:rail-chat-t3")).toBe(false);
+    const project = (id: string) => `id:rail-project-${id}-pm`;
+    await app.waitUntil(() => says(app, `rail-project-${FIRST}-pm`, zh("console.repo.waits", { count: 1 })));
+    // Live workers never create a nested Bot sidebar. The chevron is part of the row.
+    for (const address of ["t1", "t2", "t3", "t4", "t5"]) expect(app.shows(`id:rail-chat-${address}`)).toBe(false);
+    expect(app.shows(`id:rail-project-${FIRST}-toggle`)).toBe(false);
+    const first = app.layout(project(FIRST))!;
+    await app.press(project(FIRST), { position: { x: first.width - 9, y: first.height / 2 } });
+    await app.waitFor("id:project-pm-page");
+    expect(app.accessibility(project(FIRST))?.selected).toBe(true);
+    expect(app.accessibility(project(SECOND))?.selected).toBe(false);
     expect(app.shows("id:conversation-page")).toBe(false);
-    // A chat of another project opens in its own repository.
-    await app.press("id:rail-chat-t4");
-    await app.waitUntil(() => breadcrumb(app)[0] === "repo-harness");
-    expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.chat")]);
-    expect(app.accessibility("id:rail-chat-t4")?.selected).toBe(true);
+    await app.press("id:nav-item-home");
+    await app.press(project(SECOND));
+    await app.waitFor("id:project-pm-page");
+    expect(app.accessibility(project(SECOND))?.selected).toBe(true);
+    expect(app.accessibility(project(FIRST))?.selected).toBe(false);
+    expect(app.shows("id:conversation-page")).toBe(false);
+    expect(app.shows("id:rail-chat-t4")).toBe(false);
   });
-  test("project name opens logical PM and shares the selected scope with Whiteboard; arrow only changes workers",async()=>{
+  test("a project row opens logical PM and shares the selected scope with Whiteboard, never a Worker grant",async()=>{
     const writes:{path:string;body:Record<string,unknown>}[]=[];
     const grantCalls:string[]=[];
     const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:"00000000-0000-4000-8000-000000000001",nativeWrite:(path,body)=>{
@@ -593,8 +584,10 @@ describe("Sidebar", () => {
     await app.waitFor("id:project-pm-page");
     expect(app.value("id:pm-input")).toBe("Draft A");
     expect(reads()).toBe(before);
-    await app.press(`id:rail-project-${FIRST}-toggle`);
+    const sameProject = app.layout(`id:rail-project-${FIRST}-pm`)!;
+    await app.press(`id:rail-project-${FIRST}-pm`, {position:{x:sameProject.width-9,y:sameProject.height/2}});
     expect(app.shows("id:project-pm-page")).toBe(true);
+    expect(app.value("id:pm-input")).toBe("Draft A");
     await app.press(`id:rail-project-${SECOND}-pm`);
     await app.waitFor("id:project-pm-page");
     await app.waitUntil(()=>writes.some(row=>row.path.includes(SECOND)&&row.path.endsWith("/read")));
@@ -607,6 +600,44 @@ describe("Sidebar", () => {
     expect(grantCalls).toEqual([]);
     expect(writes.filter(row=>row.path.endsWith("/messages"))).toEqual([{path:`/api/v1/repositories/${FIRST}/pm-chat/messages`,
       body:{request_id:"00000000-0000-4000-8000-000000000001",text:"Draft A",quotes:[]}}]);
+  });
+
+  test("architecture drift drafts for the same project without replacing or sending a message", async () => {
+    const capability = "capability.runtime.operator";
+    const finding: PublicArchitectureDriftFindingV1 = { id:"drift_1234567890abcdef",kind:"intent-forbidden-runtime-import",visual_lens:"topology",affected_nodes:[capability],
+      diff_attribution:{file:"src/core/operator/example.ts",added_lines:[1],offending_specifier:"node:fs"},
+      blast_radius:{upstream_callers:[],downstream_targets:[]},human_summary:"Boundary finding",agent_repair_directive:{why:"Unexpected import",how_to_fix:"Use effect port",verify_command:"rh arch checkpoint --verify-green --json"},profile_id:"local-first-desktop",invariant_id:"no-io",severity:"error" };
+    const digest=`sha256:${"1".repeat(64)}`, commit="a".repeat(40);
+    const packet: ArchitectureContractDriftViewV1={protocol:2,kind:"architecture_contract_drift",repository_id:FIRST,base_sha:commit,head_sha:commit,measurement:"evaluated",light:"red",auto_extinguish_ready:false,
+      active_intents:[{id:"local-first-desktop",title:"Local first"}],blockers:[finding],advisories:[],provenance:{comparison_scope:"head-to-worktree",projection_fresh:true,files_evaluated:1,hunks_evaluated:1},packet_digest:digest};
+    const map: ArchitectureMapV1={schema_version:"repo-harness.architecture-map.v8",repository_id:FIRST,commit,head_ref:"main",archctx_version:"0.25.0",collected_at:"2026-12-27T09:00:00.000Z",
+      nodes:[{id:capability,kind:"capability",name:"Operator",status:"active",layer:"core",parent:null,summary:"Operator",domain:"runtime",namespace:null,mount:null}],relations:[],flows:[],flow_evidence:[],sizes:{state:"unavailable",reason:"git_read_failed"},dependencies:{state:"ok",edges:[]},layer_order:{state:"ok",layers:["core"]},layers:{
+        changes:{state:"unavailable",reason:"history_starts_today"},violations:{debt:{state:"ok",items:[]},flows:{state:"ok",selectors:0,proven:0,unproven:0,used_unproven:0,evidence:[],unprovable:[]},anchors:{state:"ok",citations:0,nodes:[]},dependencies:{state:"ok",edges:[]},layer_direction:{state:"ok",imports:0,edges:[]}},
+        worktree_constraints:{measurement:{state:"unavailable",reason:"constraints_pending"},baseline:null,findings:[],other_violations:0},pull_requests:{state:"ok",observed_at:"2026-12-27T09:00:00.000Z",pull_requests:[]},tests:{state:"unavailable",reason:"no_daily_run"},decisions:{state:"ok",items:[]}}};
+    const writes: string[]=[], oldRepairWrites:string[]=[];
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,replies:{[`repositories/${FIRST}/architecture/map`]:map,[`repositories/${FIRST}/architecture/drift`]:packet},nativeWrite:(path)=>{
+      if(path.includes("/architecture/repairs")) oldRepairWrites.push(path);
+      if(!path.includes("/pm-chat/"))return null;
+      writes.push(path);
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}},approvals:[]})};
+      return {status:503,body:"{}"};
+    }});
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","Existing draft");
+    await app.press("id:nav-item-architecture");
+    await app.waitFor(`id:arch-drift-ask-pm-${finding.id}`);
+    await app.press(`id:arch-drift-ask-pm-${finding.id}`);
+    await app.waitFor("id:architecture-pm-draft-pending");
+    expect(app.value("id:pm-input")).toBe("Existing draft");
+    expect(writes.filter(path=>path.endsWith("/messages"))).toHaveLength(0);
+    await app.clear("id:pm-input");
+    await app.press(`text:${zh("architecture.steward.useDraft")}`);
+    expect(app.value("id:pm-input")).toContain(finding.id);
+    expect(app.value("id:pm-input")).toContain(digest);
+    expect(writes.filter(path=>path.endsWith("/messages"))).toHaveLength(0);
+    expect(writes.every(path=>path.includes(FIRST))).toBe(true);
+    expect(oldRepairWrites).toEqual([]);
   });
 
 });

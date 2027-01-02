@@ -1,8 +1,7 @@
 // Strict, browser-safe decoder for GET /api/v1/setup. Exact keys, closed
 // vocabularies. Machine-state text must already be a fixed point of
 // `publicAgentConfigText`, so no absolute-path-looking text and no credential
-// carrier survives decoding. Package-owned text (catalog summaries, fleet
-// frontmatter) is public: it is a bounded plain string with no control
+// carrier survives decoding. Package-owned text (catalog summaries) is public: it is a bounded plain string with no control
 // characters and no absolute-path-looking token.
 
 import { decodeSetupNativeTools, unknownNativeTools } from './native-tools';
@@ -21,18 +20,18 @@ import {
   SETUP_REASONS,
   SETUP_SNAPSHOT_STATUSES,
   type SetupReason,
-  type SetupSnapshotV3,
+  type SetupSnapshotV4,
 } from './types';
 import { SKILL_PROJECTION_STATES } from '../skill-surface/projection-state';
 
-export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV3 {
+export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV4 {
   return {
     projection_version: SETUP_PROJECTION, status: 'unavailable', reason, collected_at: null,
-    setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null, fleet: [],
+    setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null,
   };
 }
 
-export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
+export function decodeSetupSnapshot(value: unknown): SetupSnapshotV4 {
   const fail = (what: string): never => { throw new Error(`setup projection invalid: ${what}`); };
   const { obj, nullable, oneOf, bool, count, array } = decodeReaders(fail);
   // Public text must already be redacted: redaction is idempotent on safe text.
@@ -53,7 +52,7 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
   };
 
   const v = obj(value, ['projection_version', 'status', 'reason', 'collected_at', 'setup_status', 'summary', 'checks',
-    'hosts', 'skills', 'skill_roots', 'native_tools', 'install_selection', 'hooks', 'hook_usage', 'fleet'], 'snapshot');
+    'hosts', 'skills', 'skill_roots', 'native_tools', 'install_selection', 'hooks', 'hook_usage'], 'snapshot');
   if (v.projection_version !== SETUP_PROJECTION) fail('projection_version');
   const status = oneOf(v.status, SETUP_SNAPSHOT_STATUSES, 'status');
   const reason = nullable(v.reason, x => oneOf(x, SETUP_REASONS, 'reason'));
@@ -208,22 +207,9 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
     return u;
   });
 
-  const roles = new Set<string>();
-  for (const raw of array(v.fleet, 'fleet')) {
-    const r = obj(raw, ['name', 'description', 'model', 'effort', 'hosts'], 'fleet role');
-    const name = id(r.name, 'role name');
-    if (roles.has(name)) fail('duplicate role');
-    roles.add(name);
-    nullable(r.description, x => packageText(x, 'role description'));
-    nullable(r.model, x => packageScalar(x, 'role model'));
-    nullable(r.effort, x => packageScalar(x, 'role effort'));
-    perHost(r.hosts, x => nullable(x, y => oneOf(y, ['installed', 'missing'], 'role host')), 'role hosts');
-    if ((r.hosts as Record<string, unknown>).pi !== null) fail('pi has no fleet roles');
-  }
-
   if (!hasData && ((v.checks as unknown[]).length || (v.skills as unknown[]).length
-    || (v.hooks as unknown[]).length || hookUsage !== null || (v.fleet as unknown[]).length)) {
+    || (v.hooks as unknown[]).length || hookUsage !== null)) {
     fail('unavailable snapshot carries data');
   }
-  return v as unknown as SetupSnapshotV3;
+  return v as unknown as SetupSnapshotV4;
 }

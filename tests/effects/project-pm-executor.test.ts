@@ -107,7 +107,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
       operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
     const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
@@ -135,11 +135,6 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       const ok = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
       if (command === 'gh' && argv[0] === 'api') {
         const target = argv[1]!;
-        if (argv.includes('repos/fixture/private/issues/4242')) {
-          world.capacityReads++;
-          expect(argv).toEqual(['api', '--hostname', 'github.com', 'repos/fixture/private/issues/4242']);
-          return world.capacityBody === null ? { ok: false, code: 'failed' } : ok({ number: 4242, state: 'open', body: world.capacityBody });
-        }
         if(continuationMode&&argv[1]==='--method'&&argv[2]==='GET'){
           const route=argv[3]!;
           if(route==='repos/example/pm/pulls/12')return ok({number:12,state:'open',draft:false,url:`${repo}/pull/12`,body:'Closes #7',

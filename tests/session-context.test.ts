@@ -326,7 +326,7 @@ describe("SessionStart host envelope", () => {
 describe("orchestrator card", () => {
   const HOSTS = ["claude", "codex", "pi", "antigravity"] as const;
   const AGY_TOOLS = ["gh", "mcp", "net", "read", "shell", "tasks"] as const;
-  const agyConfig = { runtime: "agy", model: null, effort: null, advisor_model: null, tools: AGY_TOOLS, fleet: [] } as const;
+  const agyConfig = { runtime: "agy", model: null, effort: null, advisor_model: null, tools: AGY_TOOLS } as const;
   const repository = String(9_500_000_000 + process.pid);
   const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
   const address=historicalOrchestratorAddress(repository);
@@ -381,7 +381,7 @@ describe("orchestrator card", () => {
   test("orchestrator brief generation fails closed across all runtimes", () => {
     for (const runtime of ["claude", "codex", "pi", "agy"] as const) {
       expect(() => buildSeatLaunch(
-        "orchestrator" as never, { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
+        "orchestrator" as never, { ...agyConfig, runtime, model: "opus" }, "seats", { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
       )).toThrow("Retired or unknown seat cannot launch.");
     }
   });

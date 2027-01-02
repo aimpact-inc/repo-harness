@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { getJson, type OperatorStore } from "../api/client";
 import { decodeProjectTools, projectToolsPath, type ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import { createSnapshotLoader, PENDING_READ_MS } from "../api/observation";
@@ -9,6 +9,8 @@ import { BoardPage } from "../features/board/BoardPage";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { ConversationPage } from "../features/conversation/ConversationPage";
+import { ProjectThreadsPane } from "../features/conversation/ProjectThreadsPane";
+import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { PmChatPanel } from "../features/direction/PmChat";
@@ -24,7 +26,7 @@ import type { QuestionFeedView } from "../features/questions/question-feed";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { t } from "../i18n";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui";
+import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ResizablePanel, ResizablePanelGroup } from "../ui";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -112,6 +114,11 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
 
   // The entry of the whiteboard that the architecture map shows, for the repository that has it.
   const planned = signal<{ readonly repositoryId: string; readonly plan: EntryPlan } | null>(null);
+  const driftHandoff = signal<{ readonly origin: string; readonly repositoryId: string; readonly text: string } | null>(null);
+  effect(() => {
+    const handoff = driftHandoff();
+    if (handoff && (handoff.origin !== props.origin || handoff.repositoryId !== selectedRepository()?.id)) driftHandoff.set(null);
+  });
   const plan = () => (planned()?.repositoryId === props.store.selectedRepoId() ? planned()!.plan : null);
 
   const setupPending = computed(() => {
@@ -161,6 +168,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={props.origin}
             refreshTick={props.store.refreshTick()}
             questions={props.questions}
+            home={props.home}
             onOpen={props.store.navigate}
           />
         </If>
@@ -220,10 +228,43 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           {(repository) => <ProjectPmScope origin={props.origin!} repositoryId={repository().id}
             render={pm=>{
               const current=()=>workspace()==="whiteboard"&&props.origin===pm.origin&&selectedRepository()?.id===pm.repositoryId;
+              const matchedHandoff = () => {
+                const handoff = driftHandoff();
+                return handoff?.origin === pm.origin && handoff.repositoryId === pm.repositoryId ? handoff : null;
+              };
+              const useHandoff = () => {
+                const handoff = matchedHandoff();
+                if (handoff && props.origin === pm.origin && selectedRepository()?.id === pm.repositoryId && pm.chat.offerDraft(handoff.text)) driftHandoff.set(null);
+              };
+              // One attempted prefill after the explicit navigation. Existing drafts/quotes stay untouched.
+              useHandoff();
               return <>
                 <If when={workspace()==="pm"}>
                   <View testID="project-pm-page" class="flex-1 min-h-0 p-4">
-                    <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                    <ResizablePanelGroup testID="project-pm-panes" class="min-h-0 flex-1"
+                      handleAccessibilityLabel={t("conversation.resize")}>
+                      <ResizablePanel minSize={280} class="min-h-0 pr-4">
+                        <If when={matchedHandoff()}>
+                          <View class="gap-2" testID="architecture-pm-draft-pending">
+                            <Text class="text-sm text-muted-foreground">{t("architecture.steward.draftPending")}</Text>
+                            <Button onPress={useHandoff}>{t("architecture.steward.useDraft")}</Button>
+                            <Button variant="outline" onPress={() => driftHandoff.set(null)}>{t("architecture.steward.dismissDraft")}</Button>
+                          </View>
+                        </If>
+                        <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                      </ResizablePanel>
+                      <ResizablePanel minSize={280} class="min-h-0 pl-4">
+                        <If when={props.store.code() === null}>
+                          <ProjectThreadsPane repositoryId={pm.repositoryId} facts={props.threads}
+                            activity={props.store.devActivity()} questions={props.questions}
+                            onCode={props.store.setCode}
+                            onQuote={(who,text) => pm.chat.setDraft(
+                              [pm.chat.draft(), `> ${who}: ${opening(text,200)}`].filter(Boolean).join("\n\n")
+                            )}
+                            onOpenPage={item => props.store.navigate({workspace:"pages",module:null,item})}/>
+                        </If>
+                      </ResizablePanel>
+                    </ResizablePanelGroup>
                   </View>
                 </If>
                 <If when={workspace()==="whiteboard"}>
@@ -280,6 +321,12 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             refreshGeneration={props.store.refreshTick()}
             plan={plan()}
             onPlanEnd={() => planned.set(null)}
+            onAskPm={input => {
+              if (props.origin !== input.origin || selectedRepository()?.id !== input.repositoryId || workspace() !== "architecture") return;
+              driftHandoff.set({ origin: input.origin, repositoryId: input.repositoryId,
+                text: `Investigate architecture drift ${input.findingId} at observed packet ${input.packetDigest}. Recheck this exact finding using read_architecture_drift; if still current, propose the minimal evidence-backed fix and ordinary issue/worktree plan. Do not dispatch work until I approve the proposal. The observation is not permission to bypass review.` });
+              props.store.navigate({ workspace: "pm", module: null, item: null });
+            }}
             onBoard={() => props.store.navigate({ workspace: "whiteboard", module: null, item: plan()?.id ?? null })}
           />
         </If>
