@@ -136,6 +136,7 @@ describe("Open repository", () => {
       await app.waitFor("id:new-project-create-local");
       expect(app.shows("id:new-project-plans")).toBe(false);
       expect(app.texts().some(text=>text.startsWith("rh run init-project"))).toBe(false);
+      await app.clear("id:new-project-name");
       await app.type("id:new-project-name", "fresh-app");
       await app.press("id:new-project-create-local");
       await app.waitFor("id:project-pm-page");

@@ -33,7 +33,6 @@ export function mailboxThreadRef(repositoryRegistrationId:string, rawThreadId:st
  */
 export const MAILBOX_SUPERVISOR_SENDER = 'supervisor';
 export const MAILBOX_FEEDBACK_SENDER = 'desktop-feedback';
-export const MAILBOX_FEEDBACK_MAX_BYTES = 4096;
 
 /** The conversation reader excludes these inbox prefixes from visible user text. */
 export const MAILBOX_INBOX_SOURCE = {
@@ -94,7 +93,7 @@ export type MailboxOperation =
   /** `sender` is null for mail from outside a seat. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
-  | { readonly kind: 'conversation_feedback' | 'conversation_reports'; readonly recipient: MailboxSeatBinding }
+  | { readonly kind: 'conversation_reports'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'manage_pm_inputs' | 'grant_bbs_home' | 'grant_conversation' };
 
@@ -135,7 +134,6 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'conversation_roster':
       return binding.kind === 'conversation' && binding.repository_id === operation.repository_id
         ? null : 'mail_scope_denied';
-    case 'conversation_feedback':
     case 'conversation_reports':
       return binding.kind === 'conversation' && binding.repository_id === operation.recipient.repository_id
         && operation.recipient.role === 'orchestrator' && operation.recipient.thread_id === ORCHESTRATOR_THREAD_ID
