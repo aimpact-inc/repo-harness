@@ -1,4 +1,4 @@
-import { Scroll, signal, View } from "nsh";
+import { Scroll, signal, untracked, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { BOARD_REPLAY_LOCATION, boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
@@ -12,10 +12,12 @@ export interface HomePageProps {
   readonly repositories: readonly OperatorRepositoryV1[];
   /** The address of the local service, or null while it has none. */
   readonly origin: string | null;
+  /** The moment of the replay to open at, in milliseconds. Null is at rest. */
+  readonly start: number | null;
   readonly onAddProject?: () => void;
   readonly onNavigate: (next: WorkspaceLocation) => void;
   /** A press on a building. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string) => void;
+  readonly onOpenProject: (id: string, at: number | null) => void;
 }
 
 async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {
@@ -31,7 +33,7 @@ async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer>
 
 export function HomePage(props: HomePageProps) {
   const board = (id: string) => props.onNavigate(boardRepositoryLocation(id));
-  const feed = createHomeDayFeed(() => props.origin);
+  const feed = createHomeDayFeed(() => props.origin, untracked(() => props.start));
   const room = signal({ width: 0, height: 0 });
   const side = () => (room().width < 1000 ? 48 : 64);
 
@@ -43,6 +45,7 @@ export function HomePage(props: HomePageProps) {
             view={props.view}
             day={{ read: feed.read(), earlier: feed.earlier(), showsEarlier: feed.showsEarlier(), todayIsEmpty: feed.todayIsEmpty() }}
             width={room().width - side()} height={room().height} now={Date.now()}
+            start={props.start}
             onPickDay={feed.pick}
             onAddProject={props.onAddProject}
             onOpenProject={props.onOpenProject}

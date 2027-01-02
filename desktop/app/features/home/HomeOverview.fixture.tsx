@@ -44,6 +44,7 @@ mount(() => (
         onOpenWait={(wait) => last.set(`open:${wait.id}`)}
         onOpenReplay={() => last.set("replay")}
         onPickDay={day => last.set(`day:${day}`)}
+        start={null}
         onOpenProject={id => last.set(`project:${id}`)}
       />
       <Text testID="home-overview-last" class="text-foreground">{last()}</Text>

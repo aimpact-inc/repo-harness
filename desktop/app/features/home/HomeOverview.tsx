@@ -18,7 +18,7 @@ export interface HomeOverviewActions {
   /** The page with every step of every pull request. */
   readonly onOpenReplay: () => void;
   /** A building opens its project. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string) => void;
+  readonly onOpenProject: (id: string, at: number | null) => void;
   /** Adds the first project. Without it, the page names the command. */
   readonly onAddProject?: () => void;
   /** An ordinary question answered on its row. The service still decides: the row says answered only when it did. */
@@ -229,6 +229,8 @@ export function HomeOverview(props: {
   readonly width: number;
   readonly height: number;
   readonly now: number;
+  /** The moment of the replay to open at, or null at rest. */
+  readonly start: number | null;
 } & HomeOverviewActions) {
   const presses = createWaitPresses(props);
   const problem = () => (props.view.gap?.kind === "problem" ? props.view.gap : null);
@@ -313,7 +315,7 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={id => { if (id) props.onOpenProject(id); }} />
+            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} start={props.start} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
           )}</If>
           <If when={!empty()}>
             <View class="flex-row items-center justify-between gap-3">

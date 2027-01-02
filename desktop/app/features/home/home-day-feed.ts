@@ -19,14 +19,18 @@ export interface HomeDayFeed {
   readonly todayIsEmpty: Accessor<boolean>;
 }
 
-/** The recorded day of all projects. `origin` is null while the local service has no address. */
-export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed {
+/** The recorded day of all projects. `origin` is null while the local service has no address. `start` is a moment of the day to open, if that day can show. */
+export function createHomeDayFeed(origin: Accessor<string | null>, start: number | null): HomeDayFeed {
+  const opening = start === null ? null : localDay(start);
   const days = signal<ReadonlyMap<string, FactoryDayV1>>(new Map());
   const failed = signal(false);
+  const earlierFailed = signal(false);
   const today = signal(localDay(Date.now()));
-  const chosen = signal<"today" | "earlier" | null>(null);
+  // A linked historical day is explicit even when it is not the newest day with records.
+  const linked = opening !== null && opening < today() ? opening : null;
+  const chosen = signal<"today" | "earlier" | null>(opening === null ? null : linked === null ? "today" : "earlier");
   const current = computed(() => days().get(today()) ?? null);
-  const earlier = computed(() => current()?.previous ?? null);
+  const earlier = computed(() => linked ?? current()?.previous ?? null);
   const todayIsEmpty = computed(() => current() !== null && !hasRecords(current()!));
   const showsEarlier = computed(() => earlier() !== null && (chosen() === null ? todayIsEmpty() : chosen() === "earlier"));
 
@@ -34,6 +38,7 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
     const address = origin();
     days.set(new Map());
     failed.set(false);
+    earlierFailed.set(false);
     if (address === null) return;
     const ended = new AbortController();
     const etags = new Map<string, string | null>();
@@ -45,6 +50,7 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
       if (answer.status !== 200) return null;
       try {
         const day = decodeFactoryDay(answer.body);
+        if (day.date !== date) return null;
         etags.set(date, answer.etag);
         days.update(map => new Map(map).set(date, day));
         return day;
@@ -52,13 +58,18 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
     };
     const run = async (): Promise<void> => {
       const date = localDay(Date.now());
-      if (date !== today()) { today.set(date); chosen.set(null); }
+      if (date !== today()) { today.set(date); if (linked === null) chosen.set(null); }
       const day = await ask(date);
       if (ended.signal.aborted) return;
       failed.set(day === null);
-      // New observations may contain late merges for an earlier day too.
-      // Revalidate it with the existing ETag without another GitHub read.
-      if (day?.previous != null) await ask(day.previous);
+      // Revalidate the requested historical day (or the newest earlier record) with the existing ETag.
+      // The explicit request never falls back to Today, even when that day cannot be read.
+      const previous = linked ?? day?.previous ?? null;
+      if (previous !== null) {
+        const recorded = await ask(previous);
+        if (ended.signal.aborted) return;
+        earlierFailed.set(recorded === null);
+      }
       if (!ended.signal.aborted) timer = setTimeout(() => void run(), POLL_MS);
     };
     void run();
@@ -69,7 +80,7 @@ export function createHomeDayFeed(origin: Accessor<string | null>): HomeDayFeed 
     if (origin() === null) return NONE;
     const day = showsEarlier() ? days().get(earlier()!) ?? null : current();
     if (day !== null) return { state: "ok", day, stopped: failed() && !showsEarlier() };
-    return failed() ? NONE : { state: "pending" };
+    return (showsEarlier() ? earlierFailed() : failed()) ? NONE : { state: "pending" };
   });
   return { read, earlier, showsEarlier, todayIsEmpty, pick: day => chosen.set(day) };
 }
