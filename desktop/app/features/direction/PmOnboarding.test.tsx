@@ -204,7 +204,7 @@ test("create local project chooses a parent, performs exactly one typed create, 
           return ok({repository_id:created,path:"/tmp/project-parent/my-app"});
         }
         expect(path).toBe(PATH+"/read");
-        return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:[]});
+        return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
       }
     }}});
   await app.waitFor("id:pm-onboard-create-project");

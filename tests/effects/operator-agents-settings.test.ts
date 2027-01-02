@@ -20,6 +20,7 @@ import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { repositoryCreateWriteRoute } from '../../src/effects/operator/repository-open-route';
 import { OPERATOR_PROJECT_CREATE_PATH, validLocalProjectName } from '../../src/core/operator/project-create';
+import { PM_DEFAULT_BRAIN_PATH, decodePmDefaultBrainDiscovery } from '../../src/core/operator/pm-default-brain';
 import { readSeatOverridesSettings, readSeatsSettings, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { readAgyInstallation } from '../../src/effects/board/host-catalog-reader';
@@ -32,7 +33,7 @@ import { decodeMachineLoadAnswer, decodeMachinesReport, OPERATOR_MACHINES_PATH }
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
-import { repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
+import { repoHarnessRepoIdFor, canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot } from '../../src/effects/repo-registry';
 import { renderGlobalRulesBlock, renderHarnessWorkflowBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { createOperatorLanguageSettings } from '../../src/cli/commands/operator-actions';
 import { reportingLanguageWriteRoute } from '../../src/effects/operator/language-settings-route';
@@ -60,6 +61,7 @@ interface Harness {
   readonly harnessHome: string;
   readonly configPath: string;
   readonly writeToken: string;
+  readonly env: NodeJS.ProcessEnv;
   cache: AgentRuntimesCacheV1;
 }
 
@@ -79,9 +81,10 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
     writeFileSync(configPath, typeof config === 'string' ? config : `${JSON.stringify(config, null, 2)}\n`);
   }
   const state: { cache: AgentRuntimesCacheV1 } = { cache: { status: 'ready', probe: PROBE } };
+  const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: harnessHome };
   const server = await startOperatorServer({
     port: 0,
-    env: { HOME: home, REPO_HARNESS_HOME: harnessHome },
+    env,
     language_settings: createOperatorLanguageSettings({ HOME: home, REPO_HARNESS_HOME: harnessHome }, sourceRoot),
     read_agent_runtimes: () => state.cache,
     read_quota: readQuota,
@@ -91,7 +94,7 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
     await server.close();
     for (const path of [home, harnessHome]) rmSync(path, { recursive: true, force: true });
   });
-  return Object.defineProperty({ server, home, harnessHome, configPath, writeToken: server.write_token } as Harness, 'cache', {
+  return Object.defineProperty({ server, home, harnessHome, configPath, writeToken: server.write_token, env } as Harness, 'cache', {
     get: () => state.cache, set: (value: AgentRuntimesCacheV1) => { state.cache = value; },
   });
 }
@@ -188,9 +191,30 @@ describe('local project create route', () => {
     expect(execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()).toBe('refs/heads/main');
     expect(execFileSync('git', ['remote'], { cwd: root, encoding: 'utf8' })).toBe('');
     expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
-    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name, access_mode: 'read_only' }]);
+    expect((await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories).toEqual([{ repository_id: id, display_name: name, access_mode: 'read_write' }]);
+    const auth=readRepoHarnessRegistryStrictSnapshot({env:h.env}).authorizationRevision;
+    expect(auth).toBeGreaterThan(0);
+    const pmRead=await fetch(h.server.url+PM_DEFAULT_BRAIN_PATH+'/read',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:'{}'});
+    expect(pmRead.status).toBe(200);
+    expect(decodePmDefaultBrainDiscovery(await pmRead.json())).toEqual({revision:'absent',brain:null,choices:[],runtimes:[]});
+    // Probe the actual native adapter with a fixture executable, not a fake HTTP inventory. No model prompt or quota use.
+    // Windows native Pi launch differs; its model-discovery adapter has separate platform coverage.
+    if(process.platform!=='win32'){
+      const bin=join(h.harnessHome,'pi');
+      writeFileSync(bin,"#!/bin/sh\nprintf '%s\\n' 'provider model context max-out thinking images' 'example model-1 100K 8K yes no'\n",{mode:0o755});
+      h.env.PATH=h.harnessHome;
+      try{
+        // This read exercises loadOarProcessBundle and the actual adapter listing.
+        const discovered=await fetch(h.server.url+PM_DEFAULT_BRAIN_PATH+'/read',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:'{"discover_brains":true}'});
+        expect(discovered.status).toBe(200);
+        const inventory=decodePmDefaultBrainDiscovery(await discovered.json());
+        expect(inventory.choices).toContainEqual({harness:'pi',model:'example/model-1',preferred:false});
+        expect(inventory.runtimes).toContainEqual({harness:'pi',installation:'installed',pm_connectable:true,seat_runtime:'pi',seat_models:['example/model-1']});
+      }finally{delete h.env.PATH;}
+    }
     writeFileSync(join(root, 'mine.txt'), 'keep');
     expect(await create(h, { parent, name }, requestId)).toEqual(response);
+    expect(readRepoHarnessRegistryStrictSnapshot({env:h.env}).authorizationRevision).toBe(auth);
     expect((await create(h, { parent, name })).body.error.code).toBe('repository_create_exists');
     expect(readFileSync(join(root, 'mine.txt'), 'utf8')).toBe('keep');
   });
@@ -211,6 +235,23 @@ describe('local project create route', () => {
     expect(readdirSync(existing)).toEqual(['mine.txt']);
     expect(readFileSync(join(parent, 'file'), 'utf8')).toBe('keep');
     expect(existsSync(join(h.harnessHome, 'registered-repos.json'))).toBe(false);
+  });
+  test('an existing read-only registration is not upgraded even if its folder is missing', async () => {
+    const h = await startHarness();
+    const parent=canonicalRepoPath(h.home), name='retired-local', root=join(parent,name);
+    mkdirSync(root);
+    execFileSync('git',['init','--quiet','--initial-branch=main'],{cwd:root});
+    mkdirSync(join(root,'.ai','harness'),{recursive:true});
+    writeFileSync(join(root,'.ai','harness','policy.json'),'{}');
+    const opened=await fetch(h.server.url+'/api/v1/repositories/open',{method:'POST',headers:{'content-type':'application/json','x-repo-harness-write-token':h.writeToken},body:JSON.stringify({request_id:randomUUID(),path:root})});
+    expect(opened.status).toBe(200);
+    const id=repoHarnessRepoIdFor(root);
+    const before=readRepoHarnessRegistryStrictSnapshot({env:h.env});
+    expect(before.repos.find(repo=>repo.id===id)?.accessMode).toBe('read_only');
+    rmSync(root,{recursive:true,force:true});
+    expect((await create(h,{parent,name})).body.error.code).toBe('repository_create_exists');
+    expect(existsSync(root)).toBe(false);
+    expect(readRepoHarnessRegistryStrictSnapshot({env:h.env})).toEqual(before);
   });
   test('a failed Git initialization keeps the new folder and does not pretend registration succeeded', async () => {
     const h = await startHarness();

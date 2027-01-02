@@ -10,10 +10,12 @@ import {
   canonicalRepoPath,
   repoHarnessCheckoutRejection,
   readRepoHarnessRegistryStrictSnapshot,
+  setRepoHarnessAccessMode,
   RepoHarnessRegistryStrictError,
   type RepoHarnessBackfillRejectionReason,
 } from '../repo-registry';
 import { runSetupProcess } from '../setup/collector';
+import { isSeatContext } from '../board/supervisor-start';
 import { OPERATOR_REGISTRY_ACTION } from './unavailable-responses';
 import type { OperatorWriteRoute } from './write-channel';
 import { operatorWriteError, OperatorWriteRefusal } from './write-run';
@@ -136,8 +138,11 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
       return {
         operation: 'repository_create', target: 'repository_registry', input: { parent, name },
         execute: async () => {
+          // An explicit native owner create authorizes writes only in the new checkout, never an existing registration.
+          if (isSeatContext(env ?? process.env)) throw new OperatorWriteRefusal(403, 'owner_required', 'Only the owner can create a writable project.', 'Create it through the desktop app.');
+          let prior;
           // Check the same registry authority before making any local change.
-          try { readRepoHarnessRegistryStrictSnapshot({ env }); }
+          try { prior = readRepoHarnessRegistryStrictSnapshot({ env }); }
           catch (error) {
             if (!(error instanceof RepoHarnessRegistryStrictError)) throw error;
             throw new OperatorWriteRefusal(503, 'registry_unavailable', 'The repository registry is unreadable.', OPERATOR_REGISTRY_ACTION);
@@ -150,6 +155,9 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
             throw new OperatorWriteRefusal(409, 'repository_create_parent', 'The chosen parent is not a readable directory.', 'Choose an existing parent folder.');
           }
           const root = join(directory, name);
+          // A missing directory can still have an old read-only registration. Do not recreate or change its authorization.
+          if (prior.repos.some(repo => process.platform === 'win32' ? repo.path.toLowerCase() === root.toLowerCase() : repo.path === root)) throw new OperatorWriteRefusal(409, 'repository_create_exists',
+            'This project path is already registered.', 'Choose another name or inspect the existing registration.');
           try {
             // No recursive mkdir and no existence-check race: EEXIST never modifies the existing child.
             mkdirSync(root);
@@ -164,6 +172,8 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
             'The new folder was retained. Open that folder to check its setup; repair Git first if initialization failed. Do not retry Create.',
           ) as unknown as JsonValue });
           try {
+            const createdRoot = canonicalRepoPath(root);
+            const createdIdentity = statSync(createdRoot, { bigint: true });
             // Use a local git init only, with no external template, remote, or selecting Git environment.
             const childEnv = Object.fromEntries(Object.entries(executionChildEnvironment({ ...process.env, ...env }))
               .filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
@@ -171,9 +181,22 @@ export function repositoryCreateWriteRoute(env: NodeJS.ProcessEnv | undefined, r
               cwd: root, env: childEnv, inheritEnv: false, timeoutMs: 3_000,
             });
             if (!git.ok) return incomplete('The project folder was created, but Git initialization did not complete.');
-            const setup = await setupRepository(root, env, registered);
+            const setup = await setupRepository(root, env, () => {});
             if (setup.status !== 200) return incomplete('The new local Git repository was created, but Repo Harness setup did not complete.');
-            return { status: 200, body: { ...setup.body as { repository_id: string }, path: root } };
+            const { repository_id: id } = setup.body as { repository_id: string };
+            const current = statSync(root, { bigint: true });
+            const registration = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(repo => repo.id === id);
+            if (canonicalRepoPath(root) !== createdRoot || current.dev !== createdIdentity.dev || current.ino !== createdIdentity.ino
+              || registration?.path !== createdRoot || prior.repos.some(repo => repo.id === id)) {
+              return incomplete('The project identity changed before local write access could be granted.');
+            }
+            const access = setRepoHarnessAccessMode(root, 'read_write', { env });
+            const observed = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(repo => repo.id === id);
+            if (!access.registered || observed?.path !== canonicalRepoPath(root) || observed.accessMode !== 'read_write') {
+              return incomplete('The project was created, but local write access could not be confirmed.');
+            }
+            registered(id);
+            return { status: 200, body: { repository_id: id, path: root } };
           } catch {
             // A partial write is not a refusal/no-op. Never remove the child or blindly replay it.
             return incomplete('The project folder was created, but its Git or Repo Harness setup could not be confirmed.');
