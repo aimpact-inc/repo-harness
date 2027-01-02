@@ -43,6 +43,8 @@ export interface AppControllerProps {
 
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
+  // A host can already be ready at startup. Start the local read before any registry effect.
+  const repositoryHydrated = props.skipNativeStart ? Promise.resolve() : store.hydrateRepository();
   const dock = signal<DockCommands | null>(null);
   const openedShell = signal<OpenedShell | null>(null);
   const rail = createRailCollapseController();
@@ -223,7 +225,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       rail.hydrate(),
     ]);
     // The first read of the repositories must not choose before the stored choice is known.
-    void store.hydrateRepository().then(() => {
+    void repositoryHydrated.then(() => {
       if (!disposed) launchHost();
     });
   }
