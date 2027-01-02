@@ -1,3 +1,6 @@
+import { decodeMachinesReport } from '../../src/core/operator/machines';
+import { createMachinesReader, createOperatorMachinesReader } from '../../src/effects/operator/machines';
+import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import type { PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -2082,6 +2085,41 @@ async function withService<T extends MailboxBbsPort = MailboxBbsPort>(
     process.umask(umask);
   }
 }
+
+test.skipIf(process.platform === 'win32')('owner machine load RPC shares the actual Supervisor PM observation, never probes for PM or exposes to a seat', async () => {
+  const daemon = makeDaemon();
+  const bin = join(daemon.home, 'bin'), count = join(daemon.home, 'machine-load-count');
+  mkdirSync(bin);
+  daemon.env.PATH = `${bin}:/bin:/usr/bin`;
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const fs = require('fs');
+process.stdin.once('data', chunk => {
+  const { id, method } = JSON.parse(String(chunk));
+  let result;
+  if (method === 'terminal.list') result = { terminals: [], machines: [{ name: 'mini', host: 'private-host', state: 'connected', version: '0.1.23' }] };
+  else if (method === 'machine.exec') {
+    fs.appendFileSync(${JSON.stringify(count)}, 'load\\n');
+    result = { stdout: Buffer.from('system linux\\ncores 16\\n').toString('base64'), stderr: '', code: 0, timed_out: false };
+  } else process.exit(1);
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n'); process.exit(0);
+});
+`, { mode: 0o755 });
+  await withService(daemon, { machineObservations: createMachinesReader(daemon.env) }, async service => {
+    const operator = createOperatorMachinesReader(daemon.env);
+    const pm = createPmResourcesReader(daemon.env, () => service.readMachineReport!().then(decodeMachinesReport));
+    expect((await pm(new AbortController().signal))?.machines?.herdr.machines[0]?.load).toBeNull();
+    expect(existsSync(count)).toBe(false);
+    expect((await operator.load('mini')).reading?.cores).toBe(16);
+    expect((await pm(new AbortController().signal))?.machines?.herdr.machines[0]?.load?.cores).toBe(16);
+    expect(readFileSync(count, 'utf8').trim().split('\n')).toEqual(['load']);
+    const worker = await register(daemon.paths.socketPath, daemon.supervisorKey(), {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
+    });
+    expect(await rpc(daemon.paths.socketPath, worker.key, { op: 'machine_report' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+    expect(await rpc(daemon.paths.socketPath, worker.key, { op: 'machine_load', name: 'mini' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+    expect(readFileSync(count, 'utf8').trim().split('\n')).toEqual(['load']);
+  });
+});
 
 const bbsRepo = { repository_id: '100', registration_id: 'registration-1' };
 const bbsOther = { repository_id: '101', registration_id: 'registration-2' };

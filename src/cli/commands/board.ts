@@ -1,3 +1,4 @@
+import type { MachineObservations } from '../../effects/board/mailbox-service';
 import type { SupervisorPmFactory, SupervisorPmBackgroundFactory } from '../../effects/board/mailbox-daemon';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
@@ -45,7 +46,7 @@ function guarded<T extends BoardOptions>(action: (options: T) => void | Promise<
 // Commander binds --parent and --json to the board command even when they follow a subcommand.
 export function buildBoardCommand(host: BoardReapHostPortsV1,
   notify?: OwnerDigestNotify,
-  supervisorHost: BoardReapHostPortsV1 = host, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory): Command {
+  supervisorHost: BoardReapHostPortsV1 = host, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory, createMachines?: (env: NodeJS.ProcessEnv) => Promise<MachineObservations>): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
     .option('--parent <number>', 'Parent issue number; board review also accepts <owner>/<repo>#<number>')
@@ -146,7 +147,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1,
       };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');
-      await runMailboxDaemon(process.env, {}, {
+      await runMailboxDaemon(process.env, { machineObservations: await createMachines?.(process.env) }, {
         initial, compose: supervisorComposition(supervisorHost),
       }, createPm, createPmBackground);
     })(command.optsWithGlobals<BoardOptions>()));

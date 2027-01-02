@@ -64,7 +64,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
     registration: { root, generation: 'one', writable: false } as ReturnType<ConversationPorts['registration']>,
-    targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
+    targets: [target], keyReads: 0, preparations: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
     /** The live shells of hc, with the labels and the directory of each. */
@@ -77,6 +77,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
   const ports: ConversationPorts = {
     registration: (_, id) => id === repo || id === other ? state.registration : null,
     supervisorKey: () => { state.keyReads++; return supervisor; },
+    prepareSupervisor: async () => { state.preparations++; },
     request: async (_, auth, request) => {
       state.calls.push({ key: auth, request });
       switch (request.op) {
@@ -182,6 +183,7 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   env[SEAT_ENV] = 'worker-opus-high';
   expect((await post('read', openRead)).status).toBe(403);
   expect(state.keyReads).toBe(0);
+  expect(state.preparations).toBe(0);
   expect(state.calls).toEqual([]);
 });
 
@@ -1220,4 +1222,33 @@ test.skipIf(process.platform === 'win32')('a fast fixed tool remains readable af
   expect([kills,dismissals]).toEqual([0,1]);
   expect(decodeOperatorConversation((await post('read',refreshRead)).data).shells).toEqual([]);
   expect([...state.shells.keys()]).toEqual(['t80','t81']);
+});
+
+test('a cold explicit Code/Threads open prepares the full existing Supervisor before a grant, never from refresh or invalid scope', async () => {
+  const {post,state,ports,calls}=fixture();
+  let ready=false, fail=true;
+  Object.assign(ports,{
+    prepareSupervisor:async (_env:NodeJS.ProcessEnv,signal:AbortSignal)=>{
+      state.preparations++; signal.throwIfAborted();
+      if(fail)throw new Error('not ready');
+      ready=true;
+    },
+    supervisorKey:()=>{state.keyReads++;return ready?supervisor:null;},
+  });
+  expect((await post('read',refreshRead)).status).toBe(403);
+  expect((await post('read',{...openRead,repository_id:'repo_cc00112233445566'})).status).toBe(403);
+  expect(state.preparations).toBe(0);
+  expect((await post('read',openRead)).status).toBe(503);
+  expect(state.keyReads).toBe(0);
+  expect(calls('grant_conversation')).toEqual([]);
+  fail=false;
+  expect((await post('read',openRead)).status).toBe(200);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(state.preparations).toBe(2);
+  expect(state.keyReads).toBe(1);
+  expect((await post('read',refreshRead)).status).toBe(200);
+  expect(state.preparations).toBe(2);
+  expect((await post('close')).status).toBe(200);
+  expect((await post('read',refreshRead)).status).toBe(403);
+  expect(state.preparations).toBe(2);
 });

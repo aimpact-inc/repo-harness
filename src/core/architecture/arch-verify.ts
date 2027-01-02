@@ -522,8 +522,8 @@ function buildDomainLookup(context: NativeContextExportV2): ReadonlyMap<string, 
 
 /**
  * Computes a deterministic semantic diff between two NativeContextExportV2 snapshots,
- * evaluating consumer impacts strictly against the baseline graph and determining
- * which Archimap boards require refresh.
+ * evaluating consumer impacts strictly against the baseline graph and identifying
+ * affected model components.
  */
 export function diffArchitectureSnapshots(
   baseline: NativeContextExportV2,

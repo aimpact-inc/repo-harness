@@ -1,3 +1,4 @@
+import { decodeMachinesReport } from '../../core/operator/machines';
 import { readLegacyPmHistoryEvidence } from './legacy-pm-history';
 import { verifyPmContinuation } from './pm-continuation';
 import { githubGet } from './github-read';
@@ -13,7 +14,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import { decodePmInputSettlement, type PmInputDistillation, type PmInputEffects, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
 import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { OPERATOR_DOCS_TREE_KIND, decodeDocsTree } from '../../core/operator/docs';
-import type { PmChatChange, PmChatTurnV1 } from '../../core/operator/pm-chat';
+import { pmChatToolAvailable, type PmChatToolScope, type PmChatChange, type PmChatTurnV1 } from '../../core/operator/pm-chat';
 import { readBoardText } from '../../core/operator/whiteboard';
 import { noteFingerprint, verifiedDuePmNote } from './pm-note-wake';
 import { ENVIRONMENT_CHAT_WITHHELD } from '../../core/security/chat-text';
@@ -40,6 +41,7 @@ import { pmToolTarget, readPmToolEffects } from './pm-tool-audit';
 import { createPmWorkRead } from './pm-work';
 import { pmWorkPorts } from './pm-work-ports';
 import { createWhiteboardStore } from './whiteboard-store';
+import { createPmResourcesReader } from './pm-resources';
 
 export interface ProjectPmExecutorOptions {
   readonly env: NodeJS.ProcessEnv;
@@ -54,6 +56,8 @@ export interface ProjectPmExecutorOptions {
   readonly answerPmQuestion?: (row:PmInputRow,registrationId:string,decision:LogicalQuestionDecision,signal:AbortSignal)=>Promise<LogicalQuestionAnswerReceipt|null>;
   readonly readPmBbs?: StartedMailboxService['readPmBbs'];
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
+  readonly read_resources?: ReturnType<typeof createPmResourcesReader>;
+  readonly readMachineReport?: StartedMailboxService['readMachineReport'];
   readonly run_process?: DevActivityProcessRunner;
   readonly recheck_work?: typeof recheckPmWorkFact;
   readonly run_brain?: PmBrainAdapter;
@@ -100,6 +104,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
   const run = options.run_process ?? runDevActivityProcess;
   const brain = options.run_brain ?? runPmBrain;
   const workPorts = options.work_ports ?? pmWorkPorts;
+  const readResources = options.read_resources ?? createPmResourcesReader(env, options.readMachineReport === undefined ? undefined : () => options.readMachineReport!().then(decodeMachinesReport));
   return async (row, signal, registrationId) => {
     if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
     let message: ReturnType<typeof decodePmChatMessage>;
@@ -309,10 +314,13 @@ ${body}`, quotes: [] };
           get:githubGet(ghChildEnv(env),run),verifyPrior:(proofs,proofSignal)=>options.verifyPmDispatchClaims!(row,registrationId,proofs,proofSignal)},
           AbortSignal.any([signal,checkSignal,AbortSignal.timeout(SOURCE_MS)])):Promise.resolve(null);
       const continuation=await readContinuation(signal);
+      const toolScope: PmChatToolScope = recovery ? 'recovery' : queuedGoal !== null ? 'goal'
+        : queuedNote === null && queuedWork === null && queuedMail === null ? 'ordinary' : continuation ? 'continuation' : 'background';
       const tools = pmChatTools({
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
         ...(continuation&&{continuation,verify_continuation:readContinuation}),
         github: () => callable() ? project.github : null,
+        read_resources: toolSignal => callable() ? readResources(AbortSignal.any([signal, toolSignal, AbortSignal.timeout(SOURCE_MS)])) : Promise.resolve(null),
         read_bbs: (since, toolSignal) => callable() && options.readPmBbs
           ? options.readPmBbs(row, registrationId, since, AbortSignal.any([signal, toolSignal, AbortSignal.timeout(SOURCE_MS)])) : Promise.resolve(null),
         docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
@@ -330,8 +338,7 @@ ${body}`, quotes: [] };
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture', 'read_architecture_drift','read_feature_tree'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift','read_feature_tree'].includes(tool.name)
-        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift','read_feature_tree',...(continuation?['review_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => pmChatToolAvailable(tool.name,toolScope)).map((tool): HostTool => {
         if(tool.name==='read_guide')return {...tool,handler:async (input,call)=>{
           if(input.id==='legacy-pm-recovery'&&!recovery)return refused('legacy_recovery_owner_prompt_required');
           const result=await tool.handler(input,call);

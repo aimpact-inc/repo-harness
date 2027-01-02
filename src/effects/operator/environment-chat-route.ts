@@ -31,21 +31,17 @@ export const OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE = new RegExp(`^\\/api\\/v1\
 
 export type EnvironmentChatFailure =
   | EnvironmentChatHostFailure
-  | 'runtime_not_enabled'
   | 'action_not_repairable'
-  | 'text_too_long'
-  | 'agents_config_unavailable';
+  | 'text_too_long';
 
 export const ENVIRONMENT_CHAT_REFUSALS: Readonly<Record<EnvironmentChatFailure, { readonly status: number; readonly message: string; readonly next_action: string }>> = Object.freeze({
   session_not_found: { status: 404, message: 'No environment chat session has this id.', next_action: 'Start a new environment chat.' },
   cleanup_unverified:{status:409,message:'The prior native cleanup could not be confirmed.',next_action:'Inspect the prior turn and its cleanup before continuing. No new process was started.'},
   turn_active: { status: 409, message: 'This environment chat session is running a turn.', next_action: 'Wait for the turn to end, or abort it, then send again with a new request_id.' },
   no_active_turn: { status: 409, message: 'This environment chat session is not running a turn.', next_action: 'Read the session view; there is nothing to abort.' },
-  runtime_not_enabled: { status: 422, message: 'The runtime is not enabled.', next_action: 'Enable the runtime under Hosts, or choose an enabled runtime.' },
-  runtime_not_restrictable: { status: 422, message: 'The environment chat cannot restrict this runtime to the rh tools, so it does not open it.', next_action: 'Choose Claude Code for the environment chat, or run the suggested command in a terminal.' },
+  runtime_not_restrictable: { status: 422, message: 'The environment chat cannot restrict this runtime to the rh tools, so it does not open it.', next_action: 'Environment repair currently supports Claude Code; other native adapters are not implemented.' },
   action_not_repairable: { status: 422, message: 'The action is not a needs_agent check of the current setup snapshot.', next_action: 'Refresh the Environment page, then use the fix button of a listed check.' },
   text_too_long: { status: 422, message: `The message is longer than ${ENVIRONMENT_CHAT_TEXT_MAX_CHARS} characters.`, next_action: 'Shorten the message, then send it with a new request_id.' },
-  agents_config_unavailable: { status: 503, message: 'The host config could not be read, so the enabled runtimes are unknown.', next_action: 'Check ~/.repo-harness/config.json, then retry.' },
   runtime_unavailable: { status: 503, message: 'The runtime did not open a session.', next_action: 'Check that the runtime is installed and signed in, then retry with a new request_id.' },
 });
 
@@ -70,8 +66,6 @@ async function hostCall<T>(run: () => Promise<T> | T): Promise<T> {
 
 export interface EnvironmentChatRouteInput {
   readonly host: () => EnvironmentChatHost;
-  /** The enabled runtimes of the host config; throws when the config cannot be read. */
-  readonly enabled_runtimes: () => readonly string[];
   /** The setup snapshot cache that the Environment page shows. */
   readonly read_setup: () => SetupSnapshotV4;
 }
@@ -90,9 +84,8 @@ export function environmentChatMessagesWriteRoute(input: EnvironmentChatRouteInp
         execute: async () => {
           if (environmentChatTextTooLong(request.text)) throw refusal('text_too_long');
           if (request.runtime !== null) {
-            let enabled: readonly string[];
-            try { enabled = input.enabled_runtimes(); } catch { throw refusal('agents_config_unavailable'); }
-            if (!enabled.includes(request.runtime)) throw refusal('runtime_not_enabled');
+            // This explicit repair action must work before RH agent configuration exists.
+            // Only the actual restricted native adapter can admit its own runtime.
             if (!isEnvironmentChatRuntimeId(request.runtime)) throw refusal('runtime_not_restrictable');
           }
           if (request.action_id !== null) {

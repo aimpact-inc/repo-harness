@@ -11,7 +11,7 @@ import { isRecord } from '../../core/evidence/is-record';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
 import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
 import type { FeatureTreeCache } from './feature-tree-collector';
-import type { PM_CHAT_TOOLS, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
+import type { PmDispatchToolName, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
 import { renderInstruction, renderIssueChange, type PmStatement } from '../../core/operator/pm-dispatch';
 import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
@@ -71,7 +71,7 @@ class Refusal extends Error {
   constructor(readonly code: string, readonly detail?: string) { super(code); }
 }
 
-type Name = Exclude<typeof PM_CHAT_TOOLS[number], 'read_board' | 'change_board' | 'read_issue' | 'search_issues' | 'list_documents' | 'read_document' | 'read_architecture' | 'read_architecture_drift' | 'read_feature_tree' | 'propose_feature_tree'>;
+type Name = PmDispatchToolName;
 
 const TITLE_MAX_CHARS = 256;
 const BODY_MAX_CHARS = 60_000;
@@ -108,7 +108,7 @@ const answer = (value: unknown) => JSON.stringify(value);
 /** `Affects:` and the notice name an issue once. */
 const unique = (numbers: readonly number[]) => [...new Set(numbers)];
 
-export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool & { readonly name: Name })[] {
+export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Name]: HostTool & { readonly name: N } } {
   const { get, write, ports } = context;
   const name = () => context.github() ?? (() => { throw new Refusal('github_unknown'); })();
   const itemUrl = (kind: 'issues' | 'pull', number: number) => `https://github.com/${name()}/${kind}/${number}`;
@@ -461,11 +461,11 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     ({ content: [{ type: 'text', text: answer({ refused: code, ...(detail === undefined || detail === '' ? {} : { detail }) }) }], isError: true });
   const number = { type: 'integer', minimum: 1 };
 
-  return [
-    tool('create_issue', 'Creates an issue in this repository. The body says the goal, the scope, what is out of scope and when it counts as done.', toolInput({
+  return {
+    create_issue: tool('create_issue', 'Creates an issue in this repository. The body says the goal, the scope, what is out of scope and when it counts as done.', toolInput({
       title: { type: 'string' }, body: { type: 'string', description: 'Markdown. It is as public as the repository.' }, ...labelInputs,
     }, ['title', 'body']), createIssue),
-    tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route, tier and optional feature ID. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
+    change_issue: tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route, tier and optional feature ID. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
       number,
       edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']), description: 'Each edit replaces one exact text, which occurs once in the body.' },
       why: { type: 'string', description: 'The reason of the edits, with the link to the decision.' },
@@ -473,14 +473,14 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       affects: { type: 'array', items: number, description: 'Other issues that the change concerns.' },
       ...labelInputs,
     }, ['number']), changeIssue),
-    tool('dispatch_issue', 'Starts a coding agent on one issue through rh, which selects the agent and its worktree. The instruction goes on the issue as a comment, and the worker reads it first.', toolInput({
+    dispatch_issue: tool('dispatch_issue', 'Starts a coding agent on one issue through rh, which selects the agent and its worktree. The instruction goes on the issue as a comment, and the worker reads it first.', toolInput({
       number,
       goal: statementInput('The part of the goal that this work serves.'),
       limits: { type: 'array', items: statementInput('A decided or a dropped entry of the whiteboard that limits this work.') },
       done_when: { type: 'array', minItems: 1, items: statementInput('One scenario that shows that the work is done.') },
       modules: { type: 'array', items: { type: 'string' }, description: 'The names of the modules that the work changes.' },
     }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
-    tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
-    tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
-  ];
+    stop_work: tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
+    review_pull_request: tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
+  };
 }

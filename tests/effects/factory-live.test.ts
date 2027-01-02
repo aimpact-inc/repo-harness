@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
@@ -74,14 +74,14 @@ test.skipIf(process.platform === 'win32')('one scoped hc snapshot closes the str
 });
 
 for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(`Factory PM observation follows the registered checkout configuration without provider reads (separate git-dir=${separate})`, async () => {
-  const { realpathSync, mkdirSync } = await import('node:fs');
+  const { realpathSync, mkdirSync, renameSync } = await import('node:fs');
   const { gitExecFileSync } = await import('../../src/effects/git/runner');
   const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
   const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
   const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
   const { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } = await import('../../src/effects/repo-registry');
   const { repoHarnessHome } = await import('../../src/effects/repo-harness-home');
-  const { projectFactoryHome } = await import('../../src/effects/board/factory-live');
+  const { projectFactoryHome, readFactoryPmCheckouts } = await import('../../src/effects/board/factory-live');
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-project-')));
   const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'),
     REPO_HARNESS_GH_BIN: join(home, 'nonexistent-gh') };
@@ -106,13 +106,62 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
       repository_id: '101', operator_repository_id, freshness: 'unknown', parents: [], active_assignments: null,
       unread: null, held_slots: null, open_issues: null, owner_waits: null, next_check_at: null };
     const bbs = { status: '', repositories: [card], owner_waits: [], recent_merges: [], next_check_at: null };
-    const read = () => projectFactoryHome(store, bbs, null, env, at).repositories[0]!.pm;
-    expect(read().state).toBe('unobserved');
+    const read = async () => projectFactoryHome(store, bbs, null, env, await readFactoryPmCheckouts(bbs, env, new AbortController().signal), at).repositories[0]!.pm;
+    expect((await read()).state).toBe('unobserved');
     writeFileSync(configPath, JSON.stringify({ pm }));
-    expect(read()).toEqual({ state: 'idle', observed_at: at });
+    expect(await read()).toEqual({ state: 'idle', observed_at: at });
     store.acceptPmInput({ repository_id: '101', pm_id: pm.pm_id, repo_key, config_revision: projectPmConfigRevision(pm) }, 'request', '{}', at);
-    expect(read().state).toBe('queued');
+    expect((await read()).state).toBe('queued');
     writeFileSync(configPath, JSON.stringify({ pm: { ...pm, repository_database_id: 202 } }));
-    expect(read()).toEqual({ state: 'unobserved', observed_at: null });
+    expect(await read()).toEqual({ state: 'unobserved', observed_at: null });
+    writeFileSync(configPath, JSON.stringify({ pm }));
+    const proof = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
+    expect(setRepoHarnessAccessMode(path, 'read_only', { env }).registered).toBe(true);
+    expect(projectFactoryHome(store, bbs, null, env, proof, at).repositories[0]!.pm.state).toBe('unobserved');
+    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    // Keep the former root allocated to make replacement deterministic even on filesystems
+    // that do not recycle inode numbers immediately. A same pathname is not an identity.
+    const beforeRebind = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
+    const former = join(home, 'former-project');
+    renameSync(path, former);
+    gitExecFileSync(['init', '-q', path], { env });
+    expect(projectFactoryHome(store, bbs, null, env, beforeRebind, at).repositories[0]!.pm.state).toBe('unobserved');
+    rmSync(path, { recursive: true, force: true });
+    renameSync(former, path);
+    expect((await read()).state).toBe('queued');
+    const beforeDeletion = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
+    rmSync(path, { recursive: true, force: true });
+    expect(projectFactoryHome(store, bbs, null, env, beforeDeletion, at).repositories[0]!.pm.state).toBe('unobserved');
+    // A new root at the same registered pathname cannot inherit the previous proof.
+    gitExecFileSync(['init', '-q', path], { env });
+    expect(projectFactoryHome(store, bbs, null, env, beforeDeletion, at).repositories[0]!.pm.state).toBe('unobserved');
   } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform === 'win32')('Factory checkout probes yield the Supervisor loop and abort a pending Git child', async () => {
+  const { mkdirSync, realpathSync } = await import('node:fs');
+  const { repoHarnessRepoIdFor } = await import('../../src/effects/repo-registry');
+  const { readFactoryPmCheckouts } = await import('../../src/effects/board/factory-live');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-cancel-')));
+  try {
+    const path = join(home, 'project'), state = join(home, 'rh'), marker = join(home, 'started'), executable = join(home, 'git');
+    mkdirSync(join(path, '.git'), { recursive: true });
+    mkdirSync(state);
+    const id = repoHarnessRepoIdFor(path);
+    writeFileSync(join(state, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1,
+      repos: [{ id, path, accessMode: 'read_write', source: 'manual', registeredAt: at, lastSeenAt: at }] }));
+    writeFileSync(executable, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(marker)}, 'started');setInterval(()=>{},1000);\n`, { mode: 0o755 });
+    const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: state, REPO_HARNESS_GIT_BIN: executable };
+    const bbs = { status: '', repositories: [{ repository_id: '101', operator_repository_id: id, freshness: 'unknown' as const,
+      parents: [], active_assignments: null, unread: null, held_slots: null, open_issues: null, owner_waits: null, next_check_at: null }],
+      owner_waits: [], recent_merges: [], next_check_at: null };
+    const controller = new AbortController();
+    const pending = readFactoryPmCheckouts(bbs, env, controller.signal);
+    // This timer must be serviced while the child is still live, unlike a synchronous rev-parse.
+    const deadline = Date.now() + 1_000;
+    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(5);
+    expect(existsSync(marker)).toBe(true);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

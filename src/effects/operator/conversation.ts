@@ -3,6 +3,7 @@ import type { RepositoryOnboardingToolAction } from '../../core/operator/reposit
 import { onboardingToolCommand } from '../setup/repository-onboarding';
 import { mailboxThreadRef } from '../../core/board/mailbox';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { repository } from '../../core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID, sameMailboxSeatBinding } from '../../core/board/mailbox';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -15,7 +16,7 @@ import {
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
-import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
+import { ensureSupervisor, isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
 import { decodeLocalTerminal, HerdrCoreError, hcGetAsync, hcKillAsync, hcRmAsync, hcListAsync, hcOpenShellAsync, invokeHerdrApp, type HcTerminal } from '../terminal/herdr-core';
@@ -54,6 +55,7 @@ function registration(env: NodeJS.ProcessEnv, id: string): Registration | null {
 export interface ConversationPorts {
   readonly registration: typeof registration;
   readonly supervisorKey: typeof readSupervisorKey;
+  readonly prepareSupervisor: (env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<void>;
   readonly request: typeof mailboxClientRequestAsync;
   readonly readSession: typeof readConversationSession;
   readonly terminal: typeof hcGetAsync;
@@ -66,6 +68,9 @@ export interface ConversationPorts {
 
 const local: ConversationPorts = {
   registration, supervisorKey: readSupervisorKey, request: mailboxClientRequestAsync,
+  prepareSupervisor: (env, signal) => ensureSupervisor(env, {
+    cliArgv: [process.execPath, fileURLToPath(new URL('../../cli/index.ts', import.meta.url))], signal,
+  }),
   readSession: readConversationSession, terminal: hcGetAsync, app: invokeHerdrApp,
   listShells: hcListAsync, openShell: hcOpenShellAsync, endShell: hcKillAsync, dismissShell: hcRmAsync,
 };
@@ -259,7 +264,17 @@ export function createOperatorConversation(options: {
 
   async function acquire(view: View): Promise<Grant> {
     check(view);
-    const supervisor = ports.supervisorKey(env);
+    // Opening Code or Threads explicitly prepares the existing full Supervisor. The
+    // Desktop facade cannot launch board supervisor; refreshes never acquire a grant.
+    let supervisor: string | null;
+    try {
+      await ports.prepareSupervisor(env, view.controller.signal);
+      check(view);
+      supervisor = ports.supervisorKey(env);
+    } catch {
+      check(view);
+      throw unavailable();
+    }
     if (!supervisor) throw unavailable();
     const response = await ports.request(env, supervisor, { op: 'grant_conversation', operator_repository_id: view.id });
     if (!response.ok) throw noAccess();

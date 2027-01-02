@@ -1308,7 +1308,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
-import { existsSync as gitRunnerExistsSync } from 'node:fs';
+import { accessSync as gitRunnerAccessSync, constants as gitRunnerFsConstants, statSync as gitRunnerStatSync } from 'node:fs';
 import * as path from 'node:path';
 
 
@@ -1546,6 +1546,28 @@ export function resolveGitTimeout(explicit: number | undefined): number {
 const MACOS_GIT_SHIM = '/usr/bin/git';
 let cachedMacosRealGit: string | null | undefined;
 
+function executableFile(candidate: string): boolean {
+  try {
+    if (!gitRunnerStatSync(candidate).isFile()) return false;
+    gitRunnerAccessSync(candidate, gitRunnerFsConstants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
+/** This is only an optimization, not a replacement for native PATH lookup.
+ * Keep bare git whenever a preceding relative/empty entry could select a
+ * different executable in the child's cwd. Do not canonicalize custom symlinks. */
+function usesMacosGitShim(env: NodeJS.ProcessEnv | undefined): boolean {
+  const pathValue = env === undefined ? process.env.PATH : env.PATH;
+  if (pathValue === undefined) return false;
+  for (const directory of pathValue.split(':')) {
+    if (!path.isAbsolute(directory)) return false;
+    const candidate = directory.endsWith('/') ? directory + 'git' : directory + '/git';
+    if (executableFile(candidate)) return candidate === MACOS_GIT_SHIM;
+  }
+  return false;
+}
+
 /**
  * On macOS `/usr/bin/git` is an `xcrun` shim that forks `xcodebuild` on every
  * invocation. When bare `git` resolves specifically to `/usr/bin/git`, resolve
@@ -1554,8 +1576,7 @@ let cachedMacosRealGit: string | null | undefined;
  */
 function materializeGitExecutable(bin: string, env: NodeJS.ProcessEnv | undefined): string {
   if (process.platform !== 'darwin' || bin !== 'git') return bin;
-  const pathValue = env?.PATH ?? process.env.PATH ?? '';
-  if (Bun.which('git', { PATH: pathValue }) !== MACOS_GIT_SHIM) return bin;
+  if (!usesMacosGitShim(env)) return bin;
   if (cachedMacosRealGit === undefined) {
     try {
       const found = execFileSyncRaw('/usr/bin/xcrun', ['--find', 'git'], {
@@ -1563,7 +1584,7 @@ function materializeGitExecutable(bin: string, env: NodeJS.ProcessEnv | undefine
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 3_000,
       }).trim();
-      cachedMacosRealGit = found !== '' && found !== MACOS_GIT_SHIM && gitRunnerExistsSync(found) ? found : null;
+      cachedMacosRealGit = path.isAbsolute(found) && found !== MACOS_GIT_SHIM && executableFile(found) ? found : null;
     } catch {
       cachedMacosRealGit = null;
     }

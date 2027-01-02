@@ -1,4 +1,5 @@
-import { projectFactoryHome, readFactoryTerminals } from './factory-live';
+import { HC_MACHINE_NAME } from '../../core/terminal/herdr-machine-state';
+import { projectFactoryHome, readFactoryPmCheckouts, readFactoryTerminals } from './factory-live';
 import { previewLegacyPmCutover, attestLegacyPmCutover } from './pm-cutover';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
@@ -137,6 +138,7 @@ export type MailboxServiceErrorCode =
   | 'mail_slot_not_held'
   | 'mail_slot_release_unconfirmed'
   | 'mailbox_daemon_running'
+  | 'machines_observation_unavailable'
   | 'mail_service_error';
 
 export class MailboxServiceError extends Error {
@@ -195,6 +197,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   pmStopRequested(row: PmInputRow): boolean;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
   readPmHistory(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<PmThreadView | null>;
+  readonly readMachineReport?: MachineObservations['report'];
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
@@ -1198,10 +1201,13 @@ async function desktopRequest(
   }
   const source = request.op === 'factory_home' ? await readFactoryTerminals(env, signal) : null;
   signal.throwIfAborted();
-  // A factory snapshot waited on a local subprocess: recheck the verified grant after it.
-  if (request.op === 'factory_home' && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
+  // Read only local Git coordinates first; a PM document is read only after the
+  // same mandatory fresh BBS verification (including effective remotes).
+  const checkouts = request.op === 'factory_home'
+    ? await readFactoryPmCheckouts(access.port.home(repository_ids), env, signal) : null;
+  if (checkouts !== null && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
   const home = access.port.home(repository_ids);
-  const reply = request.op === 'factory_home' ? { ...home, factory: projectFactoryHome(store, home, source, env) } : home;
+  const reply = checkouts !== null ? { ...home, factory: projectFactoryHome(store, home, source, env, checkouts) } : home;
   if (!access.grantScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
   return reply;
 }
@@ -1210,12 +1216,24 @@ function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
   readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmHistoryEvidence:MailboxServiceOptions['readLegacyPmHistoryEvidence'],
   readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
+  machines: MachineObservations | undefined,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets, env);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'machine_report':
+    case 'machine_load': {
+      // These are owner-local observations, not seat/desktop grant or project data.
+      if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
+      assertExactFields(request, ...(op === 'machine_load' ? ['name'] : []));
+      if (!machines) throw new MailboxServiceError('machines_observation_unavailable');
+      if (op === 'machine_report') return machines.report();
+      const name = stringField(request, 'name');
+      if (!HC_MACHINE_NAME.test(name)) throw new MailboxServiceError('mail_request_invalid');
+      return machines.load(name);
+    }
     case 'pm_question_answer': {
       authorize(store,binding,{kind:'manage_pm_inputs'});
       assertExactFields(request,'registration_id','question_id','expected_sha256','decision');
@@ -1527,6 +1545,7 @@ function attachConnection(
   env: NodeJS.ProcessEnv,
   approvals: ReturnType<typeof createPmApprovalRelay>,
   readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
+  machines: MachineObservations | undefined,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -1603,7 +1622,7 @@ function attachConnection(
           startWatch(session, parsed);
           continue;
         }
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence,readPmDisplayScope);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence,readPmDisplayScope,machines);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1625,8 +1644,15 @@ function attachConnection(
 
 export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecord;
 
+// Composition-supplied optional Operator read surface. Payloads are interpreted
+// and validated by the Operator, never by the mailbox or its durable stores.
+export interface MachineObservations {
+  readonly report: () => Promise<unknown>;
+  readonly load: (name: string) => Promise<unknown>;
+}
 export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly bbs?: MailboxBbsPort;
+  readonly machineObservations?: MachineObservations;
   /** Advisory wake only after a durable PM request mutation has succeeded. */
   readonly onPmInputChanged?: (repositoryId: string) => void;
   readonly onPmSourceChanged?: () => void;
@@ -1697,6 +1723,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
   const readPmDisplayScope = createPmDisplayScopeReader(env);
+  const machines = options.machineObservations;
   const readPmWakeScope = createPmWakeScopeReader(env);
   let nextPmRetention = 0;
   const retirePmConversation = (active: MailboxStore) => {
@@ -1765,7 +1792,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_unknown_dispose' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
-      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope);
+      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope, machines);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
@@ -1810,6 +1837,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   const liveApprovals = approvalRelay!;
   return {
     paths,
+    readMachineReport: machines?.report,
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
     newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {

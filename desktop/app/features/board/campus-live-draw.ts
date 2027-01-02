@@ -17,10 +17,13 @@ export function liveCampusLayout(rows:readonly FactoryLiveRow[]) {
   return {layout:campusLayout(rows.length,loads),observed};
 }
 
+function frameHits(rows:readonly FactoryLiveRow[],layout:ReturnType<typeof campusLayout>,{scale,tx,ty}:ReturnType<typeof campusTransform>):CampusHit[] {
+  return layout.factories.map((site,i)=>({id:rows[i]!.repo.id,x:tx+site.x*scale,y:ty+(site.y-5)*scale,radius:58*scale}));
+}
+
 export function liveCampusHits(rows:readonly FactoryLiveRow[],width:number,height:number,zoom:number,pan:Point):CampusHit[] {
   const {layout}=liveCampusLayout(rows);
-  const {scale,tx,ty}=campusTransform(width,height,layout,zoom,pan);
-  return layout.factories.map((site,i)=>({id:rows[i]!.repo.id,x:tx+site.x*scale,y:ty+(site.y-5)*scale,radius:58*scale}));
+  return frameHits(rows,layout,campusTransform(width,height,layout,zoom,pan));
 }
 export function pickLiveCampus(hits:readonly CampusHit[],point:Point):string|null {
   return hits.filter(h=>Math.abs(point.x-h.x)<=h.radius && Math.abs(point.y-h.y)<=h.radius)
@@ -31,12 +34,15 @@ export function pickLiveCampus(hits:readonly CampusHit[],point:Point):string|nul
 export function drawLiveCampus(cx:CanvasRenderingContext2D,width:number,height:number,frame:{
   rows:readonly FactoryLiveRow[];zoom:number;pan:Point;density:number;
   labels:{home:string;other:string;unknown:string;pm:(state:string)=>string;workers:(count:number|null)=>string};
-}) {
+}):CampusHit[] {
   const {rows,labels}=frame;
   const {layout,observed}=liveCampusLayout(rows);
-  const {scale,tx,ty}=campusTransform(width,height,layout,frame.zoom,frame.pan);
+  const transform=campusTransform(width,height,layout,frame.zoom,frame.pan);
+  const {scale,tx,ty}=transform;
+  // Hit targets come from the same geometry and transform as the painted frame.
+  const hits=frameHits(rows,layout,transform);
   cx.fillStyle=c.night;cx.fillRect(0,0,width,height);
-  if(!rows.length||scale<=0)return;
+  if(!rows.length||scale<=0)return hits;
   cx.save();cx.translate(tx,ty);cx.scale(scale,scale);
   const {rect,tile,block,sprite,plate,route,path,windows,backdrop}=campusPainter(cx,{scale,tx,ty,density:frame.density,home:layout.home});
   backdrop(layout.width,layout.height);
@@ -87,4 +93,5 @@ export function drawLiveCampus(cx:CanvasRenderingContext2D,width:number,height:n
     plate((agent?platformName(agent):labels.other)+(jobs.length?` · ${jobs.length}`:""),site.x,site.y+site.radius+6,jobs.length?c.paper:c.steel);
   }
   cx.restore();
+  return hits;
 }
