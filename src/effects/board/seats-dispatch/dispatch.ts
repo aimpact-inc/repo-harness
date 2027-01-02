@@ -21,13 +21,15 @@ import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-di
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
 import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
+import { gitSpawnSync } from '../../git/runner';
 import { isPathInside } from '../../path-containment';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
-  planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
+  planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, runSeatWithoutApp, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
+import { HERDR_APP_LABEL, RH_LABEL } from '../../terminal/herdr-labels';
 import { runInternalHelper } from '../../runtime/helper-runner';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
@@ -90,6 +92,8 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly choice?: DispatchSeatChoiceV1;
   readonly earlyStart?: boolean;
+  /** `--as-machine`: the machine of the project PM asked for this start and knows this machine by this name. Its Herdr.app shows the seat in `space`. */
+  readonly machine?: { readonly name: string; readonly space: string | null } | null;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
   readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now' | 'claudeRepositoryRefusal'>>;
   readonly env?: NodeJS.ProcessEnv;
@@ -144,7 +148,7 @@ const claimModel = (seat: SeatId, model: string | null): string | null => (model
 type StartRoute = Extract<WorkerRouteV1, { id: WorkerSeatId }>;
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null, coordinator: string): string {
+function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null, coordinator: string, machine: string | null): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
@@ -154,6 +158,7 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
     `Runtime: ${launch.runtime}`,
     ...(model === null ? [] : [`Model: ${model}`]),
     ...(launch.harness === undefined ? [] : [`Harness: ${launch.harness}`]),
+    ...(machine === null ? [] : [`Machine: ${machine}`]),
     `Branch: ${branch}`,
     ...(bundle ? [renderBundleLine(unit.map(entry => entry.issue))] : []),
     bundle ? `Scope: issues ${issueList(unit)} as their bodies state them` : `Scope: issue #${decision.issue} as its body states it`,
@@ -218,12 +223,19 @@ export function discoverWorktreeModuleAdrPaths(worktreePath: string, modules: re
   return matchModuleAdrPaths(sources, modules);
 }
 
-function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[], repositoryId: string): string {
+/** How the worker reports. The mailbox is on the machine of the project PM, so a worker on another machine writes on its issue. */
+function reportRule(issue: number, repositoryId: string, machine: string | null): string {
+  if (machine !== null) {
+    return `report to the project PM when done or blocked with a comment: \`gh issue comment ${issue} --body '<message>'\`, with the first line \`repo-harness worker report\`. The project PM is on another machine than yours, so this replaces the \`rh mail send-pm\` command of your brief, which cannot reach it. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command.`;
+  }
+  return `report to the project PM with \`${seatReportCommand('report', repositoryId)}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`;
+}
+
+function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[], repositoryId: string, machine: string | null): string {
   const lead = unit[0]!;
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
-  const report = seatReportCommand('report', repositoryId);
-  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and report to the project PM with \`${report}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
+  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and ${reportRule(lead.issue, repositoryId, machine)} Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }
@@ -261,6 +273,8 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   /** The next entry of the list of the decision, without the seats whose provider refused the start. `startedSeats` has one entry for each unit that this run started. */
   readonly next?: (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>, startedSeats: readonly WorkerSeatId[]) => WorkerRouteV1;
   readonly parent_comments?: BoardCommentPageV1 | null;
+  /** The name of this machine on the machine of the project PM, when that one asked for the start; null on the PM's own machine. */
+  readonly machine?: string | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
   if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
@@ -306,7 +320,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!, context.machine ?? null)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
@@ -356,7 +370,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
         releaseClaims(ports, claims);
         throw error;
       }
-      const task = packet(unit, worktree.path, claims.map(claim => claim.url), context.repositoryId);
+      const task = packet(unit, worktree.path, claims.map(claim => claim.url), context.repositoryId, context.machine ?? null);
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
@@ -447,9 +461,14 @@ export async function readNextDispatch(input: DispatchRead): Promise<NextDispatc
 /** Plan the dispatch of one parent and, unless `dry_run`, execute it. */
 export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
   const env = input.env ?? process.env;
+  const machine = input.machine ?? null;
   const { parent, bodies } = await readParent(input);
   const repositoryId = String(readRepositoryId(input));
   const terminals = dispatchTerminals(input, repositoryId);
+  // Nobody works in this checkout, so its base can be old; `worktrees start` takes the base as it is here.
+  if (machine !== null && !input.dry_run && gitSpawnSync(['fetch', '--quiet', 'origin'], { cwd: input.repo_root, encoding: 'utf8' }).status !== 0) {
+    throw new BoardCollectError(`git fetch failed in ${input.repo_root} on ${machine.name}; nothing was started`);
+  }
   const { plan, configuration, probes, quota, next, fullThreads } = await prepareDispatch(input, parent, terminals);
   const { seats } = configuration;
   const subIssuesByNumber = new Map(parent.sub_issues.map(issue => [issue.number, issue] as const));
@@ -484,14 +503,18 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     model: seat => effectiveSeatConfig(seat, seats, quota)?.model ?? null,
     next,
     parent_comments: parent.parent.comments,
+    machine: machine?.name ?? null,
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
     readIssueDocument: input.ports?.readIssueDocument ?? defaultReadIssueDocument,
     ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
     ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),
-    resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
-    placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
+    // Herdr.app runs where the person is. Here the seat gets a terminal of the core, which Herdr.app reads over the machine connection.
+    resolveSpace: input.ports?.resolveSpace ?? (machine === null ? folder => resolveRepositorySpace(folder, { env }) : () => ({ id: machine.name, tabs: [] })),
+    placePane: input.ports?.placePane ?? (machine === null
+      ? placement => executeHerdrSeatPlacement(placement, { env })
+      : placement => runSeatWithoutApp(placement, { [RH_LABEL.repository]: repositoryId, ...(machine.space === null ? {} : { [HERDR_APP_LABEL.space]: machine.space }) }, { env })),
     claudeRepositoryRefusal: input.ports?.claudeRepositoryRefusal ?? (() => claudeRepositoryRefusal(input.repo_root, env)),
     launch: (seat, labels, cwd, routeClass) => input.launch(seat, labels, cwd, {
       probes,

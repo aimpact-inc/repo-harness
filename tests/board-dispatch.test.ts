@@ -787,6 +787,18 @@ test('execute starts the worktree, posts the claim, then opens the tab; a dry ru
   expect(dry.calls).toEqual([]);
 });
 
+test('a start for another machine names this machine in the claim and lets the worker report on its issue', async () => {
+  let body = '', task = '';
+  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; }, placePane: placement => { if (placement.command === 'tab.new') task = String(placement.args.task); } });
+  await executeDispatch(planOf(['route:deep']), { ...context, machine: 'box' }, run.base);
+  expect(body).toContain('\nMachine: box\n');
+  expect(issueClaim({ truncated: false, comments: [comment(body)] }, 1)).toMatchObject({ status: 'active', branch: 'feat/1' });
+  expect(task).toContain("gh issue comment 1 --body '<message>'");
+  await executeDispatch(planOf(['route:deep']), context, run.base);
+  expect(body).not.toContain('Machine:');
+  expect(task).toContain('rh mail send-pm');
+});
+
 test('dispatch writes the earliest active coordinator claim URL', async () => {
   const parent = read([issue(1)]);
   const newer = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');

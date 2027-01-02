@@ -8,6 +8,9 @@ import { readRepositoryId } from '../../../effects/board/github-reads';
 import { isWorkerSeat } from '../../../core/board/seats-settings';
 import { DispatchError, SeatTiersMissingError, type DispatchSeatChoiceV1, type DispatchSkipReason } from '../../../core/board/seats-dispatch/dispatch';
 import { runDispatch, type DispatchResultV1 } from '../../../effects/board/seats-dispatch/dispatch';
+import { dispatchOnMachine, registeredCheckout } from '../../../effects/board/seats-dispatch/machine-dispatch';
+import { HerdrCoreError } from '../../../effects/terminal/herdr-core';
+import { HC_MACHINE_NAME } from '../../../core/terminal/herdr-machine-state';
 import { seatLaunch, SeatProviderUnavailableError } from '../seats';
 import { recordLifecycleEvents, type LifecycleEvent } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { type BoardOptions, parentNumber, friction, seatEvent } from './board-snapshot';
@@ -61,26 +64,63 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
     .option('--seat <id>', 'Start this worker seat in place of the selected one, also outside the list of the task; the same gates apply (needs --issues and --reason)')
     .option('--reason <text>', 'Why the named seat takes the unit; the claim comment records it')
     .option('--early-start', 'Allow the plan unit selected by --issues to start before its blockers close')
-    .action(async (options: { dryRun?: boolean; issues?: string; seat?: string; reason?: string; earlyStart?: boolean }, command: Command) => {
+    .option('--machine <name|auto>', 'Start the unit on this Herdr machine (hc machine ls), or let rh choose: the machines with less than 10% free memory or 10 GiB free disk are out, a busy CPU goes last, then the most free memory wins (needs --issues). rh, the project and the logins of that machine do the work')
+    .option('--as-machine <name>', 'Set by --machine on the other machine: start the seat here without Herdr.app, and let it report on its issue')
+    .option('--repository <owner/name>', 'Use the registered checkout of this project in place of the current directory (needs --as-machine)')
+    .option('--space <id>', 'The Herdr.app space of the other machine that shows the seat (needs --as-machine)')
+    .action(async (options: { dryRun?: boolean; issues?: string; seat?: string; reason?: string; earlyStart?: boolean; machine?: string; asMachine?: string; repository?: string; space?: string }, command: Command) => {
       if (options.earlyStart && options.issues === undefined) command.error('--early-start requires --issues');
       if (options.seat !== undefined && (options.issues === undefined || options.reason === undefined) || options.reason !== undefined && options.seat === undefined) command.error('--seat requires --issues and --reason');
+      if (options.machine !== undefined && (options.issues === undefined || options.asMachine !== undefined)) command.error('--machine requires --issues and does not go with --as-machine');
+      if ((options.repository !== undefined || options.space !== undefined) && options.asMachine === undefined) command.error('--repository and --space require --as-machine');
+      for (const name of [options.machine, options.asMachine]) if (name !== undefined && !HC_MACHINE_NAME.test(name)) command.error(`${JSON.stringify(name)} is not a machine name of hc`);
+      const json = command.optsWithGlobals<BoardOptions>().json === true;
+      // Only `--repository` leaves the current directory, and then no other read may use it.
+      let repoRoot = process.cwd();
       try {
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
-        const result = await runDispatch({
-          repo_root: process.cwd(), parent, host, dry_run: options.dryRun === true,
-          bundle: options.issues === undefined ? null : bundleIssues(options.issues),
+        if (options.asMachine !== undefined && process.platform === 'win32') throw new DispatchError('rh starts no seat on Windows for another machine yet');
+        if (options.repository !== undefined) repoRoot = registeredCheckout(options.repository);
+        const bundle = options.issues === undefined ? null : bundleIssues(options.issues);
+        const dispatch = (dry_run: boolean) => runDispatch({
+          repo_root: repoRoot, parent, host, dry_run, bundle, machine: options.asMachine === undefined ? null : { name: options.asMachine, space: options.space ?? null },
           ...(options.seat === undefined ? {} : { choice: seatChoice(options.seat, options.reason!) }), earlyStart: options.earlyStart,
           launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
+        if (options.machine !== undefined) {
+          const other = await dispatchOnMachine({
+            repo_root: repoRoot, machine: options.machine, issues: bundle!, dry_run: options.dryRun === true,
+            args: ['--parent', String(parent), '--issues', options.issues!,
+              ...(options.seat === undefined ? [] : ['--seat', options.seat, '--reason', options.reason!]), ...(options.earlyStart ? ['--early-start'] : [])],
+            localRefusal: async () => {
+              try {
+                const { plan } = await dispatch(true);
+                return bundle!.every(issue => plan.decisions.some(decision => decision.issue === issue && decision.action === 'dispatch')) ? null : dispatchText({ plan, started: [] }).trim();
+              } catch (error) {
+                if (error instanceof DispatchError || error instanceof BoardCollectError || error instanceof SeatProviderUnavailableError) return error.message;
+                throw error;
+              }
+            },
+          });
+          if (other.machine !== null) {
+            const text = `${other.text}\nmachine: ${other.machine}\n`;
+            process.stdout.write(json ? `${JSON.stringify({ kind: 'repo-harness.dispatch-result', text, started: other.started, machine: other.machine })}\n` : text);
+            return;
+          }
+        }
+        const result = await dispatch(options.dryRun === true);
         const display = dispatchText(result);
-        if (command.optsWithGlobals<BoardOptions>().json === true) {
+        if (json) {
           // The existing result owns these operational receipts; do not expose local worktree paths.
-          process.stdout.write(JSON.stringify({ kind: 'repo-harness.dispatch-result', text: display, started: result.started.map(({ issue, seat, claim_url }) => ({ issue, seat, claim_url })) }) + '\n');
+          process.stdout.write(JSON.stringify({ kind: 'repo-harness.dispatch-result', text: display, started: result.started.map(({ issue, seat, claim_url }) => ({ issue, seat, claim_url })),
+            // The asking machine finds the Herdr.app space of this folder before it starts the seat.
+            ...(options.asMachine !== undefined && options.dryRun === true ? { checkout: repoRoot } : {}) }) + '\n');
         } else process.stdout.write(display);
-        if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
+        if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), dispatchEvents(result), process.env);
       } catch (error) {
-        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError)) throw error;
-        recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError
+          || options.machine !== undefined && error instanceof HerdrCoreError)) throw error;
+        recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
         process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message })}\n`);
         process.exitCode = 1;
       }

@@ -825,6 +825,22 @@ export async function hcMachinesAsync(options: HerdrCoreOptions = {}): Promise<H
   return { local_seats: seats.get(null) ?? 0, machines };
 }
 
+export interface HcMachineRun { readonly code: number; readonly stdout: string; readonly stderr: string }
+
+/** hc ends a command on another machine after at most this many seconds. */
+export const HC_MACHINE_EXEC_MAX_S = 600;
+
+/** `hc connect` `machine.exec`: run argv on a machine that this core has added, without a terminal, and wait for its end. */
+export async function hcMachineExecAsync(name: string, argv: readonly string[], timeoutS: number, options: HerdrCoreOptions = {}): Promise<HcMachineRun> {
+  if (!HC_MACHINE_NAME.test(name)) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, `invalid Herdr machine ${JSON.stringify(name)}`);
+  const result = connectResult(await runHcConnectRpcAsync(connectInput('machine.exec', { on: name, argv, timeout: timeoutS },
+    { ...options, timeoutMs: options.timeoutMs ?? (timeoutS + 5) * 1000 })));
+  if (result.timed_out === true) throw new HerdrCoreError('hc', 'timeout');
+  if (!isString(result.stdout) || !isString(result.stderr) || !Number.isSafeInteger(result.code)) throw invalidResponse('machine.exec has no code, stdout or stderr');
+  const text = (encoded: string) => Buffer.from(encoded, 'base64').toString('utf8');
+  return { code: result.code as number, stdout: text(result.stdout), stderr: text(result.stderr) };
+}
+
 /** A Windows machine needs 3 to 5 s, and its first answer after a pause was seen at 10 s. */
 const MACHINE_LOAD_TIMEOUT_S = 15;
 
@@ -834,14 +850,7 @@ const MACHINE_LOAD_TIMEOUT_S = 15;
  * once more: the first PowerShell after a long pause can do that, and the next one answers in 3 s.
  */
 export async function hcMachineLoadAsync(name: string, options: HerdrCoreOptions = {}): Promise<MachineLoad> {
-  if (!HC_MACHINE_NAME.test(name)) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, `invalid Herdr machine ${JSON.stringify(name)}`);
-  const exec = async (argv: readonly string[]): Promise<string> => {
-    const result = connectResult(await runHcConnectRpcAsync(connectInput('machine.exec', { on: name, argv, timeout: MACHINE_LOAD_TIMEOUT_S },
-      { ...options, timeoutMs: options.timeoutMs ?? (MACHINE_LOAD_TIMEOUT_S + 5) * 1000 })));
-    if (!isString(result.stdout)) throw invalidResponse('machine.exec has no stdout');
-    if (result.timed_out === true) throw new HerdrCoreError('hc', 'timeout');
-    return Buffer.from(result.stdout, 'base64').toString('utf8');
-  };
+  const exec = async (argv: readonly string[]): Promise<string> => (await hcMachineExecAsync(name, argv, MACHINE_LOAD_TIMEOUT_S, options)).stdout;
   const twice = (argv: readonly string[]): Promise<string> => exec(argv).catch((error: unknown) => {
     if (error instanceof HerdrCoreError && error.reason === 'timeout') return exec(argv);
     throw error;
