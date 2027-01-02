@@ -748,6 +748,27 @@ state: `supervisor_not_running`, `supervisor_key_unreadable`,
 means that no registered repository has an observed journal that the service can
 verify.
 
+### Desktop day of the factory
+
+The Desktop Home reads the day of all registered projects through
+`GET /api/v1/factory/day?date=YYYY-MM-DD`. The answer comes from records on this
+computer only: the changes between the saved Dev Activity snapshots, the recorded
+worker starts and the registry. The route never reads GitHub, and one request
+covers all projects.
+
+The snapshots come from the background reads of Dev Activity, which share the
+one GitHub pace of the app. Home adds no read to them, so a project without
+current work can be up to one hour behind.
+
+The Operator keeps the changes in
+`~/.repo-harness/operator/factory-record.json` for 8 days. A change has a time
+only when the two answers of GitHub around it are at most 90 minutes apart. Otherwise it
+changes the state of the work, and the day shows no moment for it. Checks and
+reviews are recorded from the first run of this version on. Merges of the last
+7 days come with the first snapshot. `previous` names the last earlier day with a
+record. `complete` is false when the last answer of GitHub for that project is
+missing, cut, or more than 90 minutes older than the end of the shown time.
+
 ### Desktop conversation
 
 In the native Desktop app, the sidebar label is `Conversation` in English and

@@ -199,7 +199,7 @@ describe("Sidebar", () => {
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:repository-list"));
     await app.press("id:nav-item-home");
-    await app.waitFor(`text:${zh("home.known", { count: 2 })}`);
+    await app.waitFor(`text:${zh("home.waits.known", { count: 2 })}`);
 
     // A registered repository without a card in the reply has an unknown count too.
     const partial = await openShell({
@@ -217,9 +217,8 @@ describe("Sidebar", () => {
     await app.waitUntil(() => dock.length > 0);
     for (const text of ["0", zh("console.repo.idle"), "private"]) expect(app.texts()).not.toContain(text);
     expect([...new Set(dock)]).toEqual(["?"]);
-    expect(app.shows("id:home-page")).toBe(false);
-    await app.press("id:nav-item-home");
     await app.waitFor("text:rh board supervisor");
+    expect(app.shows("id:home-page")).toBe(true);
   });
 
   test("the background read brings late pull requests, and Environment has the hc repair of lost terminals", async () => {
@@ -325,9 +324,10 @@ describe("Sidebar", () => {
     const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
     const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
     const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
-    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    // Progress also renders answer cards; it must consume the same app-owned read.
+    await app.press("id:nav-item-board");
     await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
-    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    await app.press("id:nav-item-home");await app.press("id:home-waits-more");await app.waitFor("text:Shared observed question");
     expect(reads()).toBe(1);
     await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
   });
@@ -447,7 +447,8 @@ describe("Sidebar", () => {
     await app.waitUntil(() => dock.at(-1) === "4");
     expect(says(app, "nav-item-chat", "4")).toBe(true);
     await app.press("id:nav-item-home");
-    expect(says(app, "home-stat-waits", "4")).toBe(true);
+    await app.waitFor(`text:${zh("home.waits.some", { count: 4 })}`);
+    await app.press("id:home-waits-more");
     // The board names a question before its text arrives. The notification waits for the text.
     await app.waitFor("text:Which server first?");
     expect(bodies()).toEqual([...announced, ["Repo Harness", "Which server first?\nrepo-harness-page · #215"]]);

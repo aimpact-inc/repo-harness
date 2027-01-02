@@ -85,13 +85,16 @@ export function campusPainter(cx:CanvasRenderingContext2D, frame:{scale:number;t
     for (const side of [-1, 1])
       for (let i = 0; i < 4; i++) rect(lit && i !== 2 ? c.warm : c.ground, x + side * (5 + i * 8) - 2, y - i * 4, 5, 6);
   }
+  /** The ground and its grid. The grid runs on to the edges of the canvas, also where the board ends before them. */
   function backdrop(boardWidth: number, boardHeight: number) {
   tile(boardWidth / 2, boardHeight / 2, Math.max(boardWidth / 4, boardHeight / 2), c.ground);
-  for (let i = -boardHeight; i < boardWidth + boardHeight; i += 52) {
+  const above = Math.max(0, Math.ceil(ty / scale / 26)) * 26, beside = Math.max(0, tx / scale);
+  const reach = boardHeight + above * 2;
+  for (let i = -Math.ceil((beside + reach * 2) / 52) * 52; i < boardWidth + beside + reach * 2; i += 52) {
     for (const slope of [-1, 1]) {
       cx.beginPath();
-      cx.moveTo(i, 0);
-      cx.lineTo(i + slope * boardHeight * 2, boardHeight);
+      cx.moveTo(i, -above);
+      cx.lineTo(i + slope * reach * 2, reach - above);
       cx.strokeStyle = c.grid;
       cx.lineWidth = 1;
       cx.stroke();

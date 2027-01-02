@@ -15,7 +15,7 @@ export interface LineCard extends DayCardV1 {
 }
 
 /** How many events happened at `at`. The cards change only when this number changes. */
-export function eventsUntil(day: BoardDayV1, at: number): number {
+export function eventsUntil(day: Pick<BoardDayV1, 'events'>, at: number): number {
   let low = 0, high = day.events.length;
   while (low < high) {
     const middle = (low + high) >> 1;
@@ -25,7 +25,7 @@ export function eventsUntil(day: BoardDayV1, at: number): number {
 }
 
 /** The cards of the Line after the first `count` events: blocked cards first, then the newest change. A pull request that merged before the day or closed without a merge has no card. */
-export function dayLine(day: BoardDayV1, count: number): readonly LineCard[] {
+export function dayLine(day: Pick<BoardDayV1, 'events' | 'pull_requests'>, count: number): readonly LineCard[] {
   const events = day.events.slice(0, count);
   const last = events.at(-1);
   if (last === undefined) return [];

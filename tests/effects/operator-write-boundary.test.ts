@@ -109,6 +109,7 @@ describe('operator structural write boundary', () => {
       'health',
       'runtime_status',
       'dev_activity',
+      'factory_day',
       'repositories',
       'home_bbs',
       'conversation_read',

@@ -46,6 +46,9 @@ export const DEFAULT_LOCATION: WorkspaceLocation = {
   item: null,
 };
 
+/** The page that the app opens on: what the day came to and what waits for the owner. */
+export const START_LOCATION: WorkspaceLocation = { workspace: "home", module: null, item: null };
+
 export interface BoardPlace {
   readonly repository_id: string;
   readonly parent: number;
