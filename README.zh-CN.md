@@ -9,7 +9,7 @@
 [![最新版本](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#快速开始)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#支持的-agent)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#支持的-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -108,10 +108,8 @@ PM 会先读项目，告诉你已经有什么，只问那些需要你定的事�
 | **Codex** | 可以 | 可以 | 用户级 hooks 和 skills，要用 `/hooks` 同意 |
 | **Antigravity** | 可以 | 做后备 | 用户级 hooks 和 skills，先运行 `rh install --target antigravity` |
 | **Pi** | 可以 | 可以 | Pi 的 Repo Harness 扩展包 |
-| **DeepSeek Harness** | 即将支持 | – | 还没接入 |
-| **Grok** | 即将支持 | – | 还没接入 |
-
-PM 现在还不能把活派给 DeepSeek Harness 和 Grok。
+| **DeepSeek Harness** | 支持 | | |
+| **Grok** | 支持 | | |
 
 哪些 agent 和模型能当 PM，App 会按实际找到的列出来。每个 agent 的权限和登录都由它自己管，Repo Harness 不改。
 

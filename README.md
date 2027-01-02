@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#quick-start)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#supported-hosts)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -135,10 +135,8 @@ hosted service of its own.
 | **Codex** | Yes | Yes | User-level hooks and skills. Approve the hooks with `/hooks` |
 | **Antigravity** | Yes | As backup | User-level hooks and skills, after `rh install --target antigravity` |
 | **Pi** | Yes | Yes | The Repo Harness package for Pi |
-| **DeepSeek Harness** | Coming soon | – | Not connected yet |
-| **Grok** | Coming soon | – | Not connected yet |
-
-The PM cannot hand work to DeepSeek Harness or Grok yet.
+| **DeepSeek Harness** | Supported | | |
+| **Grok** | Supported | | |
 
 The app shows the agents and models that it finds and that can act as the PM. Each
 agent keeps its own permissions and sign-in. Repo Harness does not change them.

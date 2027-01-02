@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#hızlı-başlangıç)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#desteklenen-ajanlar)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#desteklenen-ajanlar)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -110,10 +110,8 @@ Sürümler, canlı ortama dağıtımlar, parolalar ve anahtarlar sizde kalır. A
 | **Codex** | Evet | Evet | Kullanıcı düzeyinde hook ve skill’ler. Hook’ları `/hooks` ile onaylayın |
 | **Antigravity** | Evet | Yedek olarak | `rh install --target antigravity` sonrasında kullanıcı düzeyinde hook ve skill’ler |
 | **Pi** | Evet | Evet | Pi için Repo Harness paketi |
-| **DeepSeek Harness** | Yakında | – | Henüz bağlı değil |
-| **Grok** | Yakında | – | Henüz bağlı değil |
-
-PM, DeepSeek Harness ve Grok’a henüz iş veremez.
+| **DeepSeek Harness** | Destekleniyor | | |
+| **Grok** | Destekleniyor | | |
 
 Uygulama, bulduğu ve PM olabilecek ajan ve modelleri gösterir. Her ajan kendi izinlerini ve oturumunu korur. Repo Harness bunları değiştirmez.
 

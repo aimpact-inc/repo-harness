@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#クイックスタート)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#対応エージェント)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#対応エージェント)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -110,10 +110,8 @@ PM はプロジェクトを読み、すでにあるものを伝え、あなた�
 | **Codex** | はい | はい | ユーザー単位の hooks と skills。`/hooks` で承認 |
 | **Antigravity** | はい | 予備として | `rh install --target antigravity` の後、ユーザー単位の hooks と skills |
 | **Pi** | はい | はい | Pi 用の Repo Harness パッケージ |
-| **DeepSeek Harness** | 近日対応 | – | 未接続 |
-| **Grok** | 近日対応 | – | 未接続 |
-
-DeepSeek Harness と Grok には、PM からまだ仕事を渡せません。
+| **DeepSeek Harness** | 対応 | | |
+| **Grok** | 対応 | | |
 
 PM になれるエージェントとモデルは、アプリが見つけたものを表示します。権限とログインは各エージェントのもので、Repo Harness は変えません。
 
