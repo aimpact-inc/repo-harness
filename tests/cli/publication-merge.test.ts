@@ -256,10 +256,10 @@ describe('publication merge refusals send no merge request', () => {
 
   test('manual Development-sidebar closing connections are reconciled before merge', () => {
     const closingIssues = [{ number: 12, manual: true }];
-    const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', closingIssues }));
-    expect(mismatch.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
-    expect(failureOf(mismatch.result).message).toContain(`GitHub links [${REPOSITORY}#12]`);
-    expect(mismatch.mutations).toHaveLength(0);
+    const reconciled = mergeInProcess(passingScenario({ body: 'Refs #12', closingIssues }));
+    expect(reconciled.result.exit_code).toBe(0);
+    expect(reconciled.mutations).toHaveLength(1);
+    expect(reconciled.mutations[0]).toContain(`commit_message=Refs #12\n\nCloses ${REPOSITORY}#12`);
 
     const declared = mergeInProcess(passingScenario({ body: 'Closes #12', closingIssues }));
     expect(declared.result.exit_code).toBe(0);
@@ -329,15 +329,24 @@ describe('publication merge on the cloud install profile', () => {
     ['a keyword that closes a pull request', { body: 'Closes #7',
       rendered: { html: `<p>${closingMarkup(7).replace('closes issue', 'closes pull request').replaceAll('/issues/', '/pull/')}</p>` } },
       `commit message closes [${REPOSITORY}#7]`],
-    ['a marked link that the commit message does not name', { body: 'Fixes [the bug](https://github.com/example/repo-harness/issues/7)',
-      rendered: { html: `<p>${closingMarkup(7)}</p>` } }, `GitHub links [${REPOSITORY}#7]`],
-    ['an active sidebar link that the body does not name', { ...nothing, closingTimelinePages: [[sidebar('connected', 9)]] },
-      `GitHub links [${REPOSITORY}#9]`],
   ] as const)('%s is a closing reference mismatch', (_label, overrides, reason) => {
     const { result, mutations } = cloudMerge(overrides);
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(failureOf(result).message).toContain(reason);
     expect(mutations).toHaveLength(0);
+  });
+
+  test.each([
+    ['a marked link that the commit message does not name', { body: 'Fixes [the bug](https://github.com/example/repo-harness/issues/7)',
+      rendered: { html: `<p>${closingMarkup(7)}</p>` } },
+      `commit_message=Fixes [the bug](https://github.com/example/repo-harness/issues/7)\n\nCloses ${REPOSITORY}#7`],
+    ['an active sidebar link that the body does not name', { ...nothing, closingTimelinePages: [[sidebar('connected', 9)]] },
+      `commit_message=Refs #7\n\nCloses ${REPOSITORY}#9`],
+  ] as const)('%s appends a Closes trailer and merges once', (_label, overrides, commitMessage) => {
+    const { result, mutations } = cloudMerge(overrides);
+    expect(result.exit_code, JSON.stringify(result.document)).toBe(0);
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toContain(commitMessage);
   });
 
   test.each([

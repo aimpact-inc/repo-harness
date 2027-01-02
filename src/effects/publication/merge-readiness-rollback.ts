@@ -37,8 +37,11 @@ function* rollbackBoundary(
     return pr;
   }).filter(pr => pr.merged_at !== null && (pr.base as Record<string, unknown>).ref === identity.base_ref && pr.merge_commit_sha === identity.base_sha);
   const prNumber = merged[0]?.number;
-  if (merged.length !== 1 || typeof prNumber !== 'number' || !Number.isSafeInteger(prNumber) || prNumber < 1) {
-    reader.fail('provider_data_incomplete', 'activated reporter parent is not an exact single merged PR');
+  if (merged.length !== 1) {
+    return Object.freeze({ status: 'not_active' });
+  }
+  if (typeof prNumber !== 'number' || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+    reader.fail('provider_data_incomplete', 'parent PR number unavailable');
   }
   const commit = reader.object(yield `${root}/git/commits/${identity.base_sha}`, 'base parent commit');
   if (commit.sha !== identity.base_sha || !Array.isArray(commit.parents)) {
@@ -47,11 +50,11 @@ function* rollbackBoundary(
   const detail = reader.object(yield `${root}/pulls/${prNumber}`, 'merged parent PR detail');
   if (detail.number !== prNumber || detail.merged !== true || detail.merge_commit_sha !== identity.base_sha
     || reader.object(detail.base, 'merged parent PR detail base').ref !== identity.base_ref) {
-    reader.fail('provider_data_incomplete', 'merged parent PR detail does not match the rollback boundary');
+    return Object.freeze({ status: 'not_active' });
   }
   const before = rollbackParent(identity.base_sha, commit.parents);
   if (before === null) {
-    reader.fail('provider_data_incomplete', 'rollback parent is not a single commit');
+    return Object.freeze({ status: 'not_active' });
   }
   const parentAssociations = yield `${root}/commits/${before}/pulls?per_page=100`;
   if (!Array.isArray(parentAssociations) || parentAssociations.length >= 100) {
@@ -65,12 +68,7 @@ function* rollbackBoundary(
     return pr.number;
   });
   if (parentPRs.includes(prNumber)) {
-    reader.fail(
-      'provider_data_incomplete',
-      `Automatic rollback cannot revert only the last commit of multi-commit rebase PR #${prNumber}`,
-      undefined,
-      'rollback parent PR is a multi-commit rebase PR',
-    );
+    return Object.freeze({ status: 'not_active' });
   }
   return Object.freeze({ status: 'ready', pr_number: prNumber, before_sha: before, after_sha: identity.base_sha });
 }
