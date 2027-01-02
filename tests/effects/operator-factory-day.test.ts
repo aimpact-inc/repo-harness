@@ -70,6 +70,17 @@ describe('the local record of the factory day', () => {
     expect(dayLine(repo, repo.events.length)).toMatchObject([{ blocked: null }]);
   });
 
+  test('a new failed round on the same head is a new fact even if both observations are red', () => {
+    const record = observe(
+      snapshot(at(10), [pull(1, { ci: 'failure', ci_at: at(9, 30) })]),
+      snapshot(at(11), [pull(1, { ci: 'failure', ci_at: at(10, 30) })]),
+      snapshot(at(12), [pull(1, { ci: 'failure', ci_at: at(10, 30) })]),
+    );
+    expect(kinds(record).filter(([kind]) => kind === 'check_failed')).toEqual([
+      ['check_failed', at(9, 30), true], ['check_failed', at(10, 30), true],
+    ]);
+  });
+
   test('a check time that does not fit the record is not used', () => {
     // The checks of the branch ended before its pull request opened.
     expect(kinds(observe(snapshot(at(10), [pull(1, { ci: 'failure', ci_at: at(8) })])))).toEqual([['opened', at(9), true], ['check_failed', at(10), false]]);
@@ -214,26 +225,27 @@ describe('the operator source of the factory day', () => {
     now = new Date(2027, 0, 2, 8, 1);
     const second = createFactoryDay({ env, activity: () => current, now: () => now });
     const today = second.read('2027-01-02');
-    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: true, events: [], workers: [] }] });
+    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: false, events: [], workers: [] }] });
     expect(second.read('2027-01-01').repositories[0]!.events).toHaveLength(1);
     expect(() => second.read('2027-01-03')).toThrow();
     second.close();
   });
 
-  test('today counts up to the last answer, and only an overdue or failed answer makes it a lower bound', () => {
+  test('a recent answer cannot certify the unobserved interval or an unconfigured historical project', () => {
     const { env } = setup();
     let current = snapshot(at(0), []);
     const source = createFactoryDay({ env, activity: () => current, now: () => new Date(2027, 0, 2, 12) });
     const repository = source.read('2027-01-02').repositories[0]!.repository_id;
     const complete = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-02').repositories[0]!.merges_complete; };
-    expect([complete(at(11)), complete(at(10, 29)), complete(at(12))]).toEqual([true, false, true]);
+    expect([complete(at(11)), complete(at(10, 29)), complete(at(12))]).toEqual([false, false, true]);
     const health = (status: 'unavailable' | 'not_configured') => {
       current = snapshot(at(12), [], repository);
       current.repositories[0]!.sources[0] = { kind: 'github', status, reason: 'reason', observed_at: at(12) };
       return source.read('2027-01-02').repositories[0]!.merges_complete;
     };
-    // A project without a GitHub repository has no pull request to miss.
-    expect([health('unavailable'), health('not_configured')]).toEqual([false, true]);
+    // A missing remote today does not establish what was merged earlier.
+    expect([health('unavailable'), health('not_configured')]).toEqual([false, false]);
+    expect(source.read('2027-01-01').repositories[0]!.merges_complete).toBe(false);
     // A finished day needs an answer from after its end.
     const before = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-01').repositories[0]!.merges_complete; };
     expect([before(at(23, 50, 1)), before(at(0, 5))]).toEqual([false, true]);

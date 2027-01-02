@@ -118,7 +118,7 @@ lists after you confirm them. `rh setup check` reports missing lists.
    the introduction does not authorize dispatch or publication.
 
 GitHub sign-in and other developer tools are optional for a local project.
-Connect them in **Tools** when needed. GitHub Issues, PRs and the shared
+Connect them in **Tools** when needed. To create another project, use **New project** in the title bar (or Code’s project list), choose a name and parent folder, and open its PM. The stack commands are optional reference; no command is required to create a local project. GitHub Issues, PRs and the shared
 Whiteboard require the GitHub-backed project; missing access is reported as
 unavailable, not as a completed setup. Use **Environment** to inspect or repair
 the local setup, and the current PM to discuss project-specific changes.

@@ -292,7 +292,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   onRefresh={refreshData}
                 />
                 <View class="flex-1 flex-row min-h-0">
-                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} />
+                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} host={() => { const host = readyHost(); return currentHost(host) ? host : null; }} />
                   <WorkspaceHost
                     store={store}
                     origin={origin()}

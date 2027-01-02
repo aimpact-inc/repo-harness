@@ -92,7 +92,7 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly host:
           }}
         />
       </Popover>
-      <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+      <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={name => openFolder.create(name, props.store.openProjectPm)} />
       <OpenRepositoryDialog flow={openFolder} />
     </>
   );

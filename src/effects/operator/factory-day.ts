@@ -14,7 +14,6 @@ import { readLifecycleIndex, type IndexedEvent } from '../board/board-snapshot/l
 import { BoardCollectError } from '../board/collect-gh';
 import { dayWindow, workerStarts } from '../board/day-read';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
-import { GITHUB_GAP_MS } from './github-pace';
 import { errorBody, jsonHeaders, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import { operatorStateDir, prepareOperatorStateDir } from './write-audit';
 
@@ -26,8 +25,6 @@ const OBSERVE_MS = 30_000;
 /** An observation without a change is saved this often, so a restart knows when this machine last looked. */
 const SAVE_MS = 10 * 60_000;
 const KEEP_DAYS = 8;
-/** GitHub is asked about a quiet project once an hour. An answer that is clearly older means that GitHub could not be read. */
-const ANSWER_AGE_MS = GITHUB_GAP_MS.quiet * 1.5;
 const DAY_MS = 86_400_000;
 const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-light', 'reviewer']);
 
@@ -129,15 +126,12 @@ export function createFactoryDay(options: {
       previous: earlier.length ? localDate(earlier.reduce((a, b) => Math.max(a, b))) : null,
       repositories: registered.map(repo => {
         const github = activity.repositories.find(row => row.repository_id === repo.id)?.sources.find(source => source.kind === 'github');
-        // A finished day needs an answer from after its end. A day that still runs counts up to the last answer, so that
-        // answer only has to be one that came on time. The snapshot keeps an old answer when GitHub gives no new one.
-        const needed = to.getTime() < at.getTime() ? to.getTime() : at.getTime() - ANSWER_AGE_MS;
-        const observed = github?.status === 'ok' && github.observed_at !== null ? Date.parse(github.observed_at) : null;
         // The account-scoped projection drops merged rows outside its rolling seven-day window.
+        // An exact count covers the whole displayed interval, not the time before a recent answer alone.
+        const observed = github?.status === 'ok' && github.observed_at !== null ? Date.parse(github.observed_at) : null;
         const collected = activity.collected_at === null ? null : Date.parse(activity.collected_at);
-        const answered = observed !== null && observed >= needed && collected !== null && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
-        // A project without a GitHub repository has no pull request to miss.
-        return { repository_id: repo.id, merges_complete: answered || github?.status === 'not_configured', launches: starts.get(repo.id) ?? [] };
+        const answered = observed !== null && observed >= to.getTime() && collected !== null && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
+        return { repository_id: repo.id, merges_complete: answered, launches: starts.get(repo.id) ?? [] };
       }),
     });
   };

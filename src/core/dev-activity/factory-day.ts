@@ -94,7 +94,7 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
     if (moved) events.push(event('commit_observed', checked ?? observed, false, ref));
     const check = pr.ci === null ? null : CHECK_KIND[pr.ci];
     // The time of GitHub names the check, so two observers of the same check keep one event.
-    if (check !== null && (reopened || moved || before?.ci !== pr.ci)) events.push(event(check, checked ?? observed, checked !== null, `${pr.head_sha ?? 'unknown'}:${checked ?? observed}`));
+    if (check !== null && (reopened || moved || before?.ci !== pr.ci || checked !== null)) events.push(event(check, checked ?? observed, checked !== null, `${pr.head_sha ?? 'unknown'}:${checked ?? observed}`));
     const review = REVIEW_KIND[pr.review];
     if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, observed, false, ref));
   } else if (before?.state !== pr.state) {

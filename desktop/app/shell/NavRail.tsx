@@ -1,4 +1,4 @@
-import { computed, signal, Storage, Text, View } from "nsh";
+import { computed, signal, Storage, Text, View, type Accessor } from "nsh";
 import {
   DEFAULT_LOCATION,
   WORKSPACES,
@@ -122,6 +122,7 @@ export interface NavRailProps {
   readonly home: HomeView;
   readonly chats: (repositoryId: string) => ChatFacts;
   readonly quota: QuotaController;
+  readonly host: Accessor<{ readonly origin: string } | null>;
 }
 
 export function NavRail(props: NavRailProps) {
@@ -207,7 +208,7 @@ export function NavRail(props: NavRailProps) {
           <ChatList store={props.store} reported={props.home.repositories} collapsed={isCollapsed()} />
         }>
           <If when={!isCollapsed()}>
-            <CodeRail store={props.store} reported={props.home.repositories} chats={props.chats} />
+            <CodeRail store={props.store} host={props.host} reported={props.home.repositories} chats={props.chats} />
           </If>
         </If>
 
