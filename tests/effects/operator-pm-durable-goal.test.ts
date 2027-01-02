@@ -64,7 +64,7 @@ function fixture(fault: 'lost_queue' | 'no_queue' | 'lost_report' = 'lost_queue'
   const route = pmChatWriteRoutes({store:board,queue})
     .find(route=>route.id==='whiteboard_goal')!;
   const write = (id: string, before: string, goal: string) => runOperatorWrite(id,route.decode({before,goal},['repo_abc']),env);
-  return {world,store,home,write,exchange,board,close:async()=>{await board.close();store.close();rmSync(home,{recursive:true,force:true});}};
+  return {world,store,home,env,write,exchange,board,close:async()=>{await board.close();store.close();rmSync(home,{recursive:true,force:true});}};
 }
 
 test('a goal is on the page at once, and the PM gets it once GitHub has it',async()=>{
@@ -126,5 +126,27 @@ test('a lost answer to the report keeps the goal here and posts no second report
     expect(shown?.state==='ready'&&readBoardText(shown.snapshot.issue.body).goal.sentence).toBe(goal);
     expect(shown?.state==='ready'&&shown.snapshot.local).toEqual({waiting:1,choices:[]});
     expect(f.world.requests).toHaveLength(0);
+  }finally{await f.close();}
+});
+
+test('the owner takes one of two versions through its own route, and a choice that is gone is refused',async()=>{
+  const f=fixture();
+  try{
+    const before=readBoardText(BOARD_TEXT).goal.sentence;
+    await f.exchange();
+    f.world.body=f.world.body.replace(before.split('\n')[0]!,'GitHub changed the goal.');
+    expect((await f.write(randomUUID(),before,goal)).status).toBe(200);
+    await f.exchange();
+    const shown=f.board.local('repo_abc');
+    if(shown?.state!=='ready')throw new Error('no board');
+    expect(shown.snapshot.local?.choices.map(({unit,kind})=>[unit,kind])).toEqual([['goal','both_changed']]);
+    const route=pmChatWriteRoutes({store:f.board,queue:undefined}).find(route=>route.id==='whiteboard_choice')!;
+    const choose=(input:unknown)=>runOperatorWrite(randomUUID(),route.decode(input as Record<string,unknown>,['repo_abc']),f.env);
+    const choice=shown.snapshot.local!.choices[0]!.id;
+    expect((await choose({choice,keep:'mine'})).status).toBe(200);
+    await f.exchange();
+    expect(readBoardText(f.world.body).goal.sentence).toBe(goal);
+    expect(await choose({choice,keep:'theirs'})).toMatchObject({status:409,body:{error:{code:'choice_gone'}}});
+    expect(()=>route.decode({choice,keep:'both'},['repo_abc'])).toThrow();
   }finally{await f.close();}
 });
