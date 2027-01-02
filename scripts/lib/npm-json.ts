@@ -25,3 +25,26 @@ export function npmViewObject(output: unknown): Record<string, unknown> {
   }
   return entries[0] as Record<string, unknown>;
 }
+
+/** The repository's remote README illustrations are not installed runtime files (#4930). */
+export function assertReadmeImages(
+  readme: string,
+  repositoryUrl: string,
+  files: ReadonlySet<string>,
+  sourceHas: (path: string) => boolean,
+): void {
+  const repository = /^git\+https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\.git$/u.exec(repositoryUrl);
+  if (!repository) throw new Error('[tarball-smoke] README image repository identity is unavailable');
+  const rawMain = `https://raw.githubusercontent.com/${repository[1]}/main/`;
+  for (const [reference] of readme.matchAll(/(?:https?:\/\/[^\s"'<>()[\]]*\/)?docs\/images\/[^\s"'<>()[\]]+/gu)) {
+    if (reference.startsWith(rawMain)) {
+      const image = reference.slice(rawMain.length);
+      if (!image.startsWith('docs/images/') || image.split('/').some(part => part === '' || part === '.' || part === '..') || !sourceHas(image)) {
+        throw new Error(`[tarball-smoke] missing repository README image: ${image}`);
+      }
+      if (files.has(image)) throw new Error(`[tarball-smoke] unexpected packaged remote README image: ${image}`);
+    } else if (!files.has(reference)) {
+      throw new Error(`[tarball-smoke] missing README image: ${reference}`);
+    }
+  }
+}

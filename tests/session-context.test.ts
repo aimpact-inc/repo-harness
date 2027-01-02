@@ -1,4 +1,4 @@
-import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt, withHeldNoticeClock } from './helpers/agent-notice';
+import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_BUDGET_EXPIRED, NOTICE_CAPABILITY, repeatUndeliveredNotice, withHeldNoticeClock } from './helpers/agent-notice';
 import { fixtureWrite, fixtureGit, fixtureCommit } from './helpers/module-repository';
 import { describe, expect, spyOn, test } from "bun:test";
 import * as childProcess from "child_process";
@@ -552,9 +552,22 @@ describe("orchestrator card", () => {
 });
 
 describe("architecture debt section", () => {
-  /** The SessionStart context; an expired, undelivered notice budget repeats at most twice (#3118). */
-  const noticeContext = (f: Fixture, host: "claude" | "codex" = "claude"): string =>
-    sessionStartContextOf(repeatUndeliveredNotice(() => sessionStartRun(f, host), streamNoticeAttempt));
+  /** The real hook entry with only the shared notice clock held. Budget expiry
+   * itself is tested separately; these cases verify delivered text and markers. */
+  const noticeRun = (f: Fixture, host: "claude" | "codex", payload: object = { session_id: `session-context-${host}` }) =>
+    spawnSync(process.execPath, ["--preload", join(f.home, "held-notice-clock.ts"), HOOK_ENTRY, "SessionStart", "--route", "default"], {
+      cwd: f.root, encoding: "utf8", input: JSON.stringify(payload),
+      env: { ...process.env, HOME: f.home, HOOK_REPO_ROOT: f.root, HOOK_HOST: host },
+    });
+
+  function noticeContext(f: Fixture, host: "claude" | "codex", expected: string, present: boolean): void {
+    const result = noticeRun(f, host);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).not.toContain(NOTICE_BUDGET_EXPIRED);
+    const context = sessionStartContextOf(result);
+    if (present) expect(context, result.stderr).toContain(expected);
+    else expect(context, result.stderr).not.toContain(expected);
+  }
 
   test('review round 1: a large mandatory section cannot replace a consumed notice with a pointer', () => {
     const root = realpathSync(agentNoticeFixture());
@@ -577,6 +590,14 @@ describe("architecture debt section", () => {
     const root = agentNoticeFixture();
     // The hook child reads the architecture plugin selection from this HOME.
     recordPluginSelection({ HOME: join(root, 'home') });
+    // This preload is fixture-only; all Git, ownership and checkpoint calls
+    // still use the real provider and their own process timeout.
+    fixtureWrite(root, 'home/held-notice-clock.ts', `
+import { AGENT_NOTICE_PROVIDER } from ${JSON.stringify(join(import.meta.dir, '../src/cli/hook/agent-notice.ts'))};
+const collect = AGENT_NOTICE_PROVIDER.collect;
+const held: typeof collect = (repoRoot, ownership, options, point) => collect(repoRoot, ownership, { ...options, nowMs: () => 0 }, point);
+Object.assign(AGENT_NOTICE_PROVIDER, { collect: held });
+`);
     return { root, home: join(root, 'home'), write: (path, text) => fixtureWrite(root, path, text), cleanup: () => rmSync(root, { recursive: true, force: true }) };
   }
 
@@ -586,9 +607,9 @@ describe("architecture debt section", () => {
       try {
         fixtureCommit(f.root);
         fixtureGit(f.root, ['branch', '-f', 'main', 'HEAD']);
-        expect(noticeContext(f, host)).not.toContain('[ArchitectureDebt]');
+        noticeContext(f, host, '[ArchitectureDebt]', false);
         f.write('src/module/read.ts', 'export const read = () => 3;\n');
-        expect(noticeContext(f, host)).toContain(`[ArchitectureDebt] 1 new in ${NOTICE_CAPABILITY}`);
+        noticeContext(f, host, `[ArchitectureDebt] 1 new in ${NOTICE_CAPABILITY}`, true);
       } finally { f.cleanup(); }
     }
   });
@@ -597,18 +618,16 @@ describe("architecture debt section", () => {
     for (const host of ['claude', 'codex'] as const) {
       const f = nativeFixture();
       try {
-        const result = repeatUndeliveredNotice(() => spawnSync(process.execPath, [HOOK_ENTRY, 'SessionStart', '--route', 'default'], {
-          cwd: f.root, encoding: 'utf8', input: JSON.stringify({ session_id: 'worker-session', agent_type: 'worker' }),
-          env: { ...process.env, HOME: f.home, HOOK_REPO_ROOT: f.root, HOOK_HOST: host },
-        }), streamNoticeAttempt);
+        const result = noticeRun(f, host, { session_id: 'worker-session', agent_type: 'worker' });
         expect(result.status, result.stderr).toBe(0);
         const envelope = JSON.parse(result.stdout);
-        expect(envelope.hookSpecificOutput.additionalContext).toContain('[ArchitectureDebt]');
+        expect(result.stderr).not.toContain(NOTICE_BUDGET_EXPIRED);
+        expect(envelope.hookSpecificOutput.additionalContext, result.stderr).toContain('[ArchitectureDebt]');
         expect(envelope.hookSpecificOutput.additionalContext).toContain(NOTICE_CAPABILITY);
         expect(envelope.systemMessage).toBe(host === 'claude' ? `Architecture: 1 debt item in ${NOTICE_CAPABILITY}; run rh arch debt --json.` : undefined);
-        expect(noticeContext(f, host)).not.toContain('[ArchitectureDebt]');
+        noticeContext(f, host, '[ArchitectureDebt]', false);
         f.write('docs/architecture/.projection-manifest.json', '{"profile":"repo-harness/v1","refreshed":true}\n');
-        expect(noticeContext(f, host)).not.toContain('[ArchitectureDebt]');
+        noticeContext(f, host, '[ArchitectureDebt]', false);
       } finally { f.cleanup(); }
     }
   });

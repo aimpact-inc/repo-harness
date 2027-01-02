@@ -76,30 +76,30 @@ TARGET_REPO="$TMP_DIR/target-repo"
 
 bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
 import { listHelperFiles } from './src/effects/runtime/helper-runner';
-import { npmPackEntry } from './scripts/lib/npm-json';
+import { assertReadmeImages, npmPackEntry } from './scripts/lib/npm-json';
+import { lstatSync } from 'node:fs';
 const [, , path, name] = process.argv;
 const entry = npmPackEntry(await Bun.file(path).json(), name);
 const files = new Set((entry.files ?? []).map((file) => file.path));
 const readme = await Bun.file('README.md').text();
-for (const [image] of readme.matchAll(/docs\/images\/[^\s"'<>)]+/gu)) {
-  if (!files.has(image)) throw new Error(`[tarball-smoke] missing README image: ${image}`);
-}
+const manifest = await Bun.file("package.json").json();
+assertReadmeImages(readme, manifest.repository.url, files, image => lstatSync(image, { throwIfNoEntry: false })?.isFile() === true);
 if ([...files].some(path => path.startsWith('dist/operator-ui/') || path.startsWith('src/operator-web/'))) {
   console.error('[tarball-smoke] ERROR: package still contains retired operator-web files');
   process.exit(1);
 }
 console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes`);
 // The helper contract covers public and internal commands. The other scripts support
-// source detection, installation, shell helpers and benchmark validation.
+// source detection, installation, shell helpers and the real machine fitness measurement.
 const scripts = new Set([
   ...listHelperFiles({}).map(name => `scripts/${name}`),
+  "scripts/architecture-measure.ts",
   "scripts/check-managed-runtime.ts",
   "scripts/lib/architecture-plugin.sh",
   "scripts/lib/project-init-lib.sh",
   "scripts/skill-surface-select.ts",
   "scripts/sync-codex-installed-copies.sh",
 ]);
-const manifest = await Bun.file("package.json").json();
 const referenceDocs = manifest.files.filter((path) => path.startsWith("docs/reference-configs/"));
 const required = [
   ...scripts,
@@ -569,8 +569,16 @@ const [, , cli, repo] = process.argv;
 const client = new Client({ name: "repo-harness-tarball-smoke", version: "0" }, { capabilities: {} });
 try {
   await client.connect(new StdioClientTransport({ command: cli, args: ["mail", "mcp"], cwd: repo, stderr: "inherit" }));
-  const names = (await client.listTools()).tools.map((tool) => tool.name).sort().join(" ");
-  if (names !== "mail_ack mail_read mail_send") throw new Error(`rh mail mcp lists: ${names}`);
+  const tools = (await client.listTools()).tools;
+  const names = tools.map((tool) => tool.name).sort().join(" ");
+  if (names !== "mail_ack mail_read mail_send mail_send_pm") throw new Error(`rh mail mcp lists: ${names}`);
+  const logicalPm = tools.find(tool => tool.name === "mail_send_pm")?.inputSchema;
+  if (!logicalPm || logicalPm.additionalProperties !== false
+    || [...(logicalPm.required ?? [])].sort().join(" ") !== "body purpose repository_id"
+    || JSON.stringify(logicalPm.properties?.purpose?.enum) !== JSON.stringify(["report", "review_result"])
+    || Object.keys(logicalPm.properties ?? {}).sort().join(" ") !== "body message_id purpose repository_id") {
+    throw new Error("rh mail mcp logical PM tool contract differs");
+  }
   console.log(`[tarball-smoke] OK: rh mail mcp lists ${names}`);
 } catch (error) {
   console.error(`[tarball-smoke] ERROR: ${error instanceof Error ? error.message : String(error)}`);
