@@ -674,6 +674,38 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:hc-section")).toBe(true);
   });
 
+  test("Tools removes only the selected native MCP declaration after confirmation", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:toggle-setup-state");
+    await app.press("id:switch-tools");
+    await app.press("id:tools-tab-cli");
+    expect(app.shows("id:cargo-recommendation")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs")).toBe(false);
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe("");
+    await app.press("id:tools-tab-mcp");
+    expect(app.shows("id:cargo-recommendation")).toBe(false);
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-codex-docs")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-pi-pi-docs")).toBe(false);
+    await app.press("id:mcp-remove-global-claude-claude-user-docs");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs-cancel");
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe("");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs");
+    await app.press("id:mcp-remove-global-claude-claude-user-docs-confirm");
+    expect(app.texts("id:tools-removal-receipt")).toContain("claude:global:claude-user-docs");
+    expect(app.shows("id:mcp-remove-global-claude-claude-user-docs-removed")).toBe(true);
+    expect(app.shows("id:mcp-remove-global-codex-docs")).toBe(true);
+    await app.press("id:tools-scope-project");
+    await app.press("id:mcp-remove-project-codex-codex-project-mcp");
+    await app.press("id:mcp-remove-project-codex-codex-project-mcp-confirm");
+    const receipt = app.texts("id:tools-removal-receipt").join("");
+    expect(receipt).toMatch(/^codex:.*:codex-project-mcp$/);
+    await app.press("id:tools-tab-cli");
+    expect(app.shows("id:cargo-recommendation")).toBe(true);
+    expect(app.shows("id:project-tool-declarations")).toBe(false);
+    expect(app.texts("id:tools-removal-receipt").join("")).toBe(receipt);
+  });
+
   test("Tools groups only proven staged links; an independent same-name entry and unknown source stay separate", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:toggle-setup-state");

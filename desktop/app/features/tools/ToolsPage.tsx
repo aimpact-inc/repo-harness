@@ -9,6 +9,7 @@ import cargoPin from "@rh/core/tools/huacnlee-cargo.json";
 import { PageHeader } from "../../components/PageHeader";
 import { Badge, Card, SegmentedControl, Tabs, TabsList, TabsTrigger } from "../../ui";
 import { readySetup, SetupFreshness, SetupNotice } from "../setup/SetupSections";
+import { McpRemoveAction, type McpRemove } from "./McpRemoveAction";
 import { NativeMcp, NativePlugins, SkillsSection } from "../setup/SkillsSection";
 
 /** One declared source is rendered once; these are not native capability matrices. */
@@ -25,12 +26,13 @@ function ProjectSkillDeclarations(props: { readonly title: OperatorMessageKey; r
 function ProjectMcpDeclarations(props: {
   readonly title: OperatorMessageKey;
   readonly rows: readonly { readonly id:string; readonly hostname:string|null; readonly kind?: 'definition'|'override' }[]|null;
+  readonly provider?:'claude'|'codex'; readonly repository?:{readonly id:string; readonly label:string}; readonly remove?:McpRemove;
 }) {
   return <View class="gap-1">
     <Text class="text-sm text-strong">{t(props.title)}</Text>
     <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().kind === 'override' ? t("tools.project.piOverride") : entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></View>}</Each>
+        <Each of={props.rows ?? []} key={entry => `${props.repository?.id ?? "none"}:${entry.id}`}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><View class="gap-1 items-end"><Text class="text-xs text-muted-foreground">{entry().kind === 'override' ? t("tools.project.piOverride") : entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text><If when={props.provider && props.repository && props.remove}><McpRemoveAction target={{provider:props.provider!,id:entry().id,repository_id:props.repository!.id}} label={`${t(props.title)} · ${props.repository!.label}`} remove={props.remove!} /></If></View></View>}</Each>
       </If>
     </If>
   </View>;
@@ -83,6 +85,7 @@ export function ToolsPage(props:{
   readonly projectLoading?: boolean;
   readonly tab: ToolTab;
   readonly onTab: (tab: ToolTab) => void;
+  readonly removeMcp?: McpRemove;
 }) {
   const scope = signal<"machine" | "project">("machine");
   const project = () => props.projectDeclarations?.repository_id === props.repository?.id ? props.projectDeclarations : null;
@@ -119,7 +122,7 @@ export function ToolsPage(props:{
           <If when={props.tab === "skills"}><SkillsSection setup={readySetup(props.snapshot)} /></If>
           <If when={readySetup(props.snapshot)}>
             {(setup) => <>
-              <If when={props.tab === "mcp"}><NativeMcp tools={setup().native_tools} /></If>
+              <If when={props.tab === "mcp"}><NativeMcp tools={setup().native_tools} remove={props.removeMcp} /></If>
               <If when={props.tab === "connectors"}><NativePlugins tools={setup().native_tools} /></If>
             </>}
           </If>
@@ -139,8 +142,8 @@ export function ToolsPage(props:{
                   <ProjectSkillDeclarations title="tools.project.piSkills" rows={project()?.pi_skill_folders ?? null} />
                 </If>
                 <If when={props.tab === "mcp"}>
-                  <ProjectMcpDeclarations title="tools.project.mcp" rows={project()?.claude_mcp ?? null} />
-                  <ProjectMcpDeclarations title="tools.project.codexMcp" rows={project()?.codex_mcp ?? null} />
+                  <ProjectMcpDeclarations title="tools.project.mcp" rows={project()?.claude_mcp ?? null} provider="claude" repository={repository()} remove={props.removeMcp} />
+                  <ProjectMcpDeclarations title="tools.project.codexMcp" rows={project()?.codex_mcp ?? null} provider="codex" repository={repository()} remove={props.removeMcp} />
                   <ProjectMcpDeclarations title="tools.project.piMcp" rows={project()?.pi_mcp ?? null} />
                   <ProjectMcpDeclarations title="tools.project.agyMcp" rows={project()?.antigravity_mcp ?? null} />
                 </If>
