@@ -598,7 +598,7 @@ describe("Desktop direction board", () => {
     expect(app.texts().join("\n")).toContain("Last synced");
     expect(app.shows("id:direction-choices-open")).toBe(false);
     await app.press("id:fixture-waiting");
-    await app.waitUntil(() => app.texts().join("\n").includes("Saved on this computer, not on GitHub yet"));
+    await app.waitUntil(() => app.texts().join("\n").includes("Saved on this computer, not confirmed on GitHub"));
     expect(app.shows("id:direction-canvas-node-G")).toBe(true);
     // A report without an answer goes out again only by a press.
     await app.press("id:direction-choices-open");
@@ -606,6 +606,17 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-choice-goal-drop")).toBe(false);
     await app.press("id:direction-choice-goal-again");
     await app.waitUntil(() => !app.shows("id:direction-choices-open"));
+  });
+
+  test("an unanswered board write has no resend or discard action", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.press("id:fixture-body-waiting");
+    await app.waitFor("id:direction-choices-open");
+    await app.press("id:direction-choices-open");
+    await app.waitFor("id:direction-choice-goal");
+    expect(app.texts().join("\n")).toContain("GitHub did not confirm this board update.");
+    expect(app.shows("id:direction-choice-goal-again")).toBe(false);
+    expect(app.shows("id:direction-choice-goal-drop")).toBe(false);
   });
 
   test("the owner takes one of two versions, and words that cannot be public only leave", async () => {

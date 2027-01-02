@@ -18,7 +18,7 @@ export interface HomeOverviewActions {
   /** The page with every step of every pull request. */
   readonly onOpenReplay: () => void;
   /** A building opens its project. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string, at: number | null) => void;
+  readonly onOpenProject: (id: string) => void;
   /** Adds the first project. Without it, the page names the command. */
   readonly onAddProject?: () => void;
   /** An ordinary question answered on its row. The service still decides: the row says answered only when it did. */
@@ -323,7 +323,7 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
+            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={id => { if (id) props.onOpenProject(id); }} />
           )}</If>
           <If when={!empty()}>
             <View class="flex-row items-center justify-between gap-3">

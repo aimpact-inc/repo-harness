@@ -43,7 +43,7 @@ export function createGithubSubmit({ env, run }: WritePorts): (...args: Paramete
       const result = await run('gh', ['api', '--method', method, path, '--include', '--input', file, '--jq', jq], { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
       const { status, body } = parseIncluded(result.stdout ?? '');
       if (result.ok) return { state: 'done', value: JSON.parse(body) };
-      return { state: status !== null && status >= 400 && status < 500 ? 'refused' : 'unknown' };
+      return { state: status !== null && status >= 400 && status < 500 && status !== 408 ? 'refused' : 'unknown' };
     } catch {
       return { state: submitted ? 'unknown' : 'refused' };
     } finally {

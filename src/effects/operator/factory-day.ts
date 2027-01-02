@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
+import { DEV_ACTIVITY_SHIPPED_WINDOW_MS, type DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { sha256Hex } from '../../core/evidence/sha256';
 import {
-  decodeFactoryRecord, EMPTY_FACTORY_RECORD, FACTORY_CHANGE_WINDOW_MS, projectFactoryDay, recordFactoryObservation,
+  decodeFactoryRecord, EMPTY_FACTORY_RECORD, projectFactoryDay, recordFactoryObservation,
   type FactoryDayV1, type FactoryLaunch, type FactoryRecord,
 } from '../../core/dev-activity/factory-day';
 import { publishFileByRename } from '../atomic-append';
@@ -117,7 +117,7 @@ export function createFactoryDay(options: {
     const activity = options.activity();
     const registered = readRepoHarnessRegistryStrictSnapshot({ env }).repos;
     const earlier = registered.flatMap(repo => [
-      ...(current.repositories[repo.id]?.events.filter(event => event.timed).map(event => event.at) ?? []),
+      ...(current.repositories[repo.id]?.events.map(event => event.at) ?? []),
       ...(starts.get(repo.id)?.filter(launch => launch.kind === 'work_started').map(launch => launch.at) ?? []),
     ]).map(time => Date.parse(time)).filter(time => time < from.getTime() && time >= at.getTime() - KEEP_DAYS * DAY_MS);
     return projectFactoryDay({
@@ -125,10 +125,13 @@ export function createFactoryDay(options: {
       previous: earlier.length ? localDate(earlier.reduce((a, b) => Math.max(a, b))) : null,
       repositories: registered.map(repo => {
         const github = activity.repositories.find(row => row.repository_id === repo.id)?.sources.find(source => source.kind === 'github');
-        // A finished day needs an answer from after its end. Today is the day up to the last answer, which may be a little old.
-        const needed = to.getTime() < at.getTime() ? to.getTime() : at.getTime() - FACTORY_CHANGE_WINDOW_MS;
-        const answered = github?.status === 'ok' && github.observed_at !== null && Date.parse(github.observed_at) >= needed;
-        return { repository_id: repo.id, merges_complete: answered || github?.status === 'not_configured', launches: starts.get(repo.id) ?? [] };
+        // The account-scoped projection drops merged rows outside its rolling seven-day window.
+        // A later healthy read can certify neither the missing prefix nor the interval after its answer.
+        const observed = github?.observed_at === null || github?.observed_at === undefined ? null : Date.parse(github.observed_at);
+        const collected = activity.collected_at === null ? null : Date.parse(activity.collected_at);
+        const answered = github?.status === 'ok' && observed !== null && collected !== null
+          && observed >= to.getTime() && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
+        return { repository_id: repo.id, merges_complete: answered, launches: starts.get(repo.id) ?? [] };
       }),
     });
   };

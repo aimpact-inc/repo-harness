@@ -399,7 +399,7 @@ describe("the day of the factory on Home", () => {
     await app.waitFor(`text:pm:${SECOND}`);
   });
 
-  test("a press on a building during the replay names the moment too", async () => {
+  test("a press on a building during replay opens its current PM", async () => {
     const app = await openDay("usual", null, { clock: {} });
     await app.waitFor("id:home-factory");
     await app.press(`id:home-moment-${FIRST}:101:check_failed:101-4`);
@@ -408,7 +408,7 @@ describe("the day of the factory on Home", () => {
     const { scale, tx, ty } = campusTransform(size.width, size.height, layout, 1, { x: 0, y: 0 });
     const building = layout.factories[1]!;
     await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
-    await app.waitFor(`text:replay:${SECOND}:10`);
+    await app.waitFor(`text:pm:${SECOND}`);
   });
 
   test("one button pauses and continues, and another goes back to now", async () => {

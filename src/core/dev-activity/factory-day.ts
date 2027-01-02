@@ -7,8 +7,6 @@ import { decodeReaders } from '../evidence/decode-readers';
  * operator already has, so a page can ask for it at any time without a read of GitHub.
  */
 export const FACTORY_DAY_KIND = 'repo-harness.factory-day';
-/** A change that two observations further apart than this enclose has no useful time of its own. */
-export const FACTORY_CHANGE_WINDOW_MS = 90 * 60_000;
 
 export interface FactoryDayEventV1 extends DayEventV1 {
   /** False when only the state is known: the change happened before this machine looked, at an unknown time. */
@@ -83,10 +81,8 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
   const events: FactoryDayEventV1[] = [];
   if (before === undefined && created !== null) events.push(event('opened', created, true, 'pull_request'));
   if (pr.state === 'open') {
-    // The observation itself is the time of a change: GitHub gives this read no time for a check or a review. Before the
-    // first look, the pull request was opened with none of them.
-    const earlier = before?.at ?? created;
-    const timed = earlier !== null && time(observed) - time(earlier) <= FACTORY_CHANGE_WINDOW_MS;
+    // The snapshot proves state at the observation, never when a check/review actually changed.
+    const timed = false;
     const at = observed;
     const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
     const moved = before !== undefined && pr.head_sha !== null && before.head !== pr.head_sha;

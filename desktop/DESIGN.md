@@ -337,11 +337,11 @@ One sentence on top says what the day came to and how many things wait. The day 
 
 What the page may say:
 
-- Every movement is a record at its recorded time. A check or a review has the time at which the app saw it, because its read gives no other. A state that the app found already there has no time, so it gives no mark and no movement.
-- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the shown time, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- Every timed movement has an actual event timestamp. Check and review snapshots establish the observed state but never when it changed, so they provide no timed mark or movement.
+- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the whole shown time inside the source’s rolling history window, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
 - A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
 - A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
-- A wait shows in the replay from its recorded start. A wait without one shows only at the present.
+- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens its current PM conversation, never a fictional historical thread.
 - When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
 - Merged is not released.
 - A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.
