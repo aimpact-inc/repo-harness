@@ -81,7 +81,11 @@ function inOrder(repositoryId: string, run: () => Promise<Reply>): Promise<Reply
 
 export type ConversationReadMode = "open" | "refresh";
 
+/** A newer opener owns the lease; a temporary tool launch must never close it. */
+const opened = new Map<string, number>();
+
 export async function readConversation(repositoryId: string, mode: ConversationReadMode): Promise<ConversationRead> {
+  if (mode === "open") opened.set(repositoryId, (opened.get(repositoryId) ?? 0) + 1);
   const { status, value } = await inOrder(repositoryId, () => post("read", { repository_id: repositoryId, mode }));
   if (status === 200) {
     try {
@@ -125,6 +129,17 @@ export async function openShell(repositoryId: string, toolAction?: RepositoryOnb
   const { status, value } = await post("shell-open", { repository_id: repositoryId, request_id: OperatorHost.randomUuid(), ...(toolAction?{tool_action:toolAction}:{}) });
   const threadId = status === 200 && isRecord(value) && value.status === "opened" && typeof value.thread_id === "string" ? value.thread_id : null;
   return { threadId, refusal: threadId === null ? refusalOf(value) : null };
+}
+
+/** A user-selected Connector action opens its fixed native tool shell under a short-lived project lease. */
+export async function openDeveloperToolShell(repositoryId: string, action: RepositoryOnboardingToolAction): Promise<Awaited<ReturnType<typeof openShell>> | null> {
+  const read = readConversation(repositoryId, "open");
+  const mine = opened.get(repositoryId);
+  try {
+    return (await read).state === "ok" ? await openShell(repositoryId, action) : null;
+  } finally {
+    if (opened.get(repositoryId) === mine) void closeConversation(repositoryId);
+  }
 }
 
 /** Ends the shell and every program in it. */

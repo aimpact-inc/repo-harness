@@ -4,7 +4,6 @@ export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 export const WORKSPACES = [
   { id: "home" },
   { id: "whiteboard" },
-  { id: "chat" },
   { id: "board" },
   { id: "architecture" },
   { id: "docs" },
@@ -14,12 +13,11 @@ export const WORKSPACES = [
 
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
-/** Pages opens from a conversation. Tools is a first-class workspace. */
-export type Workspace = SidebarWorkspace | "pages" | "pm";
+/** A project in the sidebar opens its `pm`. `chat` and `pages` belong to a project too, and have an address only. */
+export type Workspace = SidebarWorkspace | "pm" | "chat" | "pages";
 
-export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace | null {
-  return workspace === "pm" || workspace === "pages" ? "chat" : workspace;
-}
+/** The pages that the sidebar marks on the row of the project. */
+export const isProjectWorkspace = (workspace: Workspace): boolean => workspace === "pm" || workspace === "chat" || workspace === "pages";
 
 export interface WorkspaceLocation {
   readonly workspace: Workspace;
@@ -129,6 +127,7 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
   if (name === "tools") return rest.length === 0 && (parameter === undefined || isToolTab(parameter))
     ? toolsLocation(parameter ?? "skills") : DEFAULT_LOCATION;
   if (name === "pm") return parameter === undefined ? PM_LOCATION : DEFAULT_LOCATION;
+  if (name === "chat") return parameter === undefined ? CONVERSATION_LOCATION : DEFAULT_LOCATION;
   if (name === "pages") {
     if (parameter === undefined) return { workspace: "pages", module: null, item: null };
     if (rest.length > 0) return DEFAULT_LOCATION;
