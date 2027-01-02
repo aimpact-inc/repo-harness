@@ -460,18 +460,20 @@ function FlowSequence(props: ArchitectureSequenceProps) {
         title: boxTitle(part.placement, names()),
       };
     }
+    if (part.kind === "alternatives") return { role: "sequence-frame", title: "" };
     if (part.kind === "fragment") {
       return {
-        role: "fragment",
+        role: "sequence-fragment",
         title: `${fragmentTag(part.index)} ${part.outcome.label}`,
+        lines: layout()!.lines(box),
         tone: part.outcome.kind,
-        dashed: true,
       };
     }
     if (part.kind === "terminal") {
       return {
-        role: "terminal",
+        role: "sequence-terminal",
         title: part.outcome.terminal.label,
+        lines: layout()!.lines(box),
         tone: part.outcome.kind,
       };
     }

@@ -45,6 +45,24 @@ describe("the Line on Progress", () => {
     }
   });
 
+  test("Factory opens present project and terminal observations before fetching any replay", async () => {
+    const { app, asked } = await openLine(() => ok(day(at(12))));
+    await app.press("id:board-view-campus");
+    expect(app.shows("id:factory-live")).toBe(true);
+    expect(app.texts("id:factory-live-repo-repo_0123456789abcdef").join(" ")).toContain(translate("en", "factory.live.state.active", { count: 2 }));
+    expect(app.texts("id:factory-live-repo-repo_fedcba9876543210").join(" ")).toContain(translate("en", "factory.live.state.stale"));
+    expect(app.texts("id:factory-live-repo-repo_1111111111111111").join(" ")).toContain(translate("en", "factory.live.unknown"));
+    expect(app.shows("id:campus-map")).toBe(false);
+    expect(asked.count).toBe(0);
+    await app.press("id:board-view-line");
+    expect(app.shows("id:factory-live-seats")).toBe(true);
+    expect(app.texts("id:factory-live-terminal").join(" ")).toContain("Codex");
+    expect(asked.count).toBe(0);
+    await app.press("id:factory-mode-replay");
+    await app.waitFor("id:line-card-1");
+    expect(asked.count).toBe(1);
+  });
+
   test("campus isolates an offline repository and opens the chosen line at the paused minute", async () => {
     const mobile = "repo_fedcba9876543210";
     const offline = "repo_1111111111111111";
@@ -62,6 +80,7 @@ describe("the Line on Progress", () => {
       },
     });
     await app.press("id:board-view-campus");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-play");
     await app.wait(100);
     expect(app.layout("id:campus-map")!.height).toBeGreaterThan(0);
@@ -106,6 +125,7 @@ describe("the Line on Progress", () => {
     expect(app.shows("id:board-parents-filter")).toBe(true);
     expect(asked.count).toBe(0);
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     expect(app.shows("id:board-parents-filter")).toBe(false);
     const card = app.texts("id:line-card-1").join("\n");
@@ -122,6 +142,7 @@ describe("the Line on Progress", () => {
   test("play starts before the first event, moves the cards and stops at the end", async () => {
     const { app } = await openLine(() => ok(day(at(12))));
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     await app.press("id:line-play");
     await app.wait(200);
@@ -152,6 +173,7 @@ describe("the Line on Progress", () => {
       { ...launch, kind: "review", receipt: "review", at: at(10), pull_request: 4 },
     ])));
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-3");
     expect(app.shows("id:line-art-3-claude")).toBe(true);
     expect(app.shows("id:line-art-4-claudeReview")).toBe(true);
@@ -166,6 +188,7 @@ describe("the Line on Progress", () => {
       { ...worker, receipt: "model", pull_request: 4, kind: "review", runtime: null, model: "deepseek-v4.1-flash" },
     ])));
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     expect(app.shows("id:line-art-1-pi")).toBe(true);
     expect(app.shows("id:line-art-2-dsh")).toBe(true);
@@ -178,6 +201,7 @@ describe("the Line on Progress", () => {
     let now = at(12);
     const { app } = await openLine(() => ok(day(now)));
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     now = at(13);
     await app.wait(31_000);
@@ -198,6 +222,7 @@ describe("the Line on Progress", () => {
     let reply = ok(day(at(12)));
     const { app } = await openLine(() => reply);
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     reply = { body: { state: "stale", day: day(at(12)) }, headers: { etag: '"stale"' } };
     await app.wait(31_000);
@@ -214,6 +239,7 @@ describe("the Line on Progress", () => {
   test("one followed card keeps only its own events in the log, and Escape shows all again", async () => {
     const { app } = await openLine(() => ok(day(at(12))));
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     const log = () => app.texts("id:line-log").join("");
     expect(log()).toContain("#1");
@@ -230,6 +256,7 @@ describe("the Line on Progress", () => {
     let reply = refused("day_pending");
     const { app } = await openLine(() => reply);
     await app.press("id:board-view-line");
+    await app.press("id:factory-mode-replay");
     await app.waitFor(`text:${translate("en", "line.loading")}`);
     reply = refused("day_read_failed");
     await app.waitFor(`text:${translate("en", "line.reason.day_read_failed")}`);

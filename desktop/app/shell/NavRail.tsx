@@ -31,7 +31,7 @@ import {
 } from "../ui";
 import type { QuotaController } from "../features/board/quota-api";
 import { QuotaMeter } from "./QuotaMeter";
-import { ChatList, CodeRail, type OpenProjects } from "./ChatList";
+import { ChatList, CodeRail } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -123,7 +123,6 @@ export interface NavRailProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
   readonly home: HomeView;
-  readonly projects: OpenProjects;
   readonly chats: (repositoryId: string) => ChatFacts;
   readonly quota: QuotaController;
 }
@@ -213,7 +212,7 @@ export function NavRail(props: NavRailProps) {
         </If>
         <If when={!isCollapsed()} else={<View class="flex-1" />}>
           <If when={code()} else={
-            <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
+            <ChatList store={props.store} reported={props.home.repositories} />
           }>
             <CodeRail store={props.store} reported={props.home.repositories} chats={props.chats} />
           </If>

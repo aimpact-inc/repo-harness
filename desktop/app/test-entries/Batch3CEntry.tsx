@@ -19,6 +19,7 @@ import { DirectionView } from "../features/direction/DirectionView";
 import { BOARD_TEXT } from "../features/direction/direction-board.fixture";
 import { DocsPage } from "../features/docs/DocsPage";
 import { toggleOperatorLocale } from "../i18n";
+import { parentBoard } from "./parent-board-flow.fixture";
 
 const REPO_ID = "repo_0123456789abcdef";
 const COMMIT_A = "a".repeat(40);
@@ -249,6 +250,10 @@ const SAMPLE_MAP: ArchitectureMapV1 = {
       ],
       outcomes: [],
     },
+    // The reported sequence, anchored to this screen fixture's existing nodes.
+    { ...parentBoard, capability: "capability.core.board", participants: [
+      { id: "board", node: "capability.core.board" }, { id: "command", node: "capability.core.operator" },
+    ] },
   ],
   flow_evidence: [],
   sizes: {

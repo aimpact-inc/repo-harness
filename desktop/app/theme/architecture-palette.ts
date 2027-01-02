@@ -13,6 +13,8 @@ export const SCENE_SVG_VIEW_STYLE: Readonly<Record<string, string>> = {
   selected: ".selected{stroke:#F08A3C;stroke-width:2}",
   lifeline: ".lifeline{fill:#8C96A3;stroke:none}",
   fragment: ".fragment{stroke-dasharray:5 4}",
+  "sequence-frame": ".sequence-frame{fill:none;stroke:#8C96A3}",
+  "sequence-fragment": ".sequence-fragment{stroke-dasharray:5 4;stroke-width:1}",
   terminal: ".terminal{fill:#FFFFFF}",
   success: ".fragment.success{fill:#EDF7F0;stroke:#2C6A3D}.terminal.success{stroke:#2C6A3D}",
   error: ".fragment.error{fill:#FBEFEF;stroke:#B42318}.terminal.error{stroke:#B42318}",

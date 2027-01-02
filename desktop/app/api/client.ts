@@ -11,9 +11,12 @@ import {
 import {
   CONVERSATION_LOCATION,
   DEFAULT_LOCATION,
+  PM_LOCATION,
+  boardRepository,
   parseWorkspaceLocation,
   type WorkspaceLocation,
 } from "./location";
+import { createLastRepository, type LastRepositoryStorage } from "./last-repository";
 
 
 export type ApiReadResult<T> =
@@ -220,10 +223,12 @@ export interface OperatorStore {
   readonly lastRefreshedAt: Accessor<string | null>;
   readonly navigate: (next: WorkspaceLocation) => void;
   readonly navigateFragment: (fragment: string) => void;
-  /** Restores the repository that the user chose last, before the first read of the repositories. */
+  /** Starts loading the local preference. The first verified registry read may restore the project. */
   readonly hydrateRepository: () => Promise<void>;
   /** The user's choice in the repository switch. */
   readonly selectRepo: (repoId: string) => void;
+  /** The flat Bot project row opens the persistent PM, never a Worker conversation. */
+  readonly openProjectPm: (repoId: string) => void;
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
   readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
   readonly closeConversation: () => void;
@@ -238,9 +243,8 @@ export type ThreadPick =
   | { readonly thread_id: string; readonly seat_ref: string | null }
   | { readonly thread_id: null; readonly seat_ref: string };
 
-const SELECTED_REPOSITORY_KEY = "repo-harness:operator-repository";
-
-export function createOperatorStore(): OperatorStore {
+export function createOperatorStore(storage: LastRepositoryStorage = Storage): OperatorStore {
+  const lastRepository = createLastRepository(storage);
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
   const selectedRepoId = signal<string | null>(null);
   const code = signal<CodeSelection | null>(null);
@@ -266,7 +270,8 @@ export function createOperatorStore(): OperatorStore {
       openThread.set(null);
     });
 
-  const navigate = (next: WorkspaceLocation) => {
+  const applyNavigation = (next: WorkspaceLocation) => {
+    lastRepository.cancel();
     batch(() => {
       code.set(null);
       if (next.workspace !== "chat") closeConversation();
@@ -274,27 +279,37 @@ export function createOperatorStore(): OperatorStore {
     });
   };
 
-  const navigateFragment = (fragment: string) => {
-    navigate(parseWorkspaceLocation(fragment));
-  };
-
-  const hydrateRepository = async () => {
-    try {
-      const stored = await Storage.getItem(SELECTED_REPOSITORY_KEY);
-      if (typeof stored === "string" && selectedRepoId() === null) selectedRepoId.set(stored);
-    } catch {
-      // Without storage the first repository opens.
-    }
-  };
-
   const selectRepo = (repoId: string) => {
-    void Storage.setItem(SELECTED_REPOSITORY_KEY, repoId).catch(() => {
-      // Keep the choice in memory when storage is unavailable.
-    });
+    if (!repositories().some(row => row.repository_id === repoId)) return;
+    void lastRepository.remember(repoId);
     batch(() => {
       code.set(null);
       selectedRepoId.set(repoId);
       if (location().workspace === "chat") conversationRepoId.set(repoId);
+    });
+  };
+
+  const navigate = (next: WorkspaceLocation) => {
+    batch(() => {
+      applyNavigation(next);
+      // Home/Progress links are also explicit selections, not just the switcher.
+      const id = next.workspace === "board" ? boardRepository(next.item) : null;
+      if (id !== null) selectRepo(id);
+    });
+  };
+
+  const navigateFragment = (fragment: string) => {
+    // An address may open a view but cannot rewrite the user's saved selection.
+    applyNavigation(parseWorkspaceLocation(fragment));
+  };
+
+  const hydrateRepository = lastRepository.hydrate;
+
+  const openProjectPm = (repoId: string) => {
+    if (!repositories().some(row => row.repository_id === repoId)) return;
+    batch(() => {
+      navigate(PM_LOCATION);
+      selectRepo(repoId);
     });
   };
 
@@ -303,7 +318,7 @@ export function createOperatorStore(): OperatorStore {
       navigate(CONVERSATION_LOCATION);
       openThread.set(thread ?? null);
       if (repoId === null || !repositories().some((row) => row.repository_id === repoId)) return;
-      if (repoId !== selectedRepoId()) selectRepo(repoId);
+      selectRepo(repoId);
       conversationRepoId.set(repoId);
     });
   };
@@ -328,6 +343,8 @@ export function createOperatorStore(): OperatorStore {
     const current = () => generation===refreshGeneration && !controller.signal.aborted;
     try {
       const readRegistry = async () => {
+        await lastRepository.ready();
+        if (!current()) return;
         const reposResult = await getJson<OperatorRepositoriesV1>(
           origin, "/api/v1/repositories", decodeOperatorRepositories, controller.signal,
         );
@@ -340,6 +357,13 @@ export function createOperatorStore(): OperatorStore {
             registryObservation.set({origin,hostEpoch,repositories:reposResult.data.repositories});
             staleRegistrations.set(reposResult.data.stale_registrations);
             repositoriesError.set(null);
+            const resume = lastRepository.take(reposResult.data.repositories);
+            if (resume !== null) {
+              closeConversation();
+              selectedRepoId.set(resume);
+              // Same landing as clicking the project in the sidebar. No Worker grant or session.
+              location.set(PM_LOCATION);
+            }
             const currentSelected = selectedRepoId();
             if (
               currentSelected !== null &&
@@ -347,6 +371,7 @@ export function createOperatorStore(): OperatorStore {
             ) {
               // The next selection is not the user's choice, so it opens no conversation.
               closeConversation();
+              if (location().workspace === "pm") location.set(DEFAULT_LOCATION);
               selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
             } else if (
               currentSelected === null &&
@@ -387,7 +412,14 @@ export function createOperatorStore(): OperatorStore {
   return {
     location,
     code,
-    setCode: (choice) => code.set(choice),
+    setCode: (choice) => {
+      lastRepository.cancel();
+      if (choice !== null && repositories().some(row => row.repository_id === choice.repositoryId)) {
+        void lastRepository.remember(choice.repositoryId);
+      }
+      // Code-only selection does not change the conversation grant or selected Bot.
+      code.set(choice);
+    },
     selectedRepoId,
     conversationRepoId,
     openThread,
@@ -406,6 +438,7 @@ export function createOperatorStore(): OperatorStore {
     navigateFragment,
     hydrateRepository,
     selectRepo,
+    openProjectPm,
     openConversation,
     closeConversation,
     refresh,
