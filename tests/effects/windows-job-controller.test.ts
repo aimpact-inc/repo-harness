@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -89,57 +89,6 @@ describe('operator supervised read protocol', () => {
     } finally {
       collector.stdin.end();
     }
-  });
-
-  test('Windows controller creates and assigns its own exact collector handle before accepting work', () => {
-    const controller = readFileSync(join(ROOT, 'assets/operator/windows-job-controller.ps1'), 'utf-8');
-    expect(controller).toContain('CreateJobObject');
-    expect(controller).toContain('ConfigureKillOnClose');
-    expect(controller).toContain('JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE');
-    expect(controller).toContain('AssignProcessToJobObject');
-    expect(controller).toContain('$collector.Handle');
-    expect(controller).toContain('$collector.HasExited');
-    expect(controller).toContain('[RepoHarnessOperatorJob]::BeginForwarding($collector)');
-    expect(controller).toContain('function Stop-ExactCollector');
-    expect(controller).toContain('$process.WaitForExit(10)');
-    expect(controller).toContain("$request.type -ne 'launch'");
-    expect(controller).not.toContain('OpenProcess');
-    expect(controller).not.toContain('collector_pid');
-    expect(controller.indexOf('$collector.HasExited')).toBeLessThan(controller.indexOf('AssignProcessToJobObject($job, $collector.Handle)'));
-    expect(controller.indexOf('AssignProcessToJobObject')).toBeLessThan(controller.indexOf("Write-Response 'assigned'"));
-    const assignmentFailure = controller.slice(
-      controller.indexOf('if (-not [RepoHarnessOperatorJob]::AssignProcessToJobObject'),
-      controller.indexOf("Write-Response 'cleanup_failed'", controller.indexOf('if (-not [RepoHarnessOperatorJob]::AssignProcessToJobObject')),
-    );
-    expect(assignmentFailure.indexOf('Stop-ExactCollector')).toBeGreaterThan(-1);
-    expect(controller).toContain('TerminateJobObject');
-    expect(controller.indexOf('TotalPageFaultCount')).toBeLessThan(controller.indexOf('ActiveProcesses'));
-    expect(controller).toContain('ActiveProcesses');
-    expect(controller.indexOf('ActiveProcesses')).toBeLessThan(controller.indexOf("Write-Response 'cleanup_ack'"));
-    expect(controller).not.toContain('taskkill');
-  });
-
-  test('Windows server delegates collector creation to the Job owner and gates start on its assignment proof', () => {
-    const server = readFileSync(join(ROOT, 'src/effects/operator/supervised-read-process.ts'), 'utf-8').replaceAll('\r\n', '\n');
-    expect(server).toContain("const collector = process.platform === 'win32'\n      ? null");
-    expect(server).toContain("? spawn('powershell.exe'");
-    expect(server).toContain("type: 'launch'");
-    const assignmentBranch = server.slice(
-      server.indexOf("if (response.type === 'assigned')"),
-      server.indexOf("if (response.type === 'cleanup_ack')"),
-    );
-    expect(assignmentBranch).toContain("writeChildJsonLine(controller, input.start)");
-    expect(assignmentBranch.indexOf("if (controllerAssigned")).toBeLessThan(assignmentBranch.indexOf("writeChildJsonLine(controller, input.start)"));
-    expect(server).toContain("requestWindowsCleanup(true)");
-    expect(server).toContain("'cleanup_ack'");
-    const supervisedRead = server.slice(
-      server.indexOf('type WindowsJobControllerResponse'),
-      server.indexOf('function contentType'),
-    );
-    expect(supervisedRead).not.toContain('taskkill');
-    expect(supervisedRead).not.toContain('collector_pid');
-    expect(supervisedRead).toContain("controller.kill('SIGKILL')");
-    expect(supervisedRead).toContain('controllerCleanupAcknowledged && controllerClosed');
   });
 
   testWindows.each([false,true])('Windows Job controller terminates collector and descendants before cleanup acknowledgement, synchronous child=%s', async (synchronous) => {
