@@ -1019,7 +1019,7 @@ test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown
   const host = withExecutionSlots({
     ...herdrBoardPorts.boardHostPorts({ env }),
     seatTerminals: () => ({ status: 'observed', terminals: [{
-      address: 't9', state: 'live', name: null, agent: null, agent_pid: null, turn: 1, cwd: fixture.cwd, where: null,
+      address: 't9', state: 'live', name: null, agent: null, turn: 1, cwd: fixture.cwd, where: null,
       status: 'done', status_kind: null, status_msg: null, status_ms: 1, labels: { seat: 'gatekeeper', pr: String(PUBLISH_PR) },
     }] }),
     closeTerminal: () => { throw new Error('must not close a held or unpublished seat'); },
@@ -1975,7 +1975,7 @@ function agyTranscriptFixture() {
 
 const plannerLine = (input: number, cached: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: input, cache_read_tokens: cached }) + '\n';
 
-/** The contract seat-reset-store.ts relies on: a missing transcript throws ENOENT rather than returning null. */
+/** The WorkerMeter transcript reader contract: a missing transcript throws ENOENT rather than returning null. */
 const thrownCode = (run: () => unknown) => {
   try { run(); return null; } catch (error) { return (error as NodeJS.ErrnoException).code ?? null; }
 };

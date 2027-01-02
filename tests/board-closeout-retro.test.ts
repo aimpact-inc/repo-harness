@@ -5,7 +5,6 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixtur
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
 import { FIXED_SEATS, workerSeats } from './helpers/seat-config-fixture';
 import { itemHoldState, itemSeatUnknown, itemStage } from '../desktop/app/features/board/board-facts';
-import { STALLED_WORKING_MS } from '../src/core/board/attention-constants';
 import { supervisorObservationWindowMs } from '../src/effects/board/supervisor-loop';
 import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
@@ -16,8 +15,6 @@ import { askQuestionStorePath } from '../src/effects/board/attention-inbox/ask-q
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
-import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
-import { recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { decodeBoard, projectBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
 import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from '../src/core/board/plan-block';
@@ -26,7 +23,7 @@ import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readi
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import {
   collectBoard, collectBoardThrough,
-  seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
+  seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../src/effects/board/collect';
 import {
   BOARD_GH_CONCURRENCY, BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError,
@@ -201,7 +198,6 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
       required_contexts: new Map([['main', { status: 'observed', contexts: ['Required / CI'] }]]),
       path_owners: { status: 'observed', owners: [{ path: 'src/app.ts', status: 'owned', capability: 'ui' }] },
       execution: { status: 'observed', terminals: [] },
-      seat_liveness: { status: 'observed', probes: [] },
       daily_run: { status: 'unavailable', reason: 'test' },
       tooling: template.tooling,
     });
@@ -921,57 +917,24 @@ test('a rendered record with multiline finding values parses to its finding IDs'
   }
 });
 
-test('seat liveness observes actual child processes and transcript byte progress', async () => {
-  const recorded = await replay();
-  const since = Date.parse(recorded.observed_at) - STALLED_WORKING_MS - 60_000;
-  const screen = (text: string) => seatScreenHash(text);
-  // boardHostPorts().childProcessCounts() returns both counts and direct child_pids from one `ps` read.
-  const psBin = tmpWorkspace('a22-ps-bin');
-  roots.push(psBin);
-  writeFileSync(join(psBin, 'ps'), `#!/bin/sh\nprintf '  5001 4444\\n  5002 4444\\n  9001 4242\\n'\n`);
-  chmodSync(join(psBin, 'ps'), 0o755);
-  const psRead = boardHostPorts({ env: { PATH: `${psBin}:/bin:/usr/bin` } }).childProcessCounts();
-  expect(psRead).toEqual({ status: 'observed', counts: new Map([[4444, 2], [4242, 1]]), child_pids: new Map([[4444, [5001, 5002]], [4242, [9001]]]) });
-
-  // The collector reads the process table once, computes child_pids_digest from child_pids, and reads stage-seat transcript_bytes.
-  const repoId = 990_000_000 + process.pid;
-  const seatSessionDir = join('/tmp/repo-harness-seats', String(repoId));
-  const transcriptDir = tmpWorkspace('a22-transcript');
-  roots.push(transcriptDir, seatSessionDir);
-  const transcriptPath = join(transcriptDir, 'orch.jsonl');
-  writeFileSync(transcriptPath, '{"line":1}\n');
-  recordSeatSession(
-    { seat: 'orchestrator', repository: String(repoId) },
-    { host: 'claude', sessionId: 's1', transcriptPath, source: 'startup', model: 'opus', effort: 'high' },
-    REPLAY_NOW,
-  );
-  const read = (address: string, seatName: string, status_ms: number, pid: number, extraLabels: Record<string, string> = {}) =>
-    ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null,
-      status_ms, turn: 3, cwd: null, where: 'repo-harness / 1', agent_pid: pid, labels: { seat: seatName, ...extraLabels } }) as const;
-  const screens: string[] = [];
+test('Board publishes current Worker execution without the retired screen, process-table or transcript diagnostics', async () => {
+  const read = await replay();
+  const since = Date.parse(read.observed_at) - 600_000;
+  const worker = (address: string, status: string, turn: number) => ({
+    address, name: null, agent: 'pi', state: 'live', status, status_kind: null, status_msg: null,
+    status_ms: since, turn, cwd: null, where: 'repo-harness / 1', labels: { seat: 'worker-astra-medium', issue: '1477' },
+  }) as const;
   const host: BoardHostPortsV1 = { ...boardHostPorts({ env: { PATH: '/nonexistent' } }),
-    seatTerminals: () => ({ status: 'observed', terminals: [
-      read('t7', 'worker-astra-medium', since, 4242, { issue: '1477' }),
-      read('t3', 'orchestrator', since, 4444),
-      read('t8', 'worker-astra-medium', Date.parse(recorded.observed_at) - 60_000, 4343, { issue: '1477' }),
-    ] }),
-    childProcessCounts: () => ({ status: 'observed', counts: new Map([[4343, 2], [4444, 1]]), child_pids: new Map([[4343, [10, 11]], [4444, [5001]]]) }),
-    seatRead: (address) => { screens.push(address); return { status: 'observed', text: '\u280b Working (5m 12s)', complete: false, why: 'working' }; } };
-  const firstRead = await replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
-  expect([firstRead.seat_liveness, screens]).toEqual([{
-    status: 'observed',
-    probes: [
-      { address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u2819 Working (9m 1s)'), child_pids_digest: childPidsDigest([]), transcript_bytes: null },
-      { address: 't3', status_ms: since, turn: 3, children: 1, screen_hash: screen('\u2819 Working (9m 1s)'), child_pids_digest: childPidsDigest([5001]), transcript_bytes: 11 },
-    ],
-  }, ['t7', 't3']]);
-  // Appending bytes to the orchestrator transcript advances transcript_bytes and suppresses A22 on the next poll (>5m later), while 1s apart emits no A22.
-  writeFileSync(transcriptPath, '{"line":1}\n{"line":2}\n');
-  const secondRead = await replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
-  expect(secondRead.seat_liveness).toMatchObject({ status: 'observed', probes: [
-    { address: 't7', transcript_bytes: null }, { address: 't3', transcript_bytes: 22 },
+    seatTerminals: () => ({ status: 'observed', terminals: [worker('t7', 'working', 3), worker('t8', 'idle', 4)] }),
+  };
+  const observed = await replay({ host });
+  expect(observed.execution).toMatchObject({ status: 'observed', terminals: [
+    { address: 't7', status: 'working', turn: 3 },
+    { address: 't8', status: 'idle', turn: 4 },
   ] });
-
+  expect(observed).not.toHaveProperty('seat_liveness');
+  expect(host).not.toHaveProperty('childProcessCounts');
+  expect(host).not.toHaveProperty('seatRead');
 });
 
 test('the host read maps the Herdr.app where label and leaves an unbound seat null', async () => {
@@ -1189,7 +1152,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   git(unpushed, 'commit', '-q', '--allow-empty', '-m', 'local only');
   writeFileSync(join(edited, 'note.txt'), 'draft');
   const terminal = (address: string, cwd: string | null, labels: Record<string, string>, state: 'live' | 'finished' = 'live', seat: string | null = 'worker-astra-medium', status: string | null = 'done') => ({ address, name: null, agent: 'claude-code', state, status,
-    status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd, foreground_cwd: state === 'live' ? cwd : null, where: 'repo-harness / #1474', agent_pid: null, labels: { ...(seat === null ? {} : { seat }), ...labels } });
+    status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd, foreground_cwd: state === 'live' ? cwd : null, where: 'repo-harness / #1474', labels: { ...(seat === null ? {} : { seat }), ...labels } });
   const terminals = [terminal('t1', clean, { issue: '11' }), terminal('t2', clean, { seat: 'gatekeeper', pr: '21' }), terminal('t3', join(root, 'gone-caller'), { seat: 'orchestrator' }, 'finished'),
     terminal('t4', kept, { issue: '12' }), terminal('t5', unpushed, { seat: 'reviewer', pr: '22' }), terminal('t6', kept, { issue: '12', pr: '99' }),
     terminal('t7', edited, { seat: 'gatekeeper', pr: '22' }), terminal('t8', main, { seat: 'reviewer', pr: '23' }), terminal('t9', main, { seat: 'reviewer', pr: '24' }),
@@ -2222,8 +2185,8 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
 
   const closed: string[] = [];
   const terminals: BoardSeatTerminalReadV1[] = [
-    { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, foreground_cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker-astra-medium', issue: '101', pr: '31' } },
-    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, foreground_cwd: withKnownRuntime, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker-astra-medium', issue: '102', pr: '32' } },
+    { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, foreground_cwd: withDistNote, where: 'repo / #1', labels: { seat: 'worker-astra-medium', issue: '101', pr: '31' } },
+    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, foreground_cwd: withKnownRuntime, where: 'repo / #1', labels: { seat: 'worker-astra-medium', issue: '102', pr: '32' } },
   ];
   const runCloseout = (pr: number, failClosedOnIgnored: boolean) => runBoardCloseout({
     repo_root: main,

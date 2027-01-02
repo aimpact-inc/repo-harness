@@ -1100,7 +1100,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     // runDispatch passes hc status through to planDispatch: done workers use no busy slot, while working workers hit seat_limits.worker.
     const terminalWithStatus = (issueNumber: string, status: string) => ({
       address: `t${issueNumber}`, name: null, agent: 'claude', state: 'live' as const, status,
-      status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null, agent_pid: null,
+      status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null,
       labels: { seat: 'worker-astra-medium', issue: issueNumber, parent: '100' },
     });
     const doneHost = {

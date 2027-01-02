@@ -21,8 +21,7 @@ import type { BridgeHookOutput } from '../src/cli/hook/hook-protocol';
 import { commitAll, initGitRepo, sandboxEnv, tmpWorkspace } from './helpers/repo-fixture';
 import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
-import { SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
-import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
+import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../src/cli/hook/mailbox-format';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { seedHistoricalAssignment } from './helpers/mailbox-service-fixture';
@@ -303,7 +302,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test('historical orchestrator SessionStart remains observable but Stop never writes a retired reset request', async () => {
+  test('historical orchestrator SessionStart and Stop never write retired session or reset files', async () => {
     const repository = String(9_300_000_000 + process.pid);
     const identity = { seat: 'orchestrator', repository } as const;
     const f = await fixture({
@@ -318,13 +317,8 @@ describe('Pi real SDK with scripted provider fixture', () => {
     try {
       const sessionFile = f.session.sessionManager.getSessionFile();
       expect(sessionFile).toBeDefined();
-      expect(readSeatSession(identity)).toMatchObject({
-        host: 'pi',
-        source: 'startup',
-        transcriptPath: sessionFile,
-        model: 'google-ai-ultra/gemini-4-neon',
-        effort: 'xhigh',
-      });
+      const directory = join('/tmp/repo-harness-seats', repository, 'orchestrator');
+      expect(existsSync(join(directory, 'session.json'))).toBe(false);
 
       const highUsageMessage: AssistantMessage = {
         ...assistant([{ type: 'text', text: 'first answer' }]),
@@ -335,7 +329,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       };
       f.script.push(highUsageMessage);
       await f.session.prompt('High context below transcript bound.', { expandPromptTemplates: false });
-      const requestPath = seatResetRequestPath(identity);
+      const requestPath = join(directory, "request.json");
       expect(existsSync(requestPath)).toBe(false);
 
       // A large historical transcript remains observable; Stop must not revive the retired reset writer.
@@ -345,6 +339,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.session.prompt('Reach the transcript bound.', { expandPromptTemplates: false });
 
       expect(existsSync(requestPath)).toBe(false);
+      expect(existsSync(join(directory, "session.json"))).toBe(false);
 
       const stops = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'Stop');
       expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, false]);
@@ -352,7 +347,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(stopOutputs.map(output => output.decision)).toEqual(['none', 'none']);
       expect(f.providerContexts.length).toBe(2);
     } finally {
-      rmSync(seatResetDirectory(identity), { recursive: true, force: true });
+      rmSync(join("/tmp/repo-harness-seats", repository, "orchestrator"), { recursive: true, force: true });
       await f.close();
     }
   });

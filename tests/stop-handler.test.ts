@@ -6,19 +6,17 @@ import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
   runStopHandler as runStopHandlerRuntime,
-  SEAT_RESET_SOFT_WARN_BYTES,
+  WORKER_METER_TRANSCRIPT_BYTES,
   WORKER_METER_CEILING_MIN,
   WORKER_METER_ELAPSED_MS,
 } from '../src/cli/hook/stop-handler';
 import {
   SEAT_STARTED_AT_ENV,
-  seatResetDirectory, seatResetRequestPath, seatSessionPath,
   workerMeterDirectory, workerMeterIdentity,
 } from '../src/core/board/seats-dispatch/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError, type HookIdentity } from '../src/cli/hook/hook-input';
 import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
-import { readSeatSession, recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -126,8 +124,8 @@ function writeSparseTranscript(path: string, line: string, size: number): void {
 test('legacy orchestrator Stop never creates or overwrites a reset request at any size', () => {
   const root = fixture();
   const identity = { seat: 'orchestrator', repository: String(9_119_000_000 + process.pid) } as const;
-  const directory = seatResetDirectory(identity);
-  const request = seatResetRequestPath(identity);
+  const directory = join("/tmp/repo-harness-seats", identity.repository, identity.seat);
+  const request = join(directory, "request.json");
   const transcript = join(root, 'legacy.jsonl');
   writeSparseTranscript(transcript, '{}\n', 40 * 1024 * 1024);
   fixtures.push(dirname(directory));
@@ -148,7 +146,7 @@ test('legacy orchestrator Stop never creates or overwrites a reset request at an
 test.skipIf(process.platform === 'win32')('old Orchestrator prompt no longer writes owner input records', () => {
   const repository=String(9_110_000_000+process.pid);
   const identity={seat:'orchestrator',repository} as const;
-  const dir=seatResetDirectory(identity), root=fixture();
+  const dir=join("/tmp/repo-harness-seats", identity.repository, identity.seat), root=fixture();
   try {
     mkdirSync(dir,{recursive:true});
     const path=join(dir,'owner-input.json'), env={HOME:join(root,'home'),TMPDIR:root,REPO_HARNESS_SEAT:'orchestrator',REPO_HARNESS_SEAT_REPOSITORY:repository};
@@ -173,6 +171,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
   });
 
   test('workerMeterIdentity and workerMeterDirectory derive single-authority thresholds and fail closed on invalid inputs', () => {
+    expect(WORKER_METER_TRANSCRIPT_BYTES).toBe(16 * 1024 * 1024);
     expect(WORKER_METER_ELAPSED_MS).toBe(60 * 60_000);
     expect(WORKER_METER_CEILING_MIN).toBe(120);
     expect(SEAT_STARTED_AT_ENV).toBe('REPO_HARNESS_SEAT_STARTED_AT');

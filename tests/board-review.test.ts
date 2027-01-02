@@ -909,7 +909,7 @@ test.each([
 test('matchingWorkerTerminals orders live worker matches by closing issue, PR label, then canonical worktree cwd', () => {
   const mk = (address: string, seat: string, extra: Partial<BoardSeatTerminalReadV1> = {}): BoardSeatTerminalReadV1 => ({
     address, name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: null, where: null, agent_pid: null, labels: { seat }, ...extra,
+    turn: 0, cwd: null, where: null, labels: { seat }, ...extra,
   });
   const terminals: BoardSeatTerminalReadV1[] = [
     mk('t1', 'orchestrator', { cwd: '/tmp/wt-2479' }),
@@ -931,7 +931,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   // Worker t10 was started in the primary checkout while the PR head lives in /tmp/wt-2479 (P1 trigger).
   const worker: BoardSeatTerminalReadV1 = {
     address: 't10', name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: '/repo/primary', where: 'repo / #2479', agent_pid: null, labels: { seat: 'worker-astra-xhigh', issue: '2479', parent: '2457' },
+    turn: 0, cwd: '/repo/primary', where: 'repo / #2479', labels: { seat: 'worker-astra-xhigh', issue: '2479', parent: '2457' },
   };
   let tabsState: HerdrAppTab[] = [mkTab('tb1', '#2479', [['t10', 'p1']])];
   const calls: HerdrSeatPlacement[] = [];
@@ -1055,7 +1055,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   const split = Promise.withResolvers<HerdrSeatPlacement>();
   const worker: BoardSeatTerminalReadV1 = {
     address: 't10', name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: root, where: null, agent_pid: null, labels: { seat: 'worker-astra-xhigh', issue: '10' },
+    turn: 0, cwd: root, where: null, labels: { seat: 'worker-astra-xhigh', issue: '10' },
   };
   const workerTab: HerdrAppTab = { id: 'tb1', name: '#10', active: true, paneCount: 1, terminals: [{ terminal: 't10', pane: 'p1', name: null, status: null, app: null }] };
   const p = ports({

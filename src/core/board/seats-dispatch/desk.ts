@@ -6,10 +6,6 @@ export const ISSUE_FLOW_WORKER_LIMIT = 8;
 /** Total live worker seats per parent: twice the busy target so waiting (`done`/`idle`) workers can coexist up to 16. */
 export const ISSUE_FLOW_LIVE_WORKER_LIMIT = ISSUE_FLOW_WORKER_LIMIT * 2;
 export const REVIEW_SEATS = new Set<string>(ROLE_SEAT_IDS.filter(isReviewSeat));
-/** Worker and review task seats monitored for quota reset recovery (A23). */
-export const isTaskSeat = (seat: string): boolean => isWorkerSeat(seat) || REVIEW_SEATS.has(seat);
-/** Every seat observed by A22 liveness monitoring, including `orchestrator` (#3796). */
-export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || seat === 'orchestrator';
 
 const HC_STATUS_WORDS = ['working', 'blocked', 'error', 'done', 'idle'] as const;
 export type HcStatusClass = typeof HC_STATUS_WORDS[number] | 'unreported' | 'other';

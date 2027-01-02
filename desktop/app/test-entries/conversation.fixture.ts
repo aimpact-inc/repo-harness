@@ -177,7 +177,7 @@ const board = {
   plan: { status: "absent", truncated: false }, merge_hold: { status: "none" },
   items: [item(812, "切换仓库后清空旧消息"), item(813, "窄窗口布局"), item(814, "界面文案")],
   pull_requests: [], path_owners: { status: "observed", owners: [] },
-  execution: { status: "observed", terminals: [] }, seat_liveness: { status: "observed", probes: [] },
+  execution: { status: "observed", terminals: [] },
   daily_run: { status: "missing" },
   tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
 };

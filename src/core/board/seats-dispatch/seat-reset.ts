@@ -1,11 +1,7 @@
-// The handoff reset of the orchestrator seat (#1972, #2625, #3757, #3762). Each host compacts its own context; repo-harness
-// asks for a handoff reset only when the transcript reaches the size bound, and only the Supervisor carries it out.
+// Seat launch environment and WorkerMeter identity. Host-native context management owns resets.
 import { isWorkerSeat, type WorkerSeatId } from '../seats-settings';
 
-/** The seat that resets through a handoff. The `rh seats argv` env names it. */
-export type ResetSeat = 'orchestrator';
-
-/** The env of a reset seat, set only by `rh seats argv` with `--repository-id`. */
+/** The seat launch environment. */
 export const SEAT_ENV = 'REPO_HARNESS_SEAT';
 /** Every seat launch sets this, also one without a label or a mailbox key. */
 export const SEAT_CONTEXT_ENV = 'REPO_HARNESS_SEAT_CONTEXT';
@@ -13,7 +9,7 @@ export const SEAT_REPOSITORY_ENV = 'REPO_HARNESS_SEAT_REPOSITORY';
 /** The mailbox binding key of this seat process, given only through the environment. */
 export const SEAT_MAILBOX_KEY_ENV = 'REPO_HARNESS_SEAT_MAILBOX_KEY';
 
-/** The effective model and effort of the reset seat launch (#2633); the SessionStart hook records them in `session.json`. */
+/** Effective launch model and effort for the native seat brief. */
 export const SEAT_MODEL_ENV = 'REPO_HARNESS_SEAT_MODEL';
 export const SEAT_EFFORT_ENV = 'REPO_HARNESS_SEAT_EFFORT';
 /** The epoch-ms start timestamp of a live worker seat launch; Stop uses it for the non-blocking WorkerMeter advisory. */
@@ -32,46 +28,13 @@ export function seatLaunchModel(env: NodeJS.ProcessEnv): SeatLaunchModel {
   return { model: env[SEAT_MODEL_ENV] || null, effort: env[SEAT_EFFORT_ENV] || null };
 }
 
-/** The interactive hosts that support an automated reset command. */
-export type InteractiveResetHost = 'claude' | 'pi' | 'antigravity';
-/** Hosts whose SessionStart writes the seat session record; Codex records a session but has no in-pane reset. */
-export type SeatSessionHost = InteractiveResetHost | 'codex';
-
-const MIB = 1024 * 1024;
-
-/**
- * Transcript size bound that triggers a handoff reset (#2625, #3757, #3762): 32 MiB for Claude and Pi.
- * Antigravity compacts by itself at about 512K tokens into one lossy fixed-template summary. It clears no old tool
- * output before that and reads no active file back after it. At about 4 bytes per token, 4 MiB is about two such
- * windows, so the handoff comes before lossy compactions pile up. The soft advisory comes at half the bound.
- */
-const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = { claude: 32 * MIB, pi: 32 * MIB, antigravity: 4 * MIB };
-export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => SEAT_RESET_TRANSCRIPT_BYTES[host];
-
-/** The issue fixes this path; a resumed seat reads it after `/clear`, `/new` or relaunch. */
 const SEATS_ROOT = '/tmp/repo-harness-seats';
 const POSITIVE = /^[1-9][0-9]*$/u;
-
-export interface SeatResetIdentity {
-  readonly seat: ResetSeat;
-  readonly repository: string;
-}
 
 export interface WorkerMeterIdentity {
   readonly seat: WorkerSeatId;
   readonly repository: string | null;
   readonly startedAtMs: number | null;
-}
-
-export function isResetSeat(value: unknown): value is ResetSeat {
-  return value === 'orchestrator';
-}
-
-/** The seat identity from the env, or null when the session is not a reset seat. */
-export function seatResetIdentity(env: NodeJS.ProcessEnv): SeatResetIdentity | null {
-  const seat = env[SEAT_ENV];
-  const repository = env[SEAT_REPOSITORY_ENV];
-  return isResetSeat(seat) && repository !== undefined && POSITIVE.test(repository) ? { seat, repository } : null;
 }
 
 /**
@@ -92,8 +55,6 @@ export function workerMeterIdentity(env: NodeJS.ProcessEnv): WorkerMeterIdentity
   return { seat, repository, startedAtMs };
 }
 
-export const seatResetDirectory = (identity: SeatResetIdentity): string => `${SEATS_ROOT}/${identity.repository}/${identity.seat}`;
-
 /** Symlink-safe marker directory under SEATS_ROOT for one worker seat. Fails closed on invalid seat or repository ids. */
 export function workerMeterDirectory(seat: WorkerSeatId, repository: string | null): string {
   if (!isWorkerSeat(seat)) throw new Error(`Invalid worker seat for meter directory: ${String(seat)}`);
@@ -102,16 +63,3 @@ export function workerMeterDirectory(seat: WorkerSeatId, repository: string | nu
   }
   return `${SEATS_ROOT}/${repository ?? 'worker'}/${seat}`;
 }
-/** Historical reset request path retained for tests that verify Stop never creates or overwrites it. */
-export const seatResetRequestPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/request.json`;
-
-/** The SessionStart sources that record a new session segment of the seat. */
-export const SEAT_SESSION_SOURCES = ['startup', 'clear'] as const;
-export type SeatSessionSource = typeof SEAT_SESSION_SOURCES[number];
-
-export function isSeatSessionSource(value: unknown): value is SeatSessionSource {
-  return SEAT_SESSION_SOURCES.includes(value as SeatSessionSource);
-}
-
-/** The SessionStart hook writes this file for a new session of the seat: the new-session signal of the reset. */
-export const seatSessionPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/session.json`;

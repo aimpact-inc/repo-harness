@@ -560,7 +560,7 @@ setInterval(() => {}, 1000);
     expect(result.stderr).not.toContain(wrongKey);
   });
 
-  test('a Codex SessionStart records its thread id on the assignment and in the seat session record', async () => {
+  test('a Codex SessionStart binds its thread id without recreating the retired diagnostic record', async () => {
     const daemon = makeDaemon();
     await daemon.start();
     const home = daemon.home;
@@ -611,13 +611,7 @@ setInterval(() => {}, 1000);
     expect(hook.stdout).not.toContain(reg.key);
     expect(hook.stderr).not.toContain(reg.key);
     const sessionPath = join('/tmp/repo-harness-seats', repository, 'orchestrator', 'session.json');
-    try {
-      expect(JSON.parse(readFileSync(sessionPath, 'utf8'))).toMatchObject({
-        session_id: threadId, transcript_path: transcript, source: 'startup', host: 'codex',
-      });
-    } finally {
-      rmSync(join('/tmp/repo-harness-seats', repository), { recursive: true, force: true });
-    }
+    expect(existsSync(sessionPath)).toBe(false);
     const list = mailboxClientRequest(env, reg.key, { op: 'list_messages' });
     expect(list.ok).toBe(true);
     await daemon.stop();

@@ -98,9 +98,11 @@ only the native-role evidence.
 `SessionStart` emits the `[RepoHarness]` worktree convention, the Antigravity
 seat brief when present, and an optional `architecture-debt` notice section
 at priority 2 (mandatory when present, bounded to 800 bytes). Each section
-names its source. The only local state that SessionStart reads is a pending
-seat reset request. It reads no handoff or resume file, and writes no run
-identity. One budget of 1,500 estimated tokens applies to the whole payload.
+names its source. SessionStart binds the actual native seat session through
+the Supervisor and records an Antigravity review session when a review launch
+is present. It reads no reset request, handoff or resume file, and writes no
+legacy coordinator session record or run identity. One budget of 1,500
+estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
@@ -110,8 +112,8 @@ sweep. It writes no run identity and never spawns a process. Run `rh security sc
 `rh worktrees start` runs the managed worktree sweep.
 
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
-value stays null. No hook mints an id. The seat session record copies the session
-id that the host supplies.
+value stays null. No hook mints an id. The Supervisor receives the session id
+that the host supplies through the existing mailbox binding.
 
 `UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed ordinary answer in the asking Worker pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
 The host handles questions, delegation and scheduling. Stop never starts a worker.

@@ -383,7 +383,6 @@ const SAMPLE_BOARD: BoardV1 = {
   ],
   path_owners: { status: "observed", owners: [] },
   execution: { status: "observed", terminals: [] },
-  seat_liveness: { status: "observed", probes: [] },
   daily_run: { status: "observed", run_url: "https://github.com/aimpact-inc/repo-harness/actions/runs/2", conclusion: "success", created_at: "2026-12-04T06:00:00.000Z", open_repair_issues: [] },
   tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
 };

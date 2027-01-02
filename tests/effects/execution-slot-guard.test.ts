@@ -25,7 +25,7 @@ function workspace(): string {
 /** A worker that hc has reported idle for one hour. */
 const idleWorker = (address: string, issue = '45'): BoardSeatTerminalReadV1 => ({
   address, name: null, agent: 'codex', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: NOW - 3_600_000,
-  turn: 3, cwd: null, where: 'space / tab', agent_pid: 7, labels: { seat: 'worker-opus-high', issue, parent: '9' },
+  turn: 3, cwd: null, where: 'space / tab', labels: { seat: 'worker-opus-high', issue, parent: '9' },
 });
 
 function mailbox() {
@@ -53,8 +53,6 @@ function fakeHost(terminals: readonly BoardSeatTerminalReadV1[]) {
     seatTerminals: () => ({ status: 'observed', terminals }),
     closeoutTerminals: () => ({ status: 'observed', terminals }),
     closeTerminal: (address: string) => { closed.push(address); return { status: 'closed' }; },
-    childProcessCounts: () => ({ status: 'observed', counts: new Map() }),
-    seatRead: () => ({ status: 'observed', text: 'running', complete: true, why: null }),
   } as unknown as BoardReapHostPortsV1;
   return { host, closed };
 }
@@ -129,12 +127,12 @@ test('a lease behind an idle status is an actual running turn in board observati
         claim_status: { status_kind: 'none' }, open_questions: { status: 'observed', questions: [] } }],
       path_owners: { status: 'observed', owners: [] }, daily_run: { status: 'unavailable', reason: 'fixture' },
       tooling: { hc: { status: 'unavailable', reason: 'fixture' } },
-      ...execution(withExecutionSlots(host, readSlots), '9', 42, new Set(['45']), new Set(), observed_at,
-        rows => rows.map(({ cwd: _cwd, agent_pid: _pid, ...row }) => ({ ...row, branch: null })), text => text),
+      ...execution(withExecutionSlots(host, readSlots), '9', 42, new Set(['45']), new Set(),
+        rows => rows.map(({ cwd: _cwd, ...row }) => ({ ...row, branch: null }))),
     } as unknown as BoardV1;
   };
   const previous = board(NOW);
-  expect(previous.seat_liveness).toMatchObject({ status: 'observed', probes: [{ address: 't1', status_ms: null }] });
+  expect(previous).not.toHaveProperty('seat_liveness');
   const assertSlots = (current: BoardV1) => {
     expect(current.execution.status).toBe('observed');
     if (current.execution.status !== 'observed') throw new Error('execution unavailable');
