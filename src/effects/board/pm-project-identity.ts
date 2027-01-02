@@ -65,7 +65,7 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
   delete clean.GH_REPO;
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
   const entry = registry.repos.find(row => row.id === registrationId);
-  if (!entry || (access === 'write' && entry.accessMode !== 'read_write') || !registeredRootReadable(entry) || (displayRead === undefined && repoHarnessCheckoutRejection(entry.path, clean) !== null)) return null;
+  if (!entry || !registeredRootReadable(entry) || (displayRead === undefined && repoHarnessCheckoutRejection(entry.path, clean) !== null)) return null;
   const configHome = realpathSync(repoHarnessHome(env));
   const checkout = directoryIdentity(entry.path);
   const homeIdentity = directoryIdentity(configHome);
@@ -80,7 +80,7 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
   const repoKey = hostConfigRepositoryKey(common);
   const registrationMatches = (current: ReturnType<typeof readRepoHarnessRegistryStrictSnapshot>) =>
     !signal.aborted && current.authorizationRevision === registry.authorizationRevision
-    && current.repos.some(row => row.id === entry.id && row.path === entry.path && row.registeredAt === entry.registeredAt && row.accessMode === entry.accessMode)
+    && current.repos.some(row => row.id === entry.id && row.path === entry.path && row.registeredAt === entry.registeredAt)
     && registeredRootReadable(entry) && displayDirectoriesMatch();
   const localId = `local-${sha256Hex(canonicalize([entry.id, entry.registeredAt, repoKey, String(commonIdentity.ino), String(commonIdentity.birthtimeNs)]))}`;
   const localOnly: LocalOnlyPmProject = { registration_id: entry.id, checkout: entry.path, github: null,
@@ -137,7 +137,7 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
       return withRepoHarnessRegistryAuthorizationLock({ env }, current => {
         const stillCurrent = () => {
           if (signal.aborted || current.authorizationRevision !== registry.authorizationRevision
-            || !current.repos.some(row => row.id === entry.id && row.path === entry.path && row.accessMode === 'read_write')
+            || !current.repos.some(row => row.id === entry.id && row.path === entry.path && row.registeredAt === entry.registeredAt)
             || !registeredRootReadable(entry) || repoHarnessCheckoutRejection(entry.path, clean) !== null
             || realpathSync(repoHarnessHome(env)) !== configHome) return false;
           const currentCommon = resolveGitCommonDirectory(entry.path, undefined, 2_000, clean);

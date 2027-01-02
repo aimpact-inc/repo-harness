@@ -7,9 +7,8 @@ import { PmOnboarding } from "./PmOnboarding";
 mount(()=>{
   const host=signal({origin:"http://127.0.0.1:43123"});
   const store=createOperatorStore();
-  const repositories=[{repository_id:"repo_0123456789abcdef",display_name:"First",access_mode:"read_write" as const},
-    {repository_id:"repo_fedcba9876543210",display_name:"Second",access_mode:"read_write" as const},
-    {repository_id:"readonly",display_name:"Read only",access_mode:"read_only" as const}];
+  const repositories=[{repository_id:"repo_0123456789abcdef",display_name:"First"},
+    {repository_id:"repo_fedcba9876543210",display_name:"Second"}];
   const registry=()=>({origin:host().origin,hostEpoch:host(),repositories});
   const connected=signal("");
   const epoch=signal(0);

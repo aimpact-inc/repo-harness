@@ -35,7 +35,7 @@ function fixture(names = ['alpha', 'beta']) {
   });
   const registry = join(harnessHome, 'registered-repos.json');
   writeFileSync(registry, JSON.stringify({ version: 1, authorizationRevision: 1, repos: repos.map(path => ({
-    id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at,
+    id: repoHarnessRepoIdFor(path), path, source: 'manual', registeredAt: at, lastSeenAt: at,
   })) }));
   const script = `#!${process.execPath}
 const fs = require('node:fs');

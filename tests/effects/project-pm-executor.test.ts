@@ -27,7 +27,7 @@ import { MailboxStore, type PmInputRow } from '../../src/effects/board/mailbox-s
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { createProjectPmExecutor } from '../../src/effects/operator/project-pm-executor';
 import type { PmBrainInput, PmBrainResult } from '../../src/effects/operator/pm-brain';
@@ -58,7 +58,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       mkdirSync(join(folder, '.ai', 'harness'), { recursive: true });
       writeFileSync(join(folder, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
       expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
-      expect(setRepoHarnessAccessMode(folder, 'read_write', { env }).registered).toBe(true);
+      expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
     }
     mkdirSync(join(path, 'docs', 'adr'), { recursive: true });
     writeFileSync(join(path, 'docs', 'adr', '0001.md'), '# Verified local committed document\nUse the project board.\n');

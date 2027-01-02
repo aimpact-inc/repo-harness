@@ -151,7 +151,7 @@ test('the actual operator native read route requires token and never audits/star
 test('the CLI uses the actual registered checkout and same audit/queue contract', async () => {
   const { performOperatorPm } = await import('../../src/cli/commands/operator-actions');
   const { gitExecFileSync } = await import('../../src/effects/git/runner');
-  const { registerRepoHarnessRepo, setRepoHarnessAccessMode, repoHarnessRepoIdFor, canonicalRepoPath } = await import('../../src/effects/repo-registry');
+  const { registerRepoHarnessRepo, repoHarnessRepoIdFor, canonicalRepoPath } = await import('../../src/effects/repo-registry');
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-cli-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), PATH: process.env.PATH };
@@ -164,7 +164,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
   const store = new MailboxStore(':memory:');
   try {
     expect(registerRepoHarnessRepo(project, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(project, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(project, 'manual', { env }).registered).toBe(true);
     const registration = repoHarnessRepoIdFor(canonicalRepoPath(project));
     const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
     let accepted = 0;

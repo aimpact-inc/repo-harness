@@ -37,7 +37,7 @@ function fixture() {
   writeFileSync(join(yellow, 'other.txt'), 'other'); commitAll(yellow, 'other');
   git(main, 'update-ref', 'refs/remotes/origin/main', git(yellow, 'rev-parse', 'HEAD'));
   writeFileSync(join(yellow, '.env'), 'private');
-  const repo = { id: repoHarnessRepoIdFor(main), path: main, accessMode: 'read_only' as const, source: 'adopt' as const, registeredAt: '2026-10-28T00:00:00.000Z', lastSeenAt: '2026-10-28T00:00:00.000Z' };
+  const repo = { id: repoHarnessRepoIdFor(main), path: main, source: 'adopt' as const, registeredAt: '2026-10-28T00:00:00.000Z', lastSeenAt: '2026-10-28T00:00:00.000Z' };
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [repo] }));
   const env = { ...process.env, HOME: parent, REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: root };
   recordPluginSelection(env, ['operator']);

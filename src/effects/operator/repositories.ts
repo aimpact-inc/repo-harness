@@ -16,7 +16,7 @@ export function readOperatorRepositories(env: NodeJS.ProcessEnv): OperatorReposi
   const registered = readRepoHarnessRegistryStrictSnapshot({ env }).repos;
   const readable = registered.filter(registeredRootReadable);
   const repositories = readable
-    .map(repo => Object.freeze({ repository_id: repo.id, display_name: basename(repo.path), access_mode: repo.accessMode }))
+    .map(repo => Object.freeze({ repository_id: repo.id, display_name: basename(repo.path) }))
     .sort((left, right) => left.display_name.localeCompare(right.display_name) || left.repository_id.localeCompare(right.repository_id));
   return Object.freeze({
     protocol: OPERATOR_REPOSITORIES_PROTOCOL,

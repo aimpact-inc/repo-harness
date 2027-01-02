@@ -79,7 +79,7 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
   const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
   const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
   const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
-  const { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } = await import('../../src/effects/repo-registry');
+  const { registerRepoHarnessRepo, repoHarnessRepoIdFor } = await import('../../src/effects/repo-registry');
   const { repoHarnessHome } = await import('../../src/effects/repo-harness-home');
   const { projectFactoryHome } = await import('../../src/effects/board/factory-live');
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-project-')));
@@ -93,7 +93,7 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{"version":1}');
     expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
     const operator_repository_id = repoHarnessRepoIdFor(path);
     const common = resolveGitCommonDirectory(path, undefined, undefined, env);
     if (separate) expect(common).toBe(realpathSync(join(home, 'project-git')));

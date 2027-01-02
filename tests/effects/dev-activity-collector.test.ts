@@ -83,7 +83,7 @@ function fixture(names: readonly string[], missing = 1): Fixture {
   const paths = [...Object.values(repos), ...Array.from({ length: missing }, (_, index) => join(root, `gone-${index}`))];
   const now = '2026-10-10T00:00:00.000Z';
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: paths.map(path => ({
-    id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only', source: 'manual', registeredAt: now, lastSeenAt: now,
+    id: repoHarnessRepoIdFor(path), path, source: 'manual', registeredAt: now, lastSeenAt: now,
   })) }));
   const env = {
     ...process.env,
@@ -506,7 +506,7 @@ describe('dev activity collector bounds', () => {
       mkdirSync(home);
       const paths = Array.from({ length: 9 }, (_, index) => { const path = join(root, `r${index}`); mkdirSync(path); return path; });
       writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: paths.map(path => ({
-        id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only', source: 'manual', registeredAt: 'x', lastSeenAt: 'x' })) }));
+        id: repoHarnessRepoIdFor(path), path, source: 'manual', registeredAt: 'x', lastSeenAt: 'x' })) }));
       let active = 0;
       let peak = 0;
       const calls: { command: string; argv: string; cwd: string }[] = [];

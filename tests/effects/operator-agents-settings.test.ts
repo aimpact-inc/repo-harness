@@ -142,7 +142,7 @@ describe('open repository route', () => {
     const registry = join(h.harnessHome, 'registered-repos.json');
     const id = repoHarnessRepoIdFor(root);
     expect(await open(h, { path: root })).toEqual({ status: 200, body: { repository_id: id } });
-    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing', access_mode: 'read_write' }]);
+    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing' }]);
     // The board and the collectors read the registry on their own cycles; the new repository must not be refused until then.
     for (const path of ['board/seats', 'board/parents', 'docs/tree', 'direction', 'feature-tree', 'architecture/map']) {
       const response = await fetch(`${h.server.url}/api/v1/repositories/${id}/${path}`);
@@ -189,7 +189,7 @@ describe('repository setup route', () => {
     expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
     expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('mine\n');
     const { repositories } = await (await fetch(`${h.server.url}/api/v1/repositories`)).json();
-    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain', access_mode: 'read_write' }]);
+    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain' }]);
   });
 
   test('POST reports the cause of a failed setup, and a retry runs the failed check again', async () => {
@@ -256,7 +256,7 @@ describe('language settings routes', () => {
     mkdirSync(join(root, '.ai', 'harness'), { recursive: true });
     const id = repoHarnessRepoIdFor(root);
     writeFileSync(join(h.harnessHome, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1,
-      repos: [{ id, path: root, accessMode: 'read_only', source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
+      repos: [{ id, path: root, source: 'manual', registeredAt: '2026-11-07', lastSeenAt: '2026-11-07' }] }));
     return { path: `/api/v1/repositories/${id}/documentation-language`, policy: join(root, '.ai', 'harness', 'policy.json') };
   }
 

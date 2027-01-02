@@ -147,7 +147,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
           code={props.store.code()}
           layouts={layouts}
-          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId && r.access_mode === "read_write")}
+          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId)}
           onCode={props.store.setCode}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}

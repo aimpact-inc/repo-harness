@@ -15,7 +15,7 @@ function fixture() {
   const present = join(root, 'present'); mkdirSync(present);
   const file = join(root, 'file'); writeFileSync(file, 'preserve');
   const paths = [present, join(root, 'missing'), join(root, 'other-missing'), join(file, 'child')];
-  const repos = paths.map(path => ({ id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only' as const,
+  const repos = paths.map(path => ({ id: repoHarnessRepoIdFor(path), path,
     source: 'init' as const, registeredAt: '2026-09-11T00:00:00.000Z', lastSeenAt: '2026-09-11T00:00:00.000Z' }));
   const registry = join(env.REPO_HARNESS_HOME, 'registered-repos.json');
   writeFileSync(registry, JSON.stringify({ version: 1, authorizationRevision: 5, repos }));
@@ -112,7 +112,7 @@ test('preview lists linked-worktree rows as not_primary_checkout and apply remov
   git(primary, 'commit', '-qm', 'base');
   const linked = join(f.root, 'linked');
   git(primary, 'worktree', 'add', '-q', '-b', 'feature', linked);
-  const row = (path: string) => ({ id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only' as const,
+  const row = (path: string) => ({ id: repoHarnessRepoIdFor(path), path,
     source: 'init' as const, registeredAt: '2026-09-11T00:00:00.000Z', lastSeenAt: '2026-09-11T00:00:00.000Z' });
   const primaryRow = row(primary); const linkedRow = row(linked); const missingRow = f.repos[1]!;
   writeFileSync(f.registry, JSON.stringify({ version: 1, authorizationRevision: 5, repos: [primaryRow, linkedRow, missingRow] }));

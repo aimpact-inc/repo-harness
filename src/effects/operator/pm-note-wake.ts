@@ -114,7 +114,6 @@ export function startPmNoteWake(options: {
       let auditUnavailable=false;
       for (const entry of readRepoHarnessRegistryStrictSnapshot({ env }).repos) {
         if (signal.aborted) break;
-        if (entry.accessMode !== 'read_write') continue;
         try {
           const project = await verifiedPmInputScope(entry.id, env, signal);
           if (project?.kind !== 'github') continue;

@@ -62,7 +62,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
-    registration: { root, generation: 'one', writable: false } as ReturnType<ConversationPorts['registration']>,
+    registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
     targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
@@ -983,7 +983,7 @@ test('a native observer follows only the displayed worker instance while its exa
   expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
   expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
   expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
-  expect((await post('observe', { ...request, interactive: true })).status).toBe(403);
+  expect((await post('observe', { ...request, interactive: true })).data).toEqual({ address: 't5' });
   expect((await post('observe', request)).data).toEqual({ address: 't5' });
   const terminal = {
     address: 't5', state: 'live', turn: 1, pid: 33,
@@ -1006,16 +1006,16 @@ test('a native observer follows only the displayed worker instance while its exa
   expect(state.focus).toHaveLength(0);
 });
 
-test('interactive approval requires the displayed instance and ends on access downgrade', async () => {
+test('interactive approval requires the displayed instance and ends on unregister', async () => {
   const { state, ports, post, display } = fixture();
-  state.registration = { ...state.registration!, writable: true };
+
   const binding = await display();
   const { orchestrator } = decodeOperatorConversation((await post('read', refreshRead)).data);
   const input = { ...selected, binding, thread_id: orchestrator!.thread_id, interactive: true,
     proof: { core: 'local', created_ms: 45, terminal: await ports.terminal('t7k') } };
   expect((await post('observe', input)).data).toEqual({ expires_at: expect.any(Number), interactive: true });
   expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);
-  state.registration = { ...state.registration!, writable: false };
+  state.registration = null;
   expect((await post('observe', input)).status).toBe(403);
 });
 
@@ -1024,12 +1024,7 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   state.targets = [];
   const open = () => post('shell-open', { ...selected, request_id: randomUUID() });
   expect((await open()).status).toBe(403);
-  await post('read', openRead);
-  expect((await open()).data.error.code).toBe('repository_read_only');
-  expect(state.shells.size).toBe(0);
-  await post('close');
 
-  state.registration = { ...state.registration!, writable: true };
   // The shell of another checkout.
   state.shells.set('t80', { labels: codeShellLabels(other), cwd: '/' });
   await post('read', openRead);
@@ -1068,12 +1063,12 @@ test('a shell opens in the checkout of a writable project without an agent, runs
 
 
 for (const operation of ['shell-open', 'shell-end'] as const) {
-  for (const change of ['dismiss', 'switch', 'registration', 'read-only'] as const) {
+  for (const change of ['dismiss', 'switch', 'registration', 'unregister'] as const) {
     test(`${operation} refuses a late proof after ${change}`, async () => {
       const { state, ports, post } = fixture();
       state.targets = [];
-      state.registration = { ...state.registration!, writable: true };
-      state.shells.set('t90', { labels: codeShellLabels(repo), cwd: state.registration.root });
+
+      state.shells.set('t90', { labels: codeShellLabels(repo), cwd: state.registration!.root });
       const { shells } = decodeOperatorConversation((await post('read', openRead)).data);
       const started = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
@@ -1113,7 +1108,7 @@ for (const operation of ['shell-open', 'shell-end'] as const) {
         if (change === 'dismiss') expect((await post('close')).status).toBe(200);
         if (change === 'switch') expect((await post('read', { ...openRead, repository_id: other })).status).toBe(200);
         if (change === 'registration') state.registration = { ...state.registration!, generation: 'replacement' };
-        if (change === 'read-only') state.registration = { ...state.registration!, writable: false };
+        if (change === 'unregister') state.registration = null;
       } finally {
         finish.resolve();
       }

@@ -1,3 +1,4 @@
+import { unregisterTestRepo } from '../helpers/unregister-repo';
 import { applyPmDefaultBrain } from '../../src/effects/operator/pm-default-brain-route';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,7 @@ import { decodePmThreadView, decodePmInputReceipt } from '../../src/core/board/p
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { migrateOwnerRegistrations, registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 
 const signals = () => new AbortController().signal;
@@ -57,17 +58,16 @@ const expectCode = async (work: Promise<unknown>, code: PmConfigurationError['co
   catch (error) { expect((error as PmConfigurationError).code).toBe(code); }
 };
 
-for (const migrated of [false,true]) test.skipIf(process.platform === 'win32')(`explicit local-only PM config and durable typed conversation bind a real registered checkout without origin or gh login (existing owner migration=${migrated})`, async () => {
+for (const migrated of [false,true]) test.skipIf(process.platform === 'win32')(`explicit local-only PM config and durable typed conversation bind a real registered checkout without origin or gh login (existing Owner registration=${migrated})`, async () => {
   const f = fixture();
   const store = new MailboxStore(':memory:');
   try {
     gitExecFileSync(['-C', f.path, 'remote', 'remove', 'origin'], { env: f.env });
     if (migrated) {
-      // Present-day v1 registration created under the old implicit default.
-      // No new user permission, provider login, extra schema or legacy runtime.
-      expect(setRepoHarnessAccessMode(f.path, 'read_only', { env: f.env }).registered).toBe(true);
-      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([f.registration]);
-      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([]);
+      const registry = join(repoHarnessHome(f.env),'registered-repos.json');
+      const stored = JSON.parse(readFileSync(registry,'utf8'));
+      stored.repos[0].accessMode='read_only'; // obsolete metadata, not a permission.
+      writeFileSync(registry,JSON.stringify(stored));
     }
     await expectCode(f.read(), 'project_unverified');
     expect(readFileSync(f.calls, 'utf8')).toBe('');
@@ -194,7 +194,7 @@ test.skipIf(process.platform === 'win32')('same-repo known PM conflict, foreign 
     const calls = readFileSync(f.calls, 'utf8');
     await expectCode(applyProjectPmSettings(f.registration, { expected_revision: created.config_revision, brains: otherBrains }, { ...f.env, REPO_HARNESS_SEAT: 'worker-a' }, signals()), 'owner_required');
     expect(readFileSync(f.calls, 'utf8')).toBe(calls);
-    setRepoHarnessAccessMode(f.path, 'read_only', { env: f.env });
+    unregisterTestRepo(f.path, { env: f.env });
     await expectCode(f.apply({ expected_revision: created.config_revision, brains: otherBrains }), 'project_unverified');
     expect(readFileSync(f.file)).toEqual(before);
   } finally { f.close(); }
@@ -273,7 +273,7 @@ test.skipIf(process.platform === 'win32')('identical configured PM sections keep
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
     expect(registerRepoHarnessRepo(path, 'manual', { env: f.env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env: f.env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env: f.env }).registered).toBe(true);
     const registration = repoHarnessRepoIdFor(path);
     const key = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, f.env));
     const dir = join(repoHarnessHome(f.env), 'repos', key);

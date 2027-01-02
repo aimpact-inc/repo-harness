@@ -16,8 +16,8 @@ import type { FixtureReply } from "./Conversation.fixture";
 const FIRST = "repo_0123456789abcdef";
 const SECOND = "repo_fedcba9876543210";
 const REPOSITORIES = [
-  { repository_id: FIRST, display_name: "repo-harness", access_mode: "read_write" },
-  { repository_id: SECOND, display_name: "repo-harness-page", access_mode: "read_write" },
+  { repository_id: FIRST, display_name: "repo-harness" },
+  { repository_id: SECOND, display_name: "repo-harness-page" },
 ] as const;
 const API = "http://127.0.0.1:43210/api/v1/repositories";
 const CONVERSATION_ROUTE = "/api/v1/conversation/";
@@ -1129,11 +1129,11 @@ test("New terminal opens a shell beside the chosen terminal, keeps the panes, an
   expect(said).toEqual([en("code.newTerminal.failed")]);
 });
 
-test("a read-only project has no New terminal", async () => {
+test("an unregistered project has no New terminal", async () => {
   const { app, refreshRegistry } = await openConsole({ read: (body) => ok(page(body.repository_id!)) });
   await app.press("id:mode-code");
   await app.waitFor("id:code-new-terminal");
-  await refreshRegistry(REPOSITORIES.map((row) => ({ ...row, access_mode: "read_only" })) as never);
+  await refreshRegistry([] as never);
   await app.waitUntil(() => !app.shows("id:code-new-terminal"));
   expect(app.shows("id:code-new-terminal")).toBe(false);
 });

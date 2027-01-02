@@ -58,7 +58,7 @@ function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number],
   registry: ReturnType<typeof readRepoHarnessRegistryStrictSnapshot>, env: NodeJS.ProcessEnv, at: string): FactoryPmV1 {
   try {
     const entry = registry.repos.find(repo => repo.id === card.operator_repository_id);
-    if (!entry || entry.accessMode !== 'read_write') return UNOBSERVED_PM;
+    if (!entry) return UNOBSERVED_PM;
     const repo_key = hostConfigRepositoryKey(resolveGitCommonDirectory(entry.path, undefined, 2_000, repoCheckoutProbeEnv(env)));
     const doc = readPmDocument({ config_home: realpathSync(repoHarnessHome(env)), registration_id: entry.id,
       checkout: entry.path, repo_key, github: '' });

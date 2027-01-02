@@ -31,7 +31,6 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   {
     repository_id: REPO_ID,
     display_name: "repo-harness",
-    access_mode: "read_write",
   },
 ];
 
