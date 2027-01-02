@@ -130,7 +130,11 @@ async function openConsole(
 
 async function openConversation(...options: Parameters<typeof openConsole>) {
   const opened = await openConsole(...options);
-  await opened.app.press("id:nav-item-chat");
+  // Historical conversation access is still explicitly reachable by URL;
+  // normal Chat navigation now opens the project PM.
+  await opened.openLink("chat");
+  await opened.app.waitFor("id:conversation-connect");
+  await opened.app.press("id:conversation-connect");
   return opened;
 }
 
@@ -375,7 +379,7 @@ describe("Repository conversation", () => {
 
   test("keeps a refused draft, and never sends a message with an unknown result again", async () => {
     const answers = [refuse(409, "conversation_binding_stale"), refuse(502, "write_request_failed")];
-    const { app, clock, bodies } = await openConversation({
+    const { app, clock, bodies, openLink } = await openConversation({
       read: () => ok(page(FIRST)),
       feedback: () => answers.shift() ?? ok({ status: "sent" }),
     });
@@ -392,7 +396,8 @@ describe("Repository conversation", () => {
     expect(app.enabled("id:conversation-send")).toBe(false);
     await app.press("id:nav-item-board");
     expect(app.shows("id:conversation-view")).toBe(false);
-    await app.press("id:nav-item-chat");
+    await openLink("chat");
+    await app.press("id:conversation-connect");
     await clock.runFor(5_000);
     expect(app.shows("id:conversation-send-unknown")).toBe(true);
     expect(app.enabled("id:conversation-send")).toBe(false);
@@ -586,7 +591,7 @@ describe("Repository conversation", () => {
 
   test("opens Pages from the right pane only on a press, and the lease ends once", async () => {
     let granted = true;
-    const { app, clock, bodies } = await openConversation({
+    const { app, clock, bodies, openLink } = await openConversation({
       read: () => (granted ? ok(page(FIRST)) : refuse(403, "conversation_access_ended")),
     });
     await app.waitFor("text:Plan the next wave.");
@@ -602,7 +607,8 @@ describe("Repository conversation", () => {
 
     // Pages needs no conversation grant, so its entry stays when the access ends.
     granted = false;
-    await app.press("id:nav-item-chat");
+    await openLink("chat");
+    await app.press("id:conversation-connect");
     await app.waitFor("id:conversation-problem-ended");
     await app.press("id:conversation-workers >> id:conversation-open-pages");
     expect(app.shows("id:pages-page")).toBe(true);
@@ -1155,13 +1161,13 @@ test("a worker jump preserves the open conversation and its unsent message", asy
 
 test("a project PM keeps its main draft while an explicitly selected worker owns only a side transcript", async () => {
   const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
-  const { app, bodies, chooseRepository, openLink } = await openConsole({
+  const { app, bodies, chooseRepository } = await openConsole({
     read: ({ repository_id }) => ok(page(repository_id!, { workers: [
       thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
     ] })),
   }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
   await chooseRepository(FIRST);
-  await openLink("pm");
+  await app.press("id:nav-item-chat");
   await app.waitFor("id:project-thread-t2");
   expect(app.shows("id:project-pm-page")).toBe(true);
   expect(app.shows("id:pm-chat")).toBe(true);

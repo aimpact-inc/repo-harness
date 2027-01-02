@@ -348,7 +348,8 @@ describe("NSH desktop shell rendering", () => {
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);
     await app.press("id:nav-item-chat");
-    expect(app.shows("id:conversation-no-repository")).toBe(true);
+    expect(app.shows("id:whiteboard-no-repository")).toBe(true);
+    expect(app.shows("id:conversation-page")).toBe(false);
 
     await app.press("id:locale-toggle");
     expect(app.texts()).toContain("文档");
