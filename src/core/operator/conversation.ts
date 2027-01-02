@@ -1,6 +1,6 @@
 /**
  * The one Desktop contract of a repository conversation: the current
- * orchestrator thread and its worker threads. The Operator service projects a
+ * worker threads and Code shells. The Operator service projects a
  * parsed session log, or pane text, to this shape; the Desktop decodes it. Raw
  * log values, tool input, tool results, thinking text, paths and links never
  * enter it.
@@ -8,14 +8,14 @@
 import { decodeReaders } from '../evidence/decode-readers';
 import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
-import { mailboxThreadRef, MAILBOX_THREAD_REF_PATTERN, type MailboxThreadRef } from '../board/mailbox';
+import { MAILBOX_THREAD_REF_PATTERN, type MailboxThreadRef } from '../board/mailbox';
 import { SESSION_LOG_HOSTS, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
 import {
   cut, isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
   type PublicFieldResult,
 } from './conversation-text';
 
-export const OPERATOR_CONVERSATION_PROTOCOL = 3 as const;
+export const OPERATOR_CONVERSATION_PROTOCOL = 4 as const;
 export const OPERATOR_CONVERSATION_KIND = 'operator_conversation' as const;
 
 export const CONVERSATION_MAX_BYTES = 1024 * 1024;
@@ -31,10 +31,7 @@ const MAX_PLAN_STEP_CHARS = 160;
 
 export type ConversationHost = SessionLogHost;
 
-export type ConversationLogMessage = Pick<SessionLogMessage, 'kind' | 'role' | 'parts'> & {
-  /** When the host wrote the row, in epoch milliseconds. It only orders the entries and never crosses. */
-  readonly at: number | null;
-};
+export type ConversationLogMessage = Pick<SessionLogMessage, 'kind' | 'role' | 'parts'>;
 
 export interface ConversationLog {
   readonly host: SessionLogHost;
@@ -78,27 +75,12 @@ export type ConversationPartV1 =
   }
   | { readonly kind: 'omitted'; readonly reason: typeof OMITTED_REASONS[number] };
 
-export interface ConversationSpokenMessageV1 {
+export interface ConversationMessageV1 {
   /** `m<number>` identifies the source entry under one thread binding. */
   readonly id: string;
   /** `terminal` is pane text: its speaker is unknown. */
   readonly role: typeof ROLES[number];
   readonly parts: readonly ConversationPartV1[];
-}
-
-/** A worker reported to the orchestrator. The mailbox record names the thread; the text of the report does not cross. */
-export interface ConversationReportV1 extends MailboxThreadRef {
-  /** Opaque and stable for one mailbox message. */
-  readonly id: string;
-  readonly role: 'report';
-}
-
-export type ConversationMessageV1 = ConversationSpokenMessageV1 | ConversationReportV1;
-
-/** One worker report and the time of its mailbox record, in epoch milliseconds. */
-export interface ConversationReportRecord {
-  readonly at: number;
-  readonly report: ConversationReportV1;
 }
 
 /** One recorded tool use. It states no progress, result or decision. */
@@ -120,7 +102,7 @@ export interface ConversationProjectionV1 {
   readonly messages: readonly ConversationMessageV1[];
   /** The log window excluded earlier bytes. The number of messages there is unknown. */
   readonly source_truncated: boolean;
-  /** Known user, assistant and report entries that the page limits left out. */
+  /** Known user and assistant entries that the page limits left out. */
   readonly omitted_messages: number;
   readonly activity: readonly ConversationActivityV1[];
   readonly plan: ConversationPlanV1 | null;
@@ -147,7 +129,6 @@ export interface OperatorConversationV1 {
   readonly kind: typeof OPERATOR_CONVERSATION_KIND;
   /** The public registry id, never the numeric GitHub id. */
   readonly repository_id: string;
-  readonly orchestrator: ConversationThreadV1 | null;
   readonly workers: readonly ConversationThreadV1[];
   /** In the order in which they were opened. */
   readonly shells: readonly ConversationShellV1[];
@@ -170,14 +151,6 @@ const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.string
 
 // ---------------------------------------------------------------------------
 // Identity
-
-/** `thread_id` is the mailbox thread of the sender. */
-export function conversationReport(
-  repositoryId: string, record: { readonly message_id: string; readonly thread_id: string; readonly at: number },
-): ConversationReportRecord {
-  const id = `report_${sha256Hex(JSON.stringify(['report', repositoryId, record.message_id])).slice(0, 32)}`;
-  return { at: record.at, report: { id, role: 'report', ...mailboxThreadRef(repositoryId, record.thread_id) } };
-}
 
 /**
  * Opaque. The Desktop makes the same value from the address of a board seat, so each thread finds its own terminal.
@@ -424,10 +397,9 @@ function planOf(part: SessionLogPart, messageId: string, literals: readonly stri
 /** One shell on the page: a fixed 32-digit thread, a 64-digit binding and their keys. */
 const SHELL_BYTES = 180;
 
-/** The bytes that one thread can use, after the page and its shells: half for the orchestrator, the other half for all workers. */
-export function conversationThreadBytes(role: 'orchestrator' | 'worker', workers: number): number {
-  const half = (CONVERSATION_MAX_BYTES - 1024 - CONVERSATION_MAX_SHELLS * SHELL_BYTES) / 2;
-  return Math.floor(role === 'orchestrator' ? half : half / Math.max(1, workers));
+/** Divide the page budget across workers, after reserving shell and envelope space. */
+export function conversationThreadBytes(workers: number): number {
+  return Math.floor((CONVERSATION_MAX_BYTES - 1024 - CONVERSATION_MAX_SHELLS * SHELL_BYTES) / Math.max(1, workers));
 }
 
 /** Keep the newest messages that fit. The newest message stays, without its parts when it alone is too large. */
@@ -436,7 +408,7 @@ function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T
   let left = maxBytes - bytesOf({ ...thread, messages: [] });
   for (const message of [...thread.messages].reverse()) {
     let shown = message, size = bytesOf(shown) + 1;
-    if (size > left && kept.length === 0 && message.role !== 'report') {
+    if (size > left && kept.length === 0) {
       shown = { ...message, parts: [{ kind: 'omitted', reason: 'too_large' }] };
       size = bytesOf(shown) + 1;
     }
@@ -503,17 +475,11 @@ function messageActivity(entry: ConversationLogMessage, message_id: string, lite
  * repository root; a caller never collects secrets for it. Pass the
  * `conversationThreadBytes` of the thread as `maxBytes`, so older messages
  * skip the text filter.
- *
- * No host log holds a report as a message: the wake and the inbox lines are
- * host-written input, and the body is a tool result. So each of `reports` is an
- * entry of its own, after the last log entry that is not newer. A log with an
- * untimed entry, and a pane, give a report no place and show none.
  */
 export function projectConversationMessages(
   input: { readonly source: 'log'; readonly log: ConversationLog } | { readonly source: 'pane'; readonly text: string },
   privateValues: readonly string[] = [],
-  maxBytes: number = conversationThreadBytes('orchestrator', 0),
-  reports: readonly ConversationReportRecord[] = [],
+  maxBytes: number = conversationThreadBytes(1),
 ): ConversationProjectionV1 {
   const literals = privateLiterals(privateValues);
   if (input.source === 'pane') {
@@ -531,19 +497,8 @@ export function projectConversationMessages(
     messages.unshift(message);
     bytes += bytesOf(message);
   };
-  const timed = [...input.log.entries.values()].every(entry => entry.at !== null);
-  const waiting = timed ? [...reports].sort((a, b) => a.at - b.at) : [];
-  /** Add the reports that are not older than `at`, newest first. */
-  const addReports = (at: number) => {
-    while (waiting.length > 0 && waiting.at(-1)!.at >= at) {
-      const { report } = waiting.pop()!;
-      if (full()) omitted += 1;
-      else add(report);
-    }
-  };
   // Newest first: a long log runs the text filter only on the messages that the page can show.
   for (const [position, entry] of [...input.log.entries].reverse()) {
-    if (entry.at !== null) addReports(entry.at);
     if (entry.role !== 'user' && entry.role !== 'assistant') continue;
     const id = `m${position}`;
     if (activity.length < CONVERSATION_MAX_ACTIVITY) activity.unshift(...messageActivity(entry, id, literals));
@@ -556,8 +511,6 @@ export function projectConversationMessages(
     if (parts.length === 0) continue;
     add({ id, role: entry.role, parts });
   }
-  // An older report belongs to the part of a truncated log that was not read.
-  if (!input.log.source_truncated) addReports(-Infinity);
   return fit({
     messages, source_truncated: input.log.source_truncated, omitted_messages: omitted,
     activity: activity.slice(-CONVERSATION_MAX_ACTIVITY), plan: plan ?? null,
@@ -566,14 +519,13 @@ export function projectConversationMessages(
 
 /** Share the page between the threads, then prove the page with the wire decoder. */
 export function buildOperatorConversation(
-  input: Pick<OperatorConversationV1, 'repository_id' | 'orchestrator' | 'workers' | 'shells'>,
+  input: Pick<OperatorConversationV1, 'repository_id' | 'workers' | 'shells'>,
 ): OperatorConversationV1 {
   return decodeOperatorConversation({
     protocol: OPERATOR_CONVERSATION_PROTOCOL,
     kind: OPERATOR_CONVERSATION_KIND,
     repository_id: input.repository_id,
-    orchestrator: input.orchestrator && fit(input.orchestrator, conversationThreadBytes('orchestrator', 0)),
-    workers: input.workers.map(thread => fit(thread, conversationThreadBytes('worker', input.workers.length))),
+    workers: input.workers.map(thread => fit(thread, conversationThreadBytes(input.workers.length))),
     shells: input.shells,
   });
 }
@@ -653,7 +605,7 @@ function checkPart(value: unknown): void {
   }
 }
 
-function checkThread(value: unknown, worker: boolean): {
+function checkThread(value: unknown): {
   readonly thread_id: string;
   readonly binding: string;
   readonly seat_ref: string | null;
@@ -664,7 +616,6 @@ function checkThread(value: unknown, worker: boolean): {
   const binding = bindingId(thread.binding);
   const seat_ref = d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
   checkIssue(thread.issue);
-  if (!worker && thread.issue !== null) invalid();
   d.oneOf(thread.host, SESSION_LOG_HOSTS, 'host');
   const available = isRecord(thread.availability) && thread.availability.state === 'available';
   const availability = d.obj(thread.availability, ['state', available ? 'source' : 'reason'], 'availability');
@@ -675,18 +626,8 @@ function checkThread(value: unknown, worker: boolean): {
   }
 
   const messages = list(thread.messages, available ? CONVERSATION_MAX_MESSAGES : 0);
-  const reports = new Set<string>();
   let previous = -1;
   for (const item of messages) {
-    if (isRecord(item) && item.role === 'report') {
-      const report = d.obj(item, ['id', 'role', 'thread_id', 'issue'], 'report');
-      const id = d.match(report.id, /^report_[0-9a-f]{32}$/u, 'report id');
-      if (worker || availability.source !== 'log' || reports.has(id)) invalid();
-      reports.add(id);
-      threadId(report.thread_id);
-      checkIssue(report.issue);
-      continue;
-    }
     const message = d.obj(item, ['id', 'role', 'parts'], 'message');
     const position = messagePosition(message.id);
     if (position <= previous) invalid();
@@ -726,12 +667,11 @@ function checkThread(value: unknown, worker: boolean): {
 
 /** Refuse a page with any other field, identity, unfiltered text or size. */
 export function decodeOperatorConversation(value: unknown): OperatorConversationV1 {
-  const page = d.obj(value, ['protocol', 'kind', 'repository_id', 'orchestrator', 'workers', 'shells'], 'conversation');
+  const page = d.obj(value, ['protocol', 'kind', 'repository_id', 'workers', 'shells'], 'conversation');
   if (page.protocol !== OPERATOR_CONVERSATION_PROTOCOL || page.kind !== OPERATOR_CONVERSATION_KIND) invalid();
   d.match(page.repository_id, REPOSITORY_ID, 'repository');
   if (bytesOf(page) > CONVERSATION_MAX_BYTES) invalid();
-  const threads = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
-  if (page.orchestrator !== null) threads.push(checkThread(page.orchestrator, false));
+  const threads = list(page.workers, CONVERSATION_MAX_WORKERS).map(checkThread);
   const shells = list(page.shells, CONVERSATION_MAX_SHELLS).map(value => {
     const finished = isRecord(value) && 'finished' in value;
     const shell = d.obj(value, finished ? ['thread_id', 'binding', 'finished'] : ['thread_id', 'binding'], 'shell');

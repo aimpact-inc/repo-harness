@@ -23,7 +23,7 @@ export type AskQuestionErrorCode =
   | 'ask_question_invalid'
   | 'ask_card_out_of_scope'
   | 'ask_card_choice_invalid'
-  | 'ask_orchestrator_pane_required'
+  | 'ask_owner_decision_required'
   | 'ask_store_invalid'
   | 'ask_store_failed'
   | 'ask_mailbox_failed';
@@ -297,7 +297,7 @@ function answeredQuestion(
   });
 }
 
-/** Only an ordinary question settles in a worker pane; owner-only boundaries use the orchestrator pane. */
+/** Only an ordinary question settles in the asking worker pane; restricted questions use the logical PM owner decision. */
 export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
   return question.boundary === 'ordinary';
 }
@@ -335,7 +335,7 @@ export function answerQuestionFromCard(
   if (question.boundary !== 'ordinary') {
     throw new AskQuestionError(
       'ask_card_out_of_scope',
-      `question ${question.question_id} requires the owner answer in the orchestrator pane (${question.boundary})`,
+      `question ${question.question_id} requires an explicit owner decision (${question.boundary}). ${question.delivery === 'pm_inbox' ? 'Record it in Questions.' : 'Raise this historical question again in the project PM.'}`,
     );
   }
   if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });
@@ -379,8 +379,7 @@ export interface AskQuestionRecoveryObservationV1 {
 
 export type AskQuestionRecoveryEffectV1 =
   | { readonly kind: 'send_question'; readonly question_id: string; readonly action_id: string; readonly message_id: string }
-  | { readonly kind: 'void_request'; readonly question_id: string; readonly action_id: string; readonly message_id: string }
-  | { readonly kind: 'recheck_wake'; readonly question_id: string; readonly wake_id: string };
+  | { readonly kind: 'void_request'; readonly question_id: string; readonly action_id: string; readonly message_id: string };
 
 export interface AskQuestionRecoveryPlanV1 {
   readonly question: AskQuestionV1;
@@ -436,10 +435,9 @@ export function observeAskQuestionDelivery(
   const nextWake = observeAskQuestionWake(layers.wake, wake);
   let recovery: AskQuestionLayersV1['message']['recovery'];
   if (question.delivery !== 'pm_inbox' && question.state === 'open' && message.state === 'superseded') {
-    // Only a matched report and a check of its wake records can authorize a successor.
+    // Historical observations describe the recorded receipt; they cannot authorize a successor.
     if (nextWake.submission_unknown) recovery = 'pending_wake_confirmation';
-    else if (wake.status !== 'unknown' || layers.message.recovery === 'replacement_ready') recovery = 'replacement_ready';
-    else recovery = 'pending_supervisor_check';
+    else if (wake.status === 'unknown') recovery = 'pending_supervisor_check';
   }
   return Object.freeze({
     ...question,
@@ -495,20 +493,13 @@ export function planAskQuestionRecovery(
   const knownAbsent = messageStatus === 'absent';
   const knownObserved = messageStatus === 'observed';
   const answered = question.state === 'answered';
-  let { message, wake } = observed.layers;
+  const { message, wake } = observed.layers;
 
   const send = findAction('send_question');
-  const replace = question.delivery !== 'pm_inbox' && knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
-  if (!answered && send !== undefined && !wake.submission_unknown && (message.state !== 'superseded' || replace)) {
-    if (send.state !== 'outcome_unknown' && (knownAbsent || replace)) {
-      if (replace) {
-        // The mailbox retains the old ID. Each terminal delivery has one deterministic successor.
-        const successor = sha256Hex(message.message_id);
-        message = Object.freeze({ message_id: `ask-retry:${successor}`, state: 'queued' });
-        wake = Object.freeze({ wake_id: `ask-wake-retry:${successor}`, state: 'pending' });
-      }
-      send.state = 'pending';
-    }
+  // Only the current logical PM route can create or re-submit a question report.
+  // A historical native question retains its exact message and wake IDs.
+  if (question.delivery === 'pm_inbox' && !answered && send !== undefined && message.state !== 'superseded' && !wake.submission_unknown) {
+    if (send.state !== 'outcome_unknown' && knownAbsent) send.state = 'pending';
     if (send.state === 'pending'
       && (messageStatus !== 'unknown' || observation.action_evidence[send.action_id]?.result === 'not_run')) {
       effects.push(Object.freeze({
@@ -531,22 +522,6 @@ export function planAskQuestionRecovery(
         message_id: message.message_id,
       }));
     }
-  }
-
-  if (
-    question.delivery !== 'pm_inbox'
-    && !answered
-    && observation.message.status === 'observed'
-    && observation.message.state === 'queued'
-    && observation.wake.status === 'observed'
-    && observation.wake.state !== 'sent'
-    && !wake.submission_unknown
-  ) {
-    effects.push(Object.freeze({
-      kind: 'recheck_wake',
-      question_id: question.question_id,
-      wake_id: wake.wake_id,
-    }));
   }
 
   return Object.freeze({

@@ -19,7 +19,7 @@ import { redactSecretValue } from '../../core/evidence/redaction';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
 import { ABSENT_ASSIGNMENT_VALUE, containsSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../core/security/secret-patterns';
-import { NAME_PATTERN, botEvent } from '../../../assets/herdr/github-events/bot-event.mjs';
+import { NAME_PATTERN, botEvent } from '../../../assets/herdr/bot-event.mjs';
 import { NOTIFY_INSTALL_COMMAND } from '../../core/decision/notify-relay-record';
 import {
   EMPTY_RELAY_DELIVERIES,

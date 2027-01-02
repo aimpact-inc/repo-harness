@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { version } from '../../../../package.json';
-import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
+import { MESSAGE_STATES } from '../../../core/board/mailbox';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 
@@ -33,18 +33,18 @@ const TOOLS = [
   },
   {
     name: 'mail_send',
-    description: 'Send one mailbox message to a recipient seat address. The orchestrator role always uses its one thread and refuses a thread argument.',
+    description: 'Coordinate with another current Worker in the same project.',
     inputSchema: {
       type: 'object',
       properties: {
         repository_id: { type: 'string' },
         thread_id: { type: 'string' },
-        role: { type: 'string', enum: [...ROLES] },
-        purpose: { type: 'string', enum: [...PURPOSES] },
+        role: { type: 'string', enum: ['worker'] },
+        purpose: { type: 'string', enum: ['coordinate'] },
         body: { type: 'string' },
         message_id: { type: 'string' },
       },
-      required: ['repository_id', 'role', 'purpose', 'body'],
+      required: ['repository_id', 'thread_id', 'role', 'purpose', 'body'],
       additionalProperties: false,
     },
   },
@@ -101,15 +101,10 @@ function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, 
     const role = stringArg(rawArgs, 'role');
     const purpose = stringArg(rawArgs, 'purpose');
     const body = stringArg(rawArgs, 'body');
-    if (repositoryId === null || role === null || purpose === null || body === null
-      || !(ROLES as readonly string[]).includes(role) || !(PURPOSES as readonly string[]).includes(purpose)) {
+    const threadId = stringArg(rawArgs, 'thread_id');
+    if (repositoryId === null || role !== 'worker' || purpose !== 'coordinate' || body === null || threadId === null) {
       return toolResult({ ok: false, error: 'mail_request_invalid' });
     }
-    const threadArg = Object.hasOwn(rawArgs, 'thread_id');
-    const threadId = role === 'orchestrator'
-      ? (threadArg ? null : ORCHESTRATOR_THREAD_ID)
-      : stringArg(rawArgs, 'thread_id');
-    if (threadId === null) return toolResult({ ok: false, error: 'mail_request_invalid' });
     const messageId = stringArg(rawArgs, 'message_id') ?? randomUUID();
     return toolResult(callService(env, {
       op: 'send',

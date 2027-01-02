@@ -1,5 +1,5 @@
 import { CodeDock } from "../features/conversation/code-dock";
-import { computed, signal, Text, View } from "nsh";
+import { computed, signal, Text, View, type Accessor } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
 import { isProjectWorkspace, PM_LOCATION } from "../api/location";
@@ -11,6 +11,7 @@ import type { HomeRepository, HomeRepositoryState } from "../features/home/home-
 import { t } from "../i18n";
 import { Button, Collapsible, Icon, ScrollArea, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarSeparator, Tooltip } from "../ui";
 import { NewProjectDialog } from "./NewProjectDialog";
+import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
 import { REPOSITORY_STATE, RepositoryOption, repositoryRows } from "./RepositoryList";
 
 const STATE_CLASS: Readonly<Record<ChatRow["state"], string>> = {
@@ -33,7 +34,7 @@ interface ProjectChatsProps {
 }
 
 const workerRows = (repositoryId: string, facts: ChatFacts) =>
-  chatRows(repositoryId, facts).filter((row) => row.seat_ref !== null);
+  chatRows(repositoryId, facts);
 
 /** The live seats of one project. The list itself asks for no grant. */
 function ProjectChats(props: ProjectChatsProps) {
@@ -197,12 +198,13 @@ export function ChatList(props: ChatListProps & { readonly collapsed: boolean })
 }
 
 /** The sidebar of Code, in two halves that scroll on their own: every repository, then the live tasks of the shown one. */
-export function CodeRail(props: ChatListProps & { readonly chats: (repositoryId: string) => ChatFacts }) {
+export function CodeRail(props: ChatListProps & { readonly host: Accessor<{ readonly origin: string } | null>; readonly chats: (repositoryId: string) => ChatFacts }) {
   const shown = () => props.store.code()?.repositoryId ?? null;
   const open = (id: string) => {
     if (id !== shown()) props.store.setCode({ repositoryId: id, binding: null });
   };
   const newProject = signal(false);
+  const openFolder = createOpenRepository(props.store, props.host);
   const tasks = () => {
     const id = shown();
     const count = id === null ? 0 : workerRows(id, props.chats(id)).length;
@@ -237,7 +239,8 @@ export function CodeRail(props: ChatListProps & { readonly chats: (repositoryId:
           </Each>
         </ScrollArea>
       </View>
-      <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+      <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={name => openFolder.create(name, props.store.openProjectPm)} />
+      <OpenRepositoryDialog flow={openFolder} />
     </View>
   );
 }

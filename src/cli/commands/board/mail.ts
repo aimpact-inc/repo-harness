@@ -1,19 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
-import { isMailboxMessageId, MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
+import { MESSAGE_STATES } from '../../../core/board/mailbox';
 import { isRecord } from '../../../core/evidence/is-record';
-import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
+import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../effects/board/mailbox-store';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxReadView } from '../../hook/mailbox-format';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { registerMailMatch } from './bbs';
-
-const PROCESS_ERRORS = new Set([
-  'mail_caller_unbound', 'mail_scope_denied', 'mail_state_transition_refused', 'mail_request_invalid',
-  'mail_message_id_invalid', 'mail_assignment_not_current', 'mail_service_error',
-  'mailbox_daemon_unavailable', 'mailbox_client_timeout',
-]);
 
 function parseNonNegativeInteger(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -82,7 +76,7 @@ function messageList(value: unknown): { messages: readonly MailboxReadView[]; cu
 
 export function buildMailCommand(): Command {
   const mail = declareCommandEnvironment(new Command('mail'), 'local')
-    .description('Read, send, acknowledge and mark Supervisor seat mailbox messages as processed');
+    .description('Read, send and acknowledge Supervisor seat mailbox messages');
 
   registerMailMatch(mail);
   declareCommandEnvironment(mail.command('read'), 'local')
@@ -113,22 +107,18 @@ export function buildMailCommand(): Command {
     });
 
   declareCommandEnvironment(mail.command('send'), 'local')
-    .description('Send one mailbox message to a recipient seat address')
+    .description('Coordinate with another current Worker in the same project')
     .requiredOption('--repository-id <id>', 'Recipient repository ID')
-    .option('--thread-id <id>', 'Recipient thread ID; must be omitted for the orchestrator role')
-    .requiredOption('--role <role>', `Recipient role (${ROLES.join(', ')})`, parseChoice(ROLES, 'role'))
-    .requiredOption('--purpose <purpose>', `Message purpose (${PURPOSES.join(', ')})`, parseChoice(PURPOSES, 'purpose'))
+    .requiredOption('--thread-id <id>', 'Recipient Worker thread ID')
+    .requiredOption('--role <role>', 'Recipient role (worker)', parseChoice(['worker'], 'role'))
+    .requiredOption('--purpose <purpose>', 'Message purpose (coordinate)', parseChoice(['coordinate'], 'purpose'))
     .requiredOption('--body <text>', 'Message body')
     .option('--message-id <id>', 'Idempotency message ID; defaults to a fresh UUID')
     .option('--json', 'Print the service result as one JSON line')
     .action((options: {
       repositoryId: string; threadId?: string; role: string; purpose: string; body: string; messageId?: string; json?: boolean;
     }) => {
-      if (options.role === 'orchestrator' && options.threadId !== undefined) {
-        fail('mail_request_invalid');
-        return;
-      }
-      const threadId = options.role === 'orchestrator' ? ORCHESTRATOR_THREAD_ID : options.threadId;
+      const threadId = options.threadId;
       if (threadId === undefined || threadId.length === 0) {
         fail('thread_id_required');
         return;
@@ -169,32 +159,6 @@ export function buildMailCommand(): Command {
         const message = messageOne(value);
         return message === null ? JSON.stringify(value) : `${message.message_id} acknowledged`;
       });
-    });
-
-  declareCommandEnvironment(mail.command('processed'), 'local')
-    .description('Mark an acknowledged message of the current orchestrator assignment as handled')
-    .argument('<message-id>', 'ID of the message you handled')
-    .option('--json', 'Print the processing receipt as one JSON line')
-    .addHelpText('after', '\nIf the outcome is uncertain, check it with rh mail read <message-id>.')
-    .exitOverride()
-    .configureOutput({ outputError: (_error, write) => write('Usage: rh mail processed <message-id> [--json]\n') })
-    .action(async (messageId: string, options: { json?: boolean }) => {
-      if (!isMailboxMessageId(messageId)) return fail('mail_message_id_invalid');
-      const key = seatMailboxKey();
-      if (key === null) return fail('mail_caller_unbound');
-      let response: MailboxClientResponse;
-      try {
-        response = await mailboxClientRequestAsync(process.env, key, { op: 'process_message', message_id: messageId });
-      } catch {
-        return fail('mailbox_client_failed');
-      }
-      if (!response.ok) return fail(PROCESS_ERRORS.has(response.error) ? response.error : 'mailbox_client_failed');
-      const { result } = response;
-      if (!isRecord(result) || result.message_id !== messageId || result.state !== 'processed') {
-        return fail('mailbox_client_failed');
-      }
-      printResult({ message_id: result.message_id, state: result.state }, options.json,
-        receipt => `${receipt.message_id} ${receipt.state}`);
     });
 
   return mail;

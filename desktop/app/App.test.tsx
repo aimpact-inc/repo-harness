@@ -12,7 +12,7 @@ import type { BoardV1 } from "@rh/core/board/board-contract";
 import {
   DEFAULT_SEATS_CONFIG,
   CURRENT_ROLE_SEAT_IDS,
-  currentSeatsConfig,
+
   newWorkerSeat,
   type SeatsConfigV1,
   type SeatsSettingsV1,
@@ -184,6 +184,7 @@ describe("workspace location round-trip and validation", () => {
       expect(parseWorkspaceLocation(retired)).toEqual(DEFAULT_LOCATION);
     }
     expect(parseWorkspaceLocation("#tools/missing-tool-id")).toEqual(DEFAULT_LOCATION);
+    expect(parseWorkspaceLocation("#chat")).toEqual(DEFAULT_LOCATION);
     expect(parseWorkspaceLocation(`#chat/${REPO_ID}`)).toEqual(DEFAULT_LOCATION);
   });
 
@@ -246,7 +247,7 @@ describe("workspace location round-trip and validation", () => {
   });
 
   test("an address of a project page without a sidebar entry still opens it", () => {
-    for (const workspace of ["pm", "chat"] as const) {
+    for (const workspace of ["pm"] as const) {
       expect(parseWorkspaceLocation(`#${workspace}`)).toEqual({ workspace, module: null, item: null });
       expect(parseWorkspaceLocation(`#${workspace}/extra`)).toEqual(DEFAULT_LOCATION);
     }
@@ -419,6 +420,9 @@ describe("New project dialog", () => {
     const app = await open("./test-entries/NewProjectEntry.tsx");
     await app.press("id:open-new-project");
     expect(app.shows("id:new-project-dialog")).toBe(true);
+    expect(app.shows("id:new-project-create-local")).toBe(true);
+    expect(app.shows("id:new-project-plans")).toBe(false);
+    await app.press("id:new-project-stack");
     expect(app.texts()).toContain(planMap.plans.F.name);
     expect(app.texts()).toContain("rh run init-project my-app C");
     expect(app.shows("id:new-project-structure-only")).toBe(false);
@@ -515,7 +519,7 @@ describe("Batch 3B pure helpers", () => {
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
       worker: { models: [], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
+    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
     expect(next.reviewer.tools).toContain("shell");
     expect(Object.hasOwn(next, "orchestrator")).toBe(false);

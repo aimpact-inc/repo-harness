@@ -8,7 +8,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { historicalOrchestratorAddress, historicalOrchestratorLabels } from '../helpers/mailbox-service-fixture';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { conversationSeatRef, decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
@@ -31,7 +30,7 @@ const token = 'synthetic-native-token';
 const supervisor = 'synthetic-supervisor';
 const key = 'k'.repeat(43);
 const target: MailboxAssignmentTarget = {
-  seat: { repository_id: '92341', role: 'orchestrator', thread_id: 'orchestrator',
+  seat: { repository_id: '92341', role: 'worker', thread_id: 'issue:9000',
     assignment_id: 'assigned-generation', session_id: 'current-session' },
   host: 'claude', native_session_id: 'native-session', hc_address: 't7k',
 };
@@ -71,8 +70,6 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
     shells: new Map<string, { labels: HcLabels; cwd: string; state?: 'live'|'finished' }>(),
     endedShells:new Set<string>(),
     focus: [] as (readonly string[])[],
-    /** Newest first, as the service returns them. */
-    reports: [] as { message_id: string; thread_id: string; created_at: string }[],
   };
   const ports: ConversationPorts = {
     registration: (_, id) => id === repo || id === other ? state.registration : null,
@@ -85,7 +82,6 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
         case 'conversation_observe': return ok({ targets: (await state.roster()).filter(t => t.hc_address === request.address) });
         case 'conversation_roster': return ok({ targets: await state.roster() });
         case 'revoke_conversation': return ok(null);
-        case 'conversation_reports': return ok({ reports: state.reports });
         default: throw new Error('Unexpected mailbox operation');
       }
     },
@@ -96,11 +92,11 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
       }
       // The reader checks before worker startup, before opening the source and before returning its result.
       for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' };
-      if (input.target.seat.role === 'worker') return { source: 'pane', text: 'worker update' };
+      if (input.target.hc_address !== target.hc_address) return { source: 'pane', text: 'worker update' };
       return { source: 'log', log: { host: 'claude', source_truncated: true, entries: new Map<number, ConversationLogMessage>([
-        [300_001, { kind: 'message', role: 'system', at: 1000, parts: [{ kind: 'text', text: 'hidden system row' }] }],
-        [300_101, { kind: 'message', role: 'tool', at: 2000, parts: [{ kind: 'text', text: 'hidden tool row' }] }],
-        [300_201, { kind: 'message', role: 'assistant', at: 3000, parts: [
+        [300_001, { kind: 'message', role: 'system', parts: [{ kind: 'text', text: 'hidden system row' }] }],
+        [300_101, { kind: 'message', role: 'tool', parts: [{ kind: 'text', text: 'hidden tool row' }] }],
+        [300_201, { kind: 'message', role: 'assistant', parts: [
           { kind: 'text', text: 'visible update' }, { kind: 'thinking', text: 'private reasoning' },
           { kind: 'text', text: root + ' native-session current-session t7k' },
         ] }],
@@ -115,7 +111,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
           foreground: shell.state === 'finished' ? null : { pid: 70, name: 'zsh', argv: ['/bin/zsh'], cwd: shell.cwd } };
       }
       return { address, name: null, state: 'live', labels: {
-        [RH_LABEL.seat]: 'orchestrator', [RH_LABEL.repository]: target.seat.repository_id,
+        [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.issue]: '9000', [RH_LABEL.repository]: target.seat.repository_id,
       }, turn: 1, pid: 22, foreground: { pid: 22, name: 'claude', argv: ['claude'], cwd: root },
       reason: null, status: { state: 'working', app: 'claude-code' } };
     },
@@ -153,7 +149,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
   async function display() {
     const response = await post('read', openRead);
     expect(response.status).toBe(200);
-    return decodeOperatorConversation(response.data).orchestrator!.binding;
+    return decodeOperatorConversation(response.data).workers.find(t => t.issue === 9000)!.binding;
   }
 
   const audit = () => readOperatorAuditRecords(operatorAuditPath(env));
@@ -185,7 +181,7 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   expect(state.calls).toEqual([]);
 });
 
-test.each(['grant_conversation','conversation_roster','conversation_reports'] as const)('an offline Supervisor at %s is a service failure, not a revoked grant', async op => {
+test.each(['grant_conversation','conversation_roster'] as const)('an offline Supervisor at %s is a service failure, not a revoked grant', async op => {
   const { ports, post } = fixture();
   const original=ports.request;
   Object.assign(ports, { request: async (...args: Parameters<typeof original>) => args[2].op===op ? ({ ok: false, error: 'mailbox_daemon_unavailable' }) : original(...args) });
@@ -198,8 +194,8 @@ test('the authenticated read projects only the pinned log and visible pane and h
   const reply = await post('read', openRead);
   const page = decodeOperatorConversation(reply.data);
   expect(page.repository_id).toBe(repo);
-  expect(page.orchestrator?.availability).toEqual({ state: 'available', source: 'log' });
-  expect(page.orchestrator).toMatchObject({ source_truncated: true, omitted_messages: 0 });
+  expect(page.workers.find(t => t.issue === 9000)?.availability).toEqual({ state: 'available', source: 'log' });
+  expect(page.workers.find(t => t.issue === 9000)).toMatchObject({ source_truncated: true, omitted_messages: 0 });
   expect(page.workers[0]).toMatchObject({ issue: 4358, seat_ref: conversationSeatRef(repo, 't5'), host: 'agy', source_truncated: false, availability: { state: 'available', source: 'pane' } });
   expect(reply.content).toContain('visible update');
   expect(reply.content).toContain('worker update');
@@ -207,9 +203,9 @@ test('the authenticated read projects only the pinned log and visible pane and h
     'native-session', 'current-session', 't7k']) {
     expect(reply.content).not.toContain(raw);
   }
-  expect((await post('read', refreshRead)).data.orchestrator.binding).toBe(page.orchestrator!.binding);
+  expect((await post('read', refreshRead)).data.workers.at(-1).binding).toBe(page.workers.find(t => t.issue === 9000)!.binding);
   Object.assign(ports, { readSession: async () => ({ source: 'unavailable' }) });
-  expect(decodeOperatorConversation((await post('read', refreshRead)).data).orchestrator).toMatchObject({
+  expect(decodeOperatorConversation((await post('read', refreshRead)).data).workers.find(t => t.issue === 9000)).toMatchObject({
     availability: { state: 'unavailable', reason: 'source_unavailable' }, source_truncated: false, omitted_messages: 0, messages: [],
   });
   expect(calls('grant_conversation')).toEqual([{ key: supervisor, request: { op: 'grant_conversation', operator_repository_id: repo } }]);
@@ -220,32 +216,12 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect(calls('revoke_conversation')).toEqual([{ key, request: { op: 'revoke_conversation' } }]);
 });
 
-test('a worker report names its public thread, also after its seat closed, and a refused report read ends the view', async () => {
-  const { post, state, ports, calls } = fixture();
-  state.targets = [worker, target];
-  const at = (ms: number) => new Date(ms).toISOString();
-  state.reports = [
-    { message_id: 'worker-done', thread_id: worker.seat.thread_id, created_at: at(4000) },
-    { message_id: 'closed-done', thread_id: 'issue:4001', created_at: at(2500) },
-  ];
-  const reply = await post('read', openRead);
-  const { orchestrator, workers } = decodeOperatorConversation(reply.data);
-  const [closed, message, live] = orchestrator!.messages;
-  expect(message).toMatchObject({ role: 'assistant' });
-  expect(live).toMatchObject({ role: 'report', issue: 4358, thread_id: workers[0]!.thread_id });
-  expect(closed).toMatchObject({ role: 'report', issue: 4001 });
-  expect(workers).toHaveLength(1);
-  for (const raw of ['worker-done', 'closed-done', 'issue:4', 'worker-generation', 'worker-session', at(4000), at(2500)]) {
-    expect(reply.content).not.toContain(raw);
-  }
-  expect(calls('conversation_reports')).toEqual([{ key, request: { op: 'conversation_reports',
-    expected_assignment_id: target.seat.assignment_id, expected_session_id: target.seat.session_id } }]);
-  const original = ports.request;
-  const request: ConversationPorts['request'] = async (...args) =>
-    args[2].op === 'conversation_reports' ? { ok: false, error: 'mail_scope_denied' } : original(...args);
-  Object.assign(ports, { request });
-  expect((await post('read', refreshRead)).status).toBe(403);
-  expect(calls('revoke_conversation')).toHaveLength(1);
+test('a historical coordinator returned by a stale Supervisor cannot enter the current read', async () => {
+  const { post, state, calls } = fixture();
+  state.targets = [{ ...target, seat: { ...target.seat, role: 'orchestrator', thread_id: 'orchestrator' } }];
+  expect((await post('read', openRead)).status).toBe(403);
+  expect(state.sessions).toBe(0);
+  expect(calls('conversation_reports')).toEqual([]);
 });
 
 test('a repository without a running seat opens empty, and a seat that starts ends the view until a new open', async () => {
@@ -253,7 +229,7 @@ test('a repository without a running seat opens empty, and a seat that starts en
   state.targets = [];
   const empty = await post('read', openRead);
   expect(empty.status).toBe(200);
-  expect(decodeOperatorConversation(empty.data)).toMatchObject({ orchestrator: null, workers: [] });
+  expect(decodeOperatorConversation(empty.data)).toMatchObject({ workers: [] });
   // The service revokes every conversation grant of a repository when one of its seats registers or binds.
   const original = ports.request;
   let revoked = true;
@@ -266,7 +242,7 @@ test('a repository without a running seat opens empty, and a seat that starts en
   state.targets = [target];
   expect((await post('read', refreshRead)).status).toBe(403);
   expect((await post('read', refreshRead)).status).toBe(403);
-  expect((await post('read', openRead)).data.orchestrator.availability).toEqual({ state: 'available', source: 'log' });
+  expect((await post('read', openRead)).data.workers.at(-1).availability).toEqual({ state: 'available', source: 'log' });
   expect(calls('grant_conversation')).toHaveLength(2);
 });
 
@@ -285,11 +261,11 @@ test('a wide view never asks for more session reads at once than the reader serv
   Object.assign(ports, { readSession });
   const reply = await post('read', openRead);
   expect(reply.status).toBe(200);
-  expect(reply.data.workers).toHaveLength(20);
+  expect(reply.data.workers).toHaveLength(21);
   expect(peak).toBe(CONVERSATION_SESSION_READS);
 });
 
-test('an orchestrator seat that runs in another checkout is not shown and takes no focus', async () => {
+test('a worker seat that moves to another checkout refuses focus', async () => {
   const { env, ports, display, post, state, calls } = fixture();
   const binding = await display();
   const elsewhere = join(env.HOME!, 'elsewhere');
@@ -300,13 +276,13 @@ test('an orchestrator seat that runs in another checkout is not shown and takes 
     return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
   };
   Object.assign(ports, { terminal });
-  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
-  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(409);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(409);
   expect(calls('conversation_feedback')).toEqual([]);
   expect(state.focus).toEqual([]);
   const reply = await post('read', openRead);
   expect(reply.status).toBe(200);
-  expect(decodeOperatorConversation(reply.data).orchestrator).toBeNull();
+  expect(decodeOperatorConversation(reply.data).workers).toHaveLength(1);
 });
 
 test('four parallel sessions share a live proof and get a separate post-read proof on each refresh', async () => {
@@ -336,8 +312,8 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   for (let refresh = 1; refresh <= 2; refresh++) {
     const reply = await post('read', refresh === 1 ? openRead : refreshRead);
     expect(reply.status).toBe(200);
-    expect(reply.data.workers).toHaveLength(3);
-    expect(decodeOperatorConversation(reply.data).workers.map(t => t.host)).toEqual(['codex', 'pi', 'agy']);
+    expect(reply.data.workers).toHaveLength(4);
+    expect(decodeOperatorConversation(reply.data).workers.map(t => t.host)).toEqual(['codex', 'pi', 'agy', 'claude']);
     expect(state.sessions).toBe(4 * refresh);
     expect(calls('conversation_roster')).toHaveLength(5 * refresh);
     expect(calls('grant_conversation')).toHaveLength(1);
@@ -345,8 +321,8 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   const missing = live.pop()!;
   const afterWorkerLeft = await post('read', refreshRead);
   expect(afterWorkerLeft.status).toBe(200);
-  expect(decodeOperatorConversation(afterWorkerLeft.data).workers.map(t => t.host)).toEqual(['codex', 'pi']);
-  expect(decodeOperatorConversation(afterWorkerLeft.data).orchestrator).not.toBeNull();
+  expect(decodeOperatorConversation(afterWorkerLeft.data).workers.map(t => t.host)).toEqual(['codex', 'pi', 'claude']);
+  expect(decodeOperatorConversation(afterWorkerLeft.data).workers.find(t => t.issue === 9000)).not.toBeNull();
   expect(calls('revoke_conversation')).toHaveLength(0);
   expect(state.sessions).toBe(11);
   // A worker pane that returns after leaving still ends the view.
@@ -355,11 +331,11 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   expect(state.sessions).toBe(11);
   expect(calls('revoke_conversation')).toHaveLength(1);
   expect(state.keyReads).toBe(1);
-  // A pinned orchestrator that disappears ends the view.
+  // All remaining workers can disappear without ending the view.
   expect((await post('read', openRead)).status).toBe(200);
-  live.shift();
-  expect((await post('read', refreshRead)).status).toBe(403);
-  expect(calls('revoke_conversation')).toHaveLength(2);
+  live.splice(0);
+  expect((await post('read', refreshRead)).data.workers).toEqual([]);
+  expect(calls('revoke_conversation')).toHaveLength(1);
 });
 
 test('only a pane that runs its bound host is in the roster, can get focus', async () => {
@@ -405,47 +381,14 @@ test('only a pane that runs its bound host is in the roster, can get focus', asy
   const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
   let fields = await request();
   pane = exited(live);
-  expect((await post('focus', fields)).status).toBe(403);
+  expect((await post('focus', fields)).status).toBe(409);
   pane = live;
   fields = await request();
   // The host exits after the roster check. The last observation of the pane must still refuse.
   Object.assign(ports, { terminal: async () => exited(live) });
-  expect((await post('focus', fields)).status).toBe(403);
+  expect((await post('focus', fields)).status).toBe(409);
   expect(calls('conversation_feedback')).toEqual([]);
   expect(state.focus).toEqual([]);
-});
-
-test('an orchestrator launched with an issue or PR label can focus until its host exits', async () => {
-  const { env, state, ports, display, post, calls } = fixture();
-  const store = new MailboxStore(':memory:');
-  cleanup.push(async () => store.close());
-  const { seat, ...binding } = target;
-  store.registerAssignment({ ...seat, ...binding, created_at: new Date().toISOString() }, 'digest-labels');
-  const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
-  const unlabeled = await ports.terminal(target.hc_address!);
-  let pane = unlabeled;
-  using list = spyOn(herdr, 'hcListAsync').mockImplementation(async () => [{ address: target.hc_address!, name: null, state: 'live', agent: null }]);
-  using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async () => pane);
-  Object.assign(ports, { terminal: async () => pane });
-  const signal = new AbortController().signal;
-  state.roster = () => readTargets(seat.repository_id, signal);
-  const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
-  let accepted = 0;
-  for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
-    const launch = { repositoryId: seat.repository_id, ...item };
-    expect(seat).toMatchObject(historicalOrchestratorAddress(launch.repositoryId));
-    pane = { ...unlabeled, labels: historicalOrchestratorLabels(launch) };
-    await readTargets.bound(target);
-    expect(await readTargets(seat.repository_id, signal)).toEqual([target]);
-    expect((await post('focus', await request())).data).toEqual({ status: 'focused' });
-    accepted++;
-    const fields = await request();
-    pane = exited(pane);
-    expect(await readTargets(seat.repository_id, signal)).toEqual([]);
-    expect((await post('focus', fields)).status).toBe(403);
-    expect(calls('conversation_feedback')).toHaveLength(0);
-    expect(state.focus).toEqual(Array(accepted).fill(['do', 'pane.focus', JSON.stringify({ terminal: target.hc_address })]));
-  }
 });
 
 test('expiry between polls stops the view until an explicit reconnect', async () => {
@@ -537,7 +480,7 @@ test('a repository switch aborts the old reader and its late response cannot rep
   expect(second.data.repository_id).toBe(other);
   expect((await post('read', refreshRead)).status).toBe(403);
   const next = await post('read', { ...refreshRead, repository_id: other });
-  expect(next.data.orchestrator.binding).toBe(second.data.orchestrator.binding);
+  expect(next.data.workers.at(-1).binding).toBe(second.data.workers.at(-1).binding);
   expect(calls('grant_conversation')).toHaveLength(2);
   expect(calls('revoke_conversation')).toHaveLength(1);
 });
@@ -605,13 +548,13 @@ test('the retired feedback write has no route; existing focus still uses only a 
   }
 });
 
-test('stale focus never buy a fresh grant or follow a replaced orchestrator', async () => {
+test('stale focus never buys a fresh grant or follows a replaced worker', async () => {
   const { post, display, state, calls } = fixture();
   const binding = await display();
   const focus = { ...selected, binding, request_id: randomUUID() };
   expect((await post('focus', { ...focus, repository_id: other })).status).toBe(403);
   state.targets = [{ ...target, seat: { ...target.seat, session_id: 'next' } }];
-  expect((await post('focus', focus)).status).toBe(403);
+  expect((await post('focus', focus)).status).toBe(409);
   expect((await post('read', refreshRead)).status).toBe(403);
   expect(calls('grant_conversation')).toHaveLength(1);
   expect(calls('conversation_feedback')).toEqual([]);
@@ -627,12 +570,12 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   expect((await post('focus', { ...selected, binding: old, request_id: randomUUID() })).status).toBe(403);
   const original = ports.terminal;
   const terminal: ConversationPorts['terminal'] = async (...args) => ({
-    ...await original(...args), labels: { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '92341' },
+    ...await original(...args), labels: { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '92341', [RH_LABEL.issue]: '9999' },
   });
   Object.assign(ports, { terminal });
-  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
-  // Each of the two reads proves its orchestrator once. The refused focus reads the relabeled terminal once.
-  expect(state.terminalReads).toBe(3);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(409);
+  // Only focus proves the terminal again outside the session reader.
+  expect(state.terminalReads).toBe(1);
   expect(state.focus).toEqual([]);
 });
 
@@ -712,7 +655,7 @@ test('a closed, unbound or reassigned worker pane returns 409 and keeps the conv
   };
   state.targets = [worker, unbound, target];
   const page = decodeOperatorConversation((await post('read', openRead)).data);
-  const orchBinding = page.orchestrator!.binding;
+  const remainingBinding = page.workers.find(t => t.issue === 9000)!.binding;
   const workerBinding = page.workers.find(item => item.issue === 4358)!.binding;
   const unboundBinding = page.workers.find(item => item.issue === 4359)!.binding;
 
@@ -759,8 +702,8 @@ test('a closed, unbound or reassigned worker pane returns 409 and keeps the conv
   const refreshed = await post('read', refreshRead);
   expect(refreshed.status).toBe(200);
   const refreshedPage = decodeOperatorConversation(refreshed.data);
-  expect(refreshedPage.orchestrator?.binding).toBe(orchBinding);
-  expect(refreshedPage.workers.map(item => item.issue)).toEqual([4359]);
+  expect(refreshedPage.workers.find(t => t.issue === 9000)?.binding).toBe(remainingBinding);
+  expect(refreshedPage.workers.map(item => item.issue)).toEqual([4359, 9000]);
   expect(calls('revoke_conversation')).toEqual([]);
   // The removed worker binding is no longer a focus target, and the historical view stays readable.
   expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
@@ -772,7 +715,7 @@ test('a worker that leaves during a read is omitted from the published page and 
   const { state, ports, post, calls } = fixture();
   state.targets = [worker, target];
   const opened = decodeOperatorConversation((await post('read', openRead)).data);
-  const orchBinding = opened.orchestrator!.binding;
+  const remainingBinding = opened.workers.find(t => t.issue === 9000)!.binding;
   const workerBinding = opened.workers[0]!.binding;
 
   const originalRead = ports.readSession;
@@ -780,7 +723,7 @@ test('a worker that leaves during a read is omitted from the published page and 
   Object.assign(ports, {
     readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
       const session = await originalRead(input);
-      if (dropAfterWorkerRead && input.target.seat.role === 'worker') {
+      if (dropAfterWorkerRead && input.target.hc_address !== target.hc_address) {
         dropAfterWorkerRead = false;
         state.targets = [target];
         return { source: 'pane' as const, text: 'stale worker output' };
@@ -792,8 +735,8 @@ test('a worker that leaves during a read is omitted from the published page and 
   expect(reply.status).toBe(200);
   expect(reply.content).not.toContain('stale worker output');
   const page = decodeOperatorConversation(reply.data);
-  expect(page.orchestrator?.binding).toBe(orchBinding);
-  expect(page.workers).toEqual([]);
+  expect(page.workers.find(t => t.issue === 9000)?.binding).toBe(remainingBinding);
+  expect(page.workers.map(t => t.issue)).toEqual([9000]);
   expect(calls('revoke_conversation')).toEqual([]);
   expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
   expect(state.focus).toEqual([]);
@@ -828,7 +771,7 @@ test('an unconfirmed worker focus stays uncertain and never retries', async () =
   expect(audit().map(record => record.phase)).toEqual(['intent']);
 });
 
-test('a refresh that removes the target after prepare gives 409 for a worker and 403 for the orchestrator', async () => {
+test('a refresh that removes the target after prepare gives 409 without retiring the worker view', async () => {
   // Worker removed by a refresh after prepare() and before the focus roster request finishes.
   const workerCase = fixture();
   workerCase.state.targets = [worker, target];
@@ -852,48 +795,13 @@ test('a refresh that removes the target after prepare gives 409 for a worker and
   await workerFocusStarted.promise;
   const workerRefresh = await workerCase.post('read', refreshRead);
   expect(workerRefresh.status).toBe(200);
-  expect(decodeOperatorConversation(workerRefresh.data).workers).toEqual([]);
+  expect(decodeOperatorConversation(workerRefresh.data).workers.map(t => t.issue)).toEqual([9000]);
   releaseWorkerFocus.resolve();
   expect(await workerFocus).toMatchObject({ status: 409, data: { error: { code: 'conversation_pane_unavailable' } } });
   expect(workerCase.state.focus).toEqual([]);
   expect(workerCase.calls('revoke_conversation')).toEqual([]);
   expect((await workerCase.post('read', refreshRead)).status).toBe(200);
 
-  // Orchestrator removed from view.displayed by a refresh after prepare() and before the focus roster request finishes.
-  const orchCase = fixture();
-  const orchBinding = await orchCase.display();
-  const elsewhere = join(orchCase.env.HOME!, 'elsewhere');
-  mkdirSync(join(elsewhere, '.git'), { recursive: true });
-  const originalOrchTerminal = orchCase.ports.terminal;
-  Object.assign(orchCase.ports, {
-    terminal: async (...args: Parameters<ConversationPorts['terminal']>) => {
-      const pane = await originalOrchTerminal(...args);
-      return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
-    },
-  });
-  const originalOrchRequest = orchCase.ports.request;
-  const orchFocusStarted = Promise.withResolvers<void>();
-  const releaseOrchFocus = Promise.withResolvers<void>();
-  let holdOrchRoster = true;
-  Object.assign(orchCase.ports, {
-    request: async (...args: Parameters<ConversationPorts['request']>) => {
-      if (args[2].op === 'conversation_roster' && holdOrchRoster) {
-        holdOrchRoster = false;
-        orchFocusStarted.resolve();
-        await releaseOrchFocus.promise;
-      }
-      return originalOrchRequest(...args);
-    },
-  });
-  const orchFocus = orchCase.post('focus', { ...selected, binding: orchBinding, request_id: randomUUID() });
-  await orchFocusStarted.promise;
-  const orchRefresh = await orchCase.post('read', refreshRead);
-  expect(orchRefresh.status).toBe(200);
-  expect(decodeOperatorConversation(orchRefresh.data).orchestrator).toBeNull();
-  releaseOrchFocus.resolve();
-  expect(await orchFocus).toMatchObject({ status: 403, data: { error: { code: 'conversation_access_ended' } } });
-  expect(orchCase.state.focus).toEqual([]);
-  expect(orchCase.calls('revoke_conversation')).toHaveLength(1);
 });
 
 test('private literals of a departed worker stay masked in remaining threads for the life of the view', async () => {
@@ -904,14 +812,14 @@ test('private literals of a departed worker stay masked in remaining threads for
   Object.assign(ports, {
     readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
       for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' as const };
-      if (input.target.seat.role === 'worker') return { source: 'pane' as const, text: 'worker running' };
+      if (input.target.hc_address !== target.hc_address) return { source: 'pane' as const, text: 'worker running' };
       return {
         source: 'log' as const,
         log: {
           host: 'claude' as const,
           source_truncated: false,
           entries: new Map<number, ConversationLogMessage>([
-            [1, { kind: 'message', role: 'assistant', at: 1000, parts: [{ kind: 'text', text: `Worker ${departedLiterals.join(' ')} finished.` }] }],
+            [1, { kind: 'message', role: 'assistant', parts: [{ kind: 'text', text: `Worker ${departedLiterals.join(' ')} finished.` }] }],
           ]),
         },
       };
@@ -926,7 +834,7 @@ test('private literals of a departed worker stay masked in remaining threads for
   state.targets = [target];
   const refreshed = await post('read', refreshRead);
   expect(refreshed.status).toBe(200);
-  expect(decodeOperatorConversation(refreshed.data).workers).toEqual([]);
+  expect(decodeOperatorConversation(refreshed.data).workers.map(t => t.issue)).toEqual([9000]);
   expect(refreshed.content).toContain('[private]');
   for (const literal of departedLiterals) expect(refreshed.content).not.toContain(literal);
   expect(calls('revoke_conversation')).toEqual([]);
@@ -940,7 +848,7 @@ test('a native observer follows only the displayed worker instance while its exa
   const request = { ...selected, thread_id, binding, interactive: false, proof: null };
   expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
   expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
-  expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
+  expect((await post('observe', { ...request, thread_id: page.workers.find(t => t.issue === 9000)!.thread_id })).status).toBe(403);
   expect((await post('observe', { ...request, interactive: true })).data).toEqual({ address: 't5' });
   expect((await post('observe', request)).data).toEqual({ address: 't5' });
   const terminal = {
@@ -968,8 +876,8 @@ test('interactive approval requires the displayed instance and ends on unregiste
   const { state, ports, post, display } = fixture();
 
   const binding = await display();
-  const { orchestrator } = decodeOperatorConversation((await post('read', refreshRead)).data);
-  const input = { ...selected, binding, thread_id: orchestrator!.thread_id, interactive: true,
+  const { workers } = decodeOperatorConversation((await post('read', refreshRead)).data);
+  const input = { ...selected, binding, thread_id: workers[0]!.thread_id, interactive: true,
     proof: { core: 'local', created_ms: 45, terminal: await ports.terminal('t7k') } };
   expect((await post('observe', input)).data).toEqual({ expires_at: expect.any(Number), interactive: true });
   expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);

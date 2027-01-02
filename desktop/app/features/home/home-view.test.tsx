@@ -12,7 +12,7 @@ const FORMAT: HomeViewFormat = {
   age: (iso) => `for ${iso}`,
   waitTitle: (wait) => `wait ${wait.target_number}`,
   waitContext: (_wait, repository) => repository,
-  paneWords: () => "pane",
+  decisionWords: () => "pane",
 };
 
 const REGISTRY: readonly OperatorRepositoryV1[] = [

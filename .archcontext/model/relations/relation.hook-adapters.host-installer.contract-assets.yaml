@@ -3,4 +3,4 @@ id: relation.hook-adapters.host-installer.contract-assets
 kind: reads
 source: component.hook-adapters.host-installer
 target: capability.workflow-engine.contract-assets
-intent: "Resolve the managed fleet role list during host installation"
+intent: "Read the packaged workflow contract to resolve and validate the installed skill-copy file list before replacing an owned destination."

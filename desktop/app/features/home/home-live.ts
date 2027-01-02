@@ -7,7 +7,7 @@ import type { BbsHomeRead } from "../../api/client";
 import { ageWords, localTimeWords } from "../../api/reads";
 import { t } from "../../i18n";
 import { homeViewFromBbs, type HomeGap, type HomeView } from "./home-view";
-import { waitItem, waitPaneWords, waitPhrase } from "./wait-words";
+import { waitItem, waitDecisionWords, waitPhrase } from "./wait-words";
 
 export type HomeRead =
   | { readonly state: "loading" }
@@ -96,7 +96,7 @@ export function liveHomeView(source: HomeSources): HomeView {
       const about = question(wait) === null ? title : wait.category === "ordinary" ? waitItem(wait) : waitPhrase(wait);
       return [repository, about].filter(Boolean).join(" · ");
     },
-    paneWords: waitPaneWords,
+    decisionWords: waitDecisionWords,
   });
   return {
     ...view,

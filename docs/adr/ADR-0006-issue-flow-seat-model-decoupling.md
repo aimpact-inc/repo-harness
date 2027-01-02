@@ -28,62 +28,47 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
 
 ## Decision
 
-The 2026-11-20 decision below records its original model routing. The later owner decision in §6 supersedes the per-PR model-family requirements in §2, §4 and Consequences; the review risk and seat contracts remain in force.
+The original 2026-11-20 decision is recorded in the Context and Retired Options below and in repository history. This is the current operative contract. The project PM replaces the resident orchestration seat (ADR-0008); the owner withdrew mandatory per-PR cross-family review on 2027-01-01 ([Whiteboard M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636)). Retired role, Fleet and triage commands are not current execution authority.
 
 ### 1. Single logical model catalog decoupled from host transport
 
-`src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored configuration contract and the default candidates of the role seats. `recommended-models.ts` defines the recommendations for each role seat. For worker seats the code keeps facts only: model id, paths, quota account and efforts. Which model does which work is the owner's choice, stored in `seats.routing`.
+`src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored seat configuration and role defaults. `recommended-models.ts` lists recommendations, not mandatory model choices. For worker seats the code keeps facts only: model id, paths, quota account and efforts. The owner configures which seat does which work in `seats.routing`.
 
-- **Stored launch authority:** Once written to `~/.repo-harness/config.json#seats`, the stored `{ runtime, model }` is the sole launch authority (no silent cross-runtime fallback). Credential-touching work (`touches:credentials`) excludes `pi` proxy transports where host policy requires native CLI isolation.
-- **Quota use:** The owner wants the weekly quota used before its reset. Each account has a share for the present day: the weekly quota left at the start of the day divided by the days left. Dispatch first selects among the seats whose account has share left today. An account without a weekly reading has no share, so its seats go by priority. Readings come from the provider CLIs; Magpie supplies the ChatGPT reading when the native read fails.
+- **Stored launch authority:** The configured runtime/model pair is used without silent runtime substitution. A configured review fallback is explicit and its effective route is observed. Credential-touching work (`touches:credentials`) excludes Pi proxy execution under the current dispatch contract.
+- **Quota use:** Use the observed account share of today before its reset. Dispatch first selects eligible seats with share left today, then by configured priority, running workers and quota pace. An account without a reading does not acquire fabricated quota. Native quota sources, and their observed fallback readings where supported, supply these facts.
 
-### 2. Six role seats, and worker seats named by their model
+### 2. Project PM, current review roles and model-derived Worker seats
 
-`ROLE_SEAT_IDS` (`src/core/board/seats-settings.ts`) defines the role seats. `seats.workers` holds the worker seats:
+The configured project PM Bot is the coordination identity, separate from the native seats. It reads shared project facts, coordinates work and interacts with the Owner through the logical PM inbox. PM Brain configuration is separate from `seats`; no fixed orchestration or Council role is required to dispatch a Worker.
 
-- **Control plane (`orchestrator`):** Owns L1 plans, pre-dispatch triage and bundling, L2 skeletons, L3 `council` synthesis, dispatch, integration, and merges.
-- **Council plane (`council`):** Read-only L3 competing proposals (`N ∈ {0, 1, 2, 3}` across distinct model families) written to `/tmp/rh-council/<repo>/issue-<n>-<member>.md`. Workers never read `/tmp/rh-council/`.
-- **Execution plane (`seats.workers`):**
-  - The id of a worker seat is `worker-<model>-<effort>`, derived from its route (`workerSeatId`). The reader refuses an id that does not agree, so a name always states the model that does the work.
-  - `ROUTING_CLASSES = ['deep', 'normal', 'fast', 'frontend']`: three difficulty tiers and one list for UI work. The orchestrator picks the list when it labels the issue. A bundle takes the hardest tier of its members, and `frontend` does not mix with other lists.
-  - Each entry has a priority. The gates drop disabled, reserved, unavailable and quota-exhausted seats. Then the seats with share left today go first, and the priority decides.
-  - A blocked seat is replaced by the next entry of its list, never by a model that the list does not name. Dispatch refuses when the list is empty or no entry passes the gates.
-  - `--seat <id> --reason <text>` starts another worker seat for one unit. The same gates apply, and the claim records the reason.
-  - The product ships no worker seat. At setup an agent sorts the usable models into the lists, and the owner confirms them.
-  - The owner confirms one optional `harness` per worker seat. `guided` adds five process steps to the shared start brief. `lean` replaces them with a two-sentence short form and uses shorter report and check rules. An unset seat runs as `guided` without a config write. A runtime can run models with different guidance needs, so the launch reads the seat choice directly.
-  - The harness stays with the seat across lists, explicit selection and retired-model updates. It has no effect on the seat id, routes, tier limits, grants or approvals. The writer claim records the value that the launch used.
-- **Acceptance plane (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`):** `gatekeeper-fallback` and `gatekeeper-light` launch under the effective `gatekeeper` acceptance row; `reviewer` provides the complementary cross-family acceptor and the second parallel row for Dual High (`I1/I2/I3`) PRs.
+`ROLE_SEAT_IDS` defines four current review configuration roles: `gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light` and `reviewer`. The fallback is an explicitly configured route for the effective gatekeeper, not a separate acceptance row; gatekeeper-light likewise uses the gatekeeper row when explicitly selected. Gatekeeper and reviewer receipt attribution uses the actual effective row, not the local default model. Current review risks and publication authority remain in the acceptance contract, not the seat label.
 
-### 3. Bounded sub-agent (`fleet`) grants
+- Worker ids are derived from their configured model/effort route by `workerSeatId`; the reader rejects an id that does not agree. The product ships no preset worker seats; the owner chooses usable models and confirms routing.
+- `ROUTING_CLASSES = ['deep', 'normal', 'fast', 'frontend']`: three difficulty lists and one UI list. Dispatch uses the selected route, chooses the hardest compatible route of a bundle, and does not mix frontend work with other lists.
+- Each list entry has a priority. Ineligible, provider-unavailable, quota-exhausted or reserved Claude seats do not take ordinary dispatch. A blocked Worker is replaced only by an eligible configured entry in the same list, not by an unlisted model or an easier class. Explicit `--seat <id> --reason <text>` is subject to the same eligibility and records the reason.
+- The owner may choose one Worker guidance profile, `guided` or `lean`; an unset seat uses guided without a configuration write. That profile changes the start brief and report guidance, not seat identity, route, native grants or approval. The writer claim records the effective profile.
 
-Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`) are owned by `src/effects/terminal/task-role-profiles.ts` and `model-catalog.ts`. Seat grants enforce decision escalation boundaries:
+### 3. Native harness subagents
 
-- **`orchestrator`, `council`, and workers (`['explorer']`):** Offload codebase search to lightweight `explorer` models while keeping design authority in the primary seat; revoking `deep-reasoner` from workers forces cross-module ambiguity back to `orchestrator` via `boundary question`.
-- **`fast` tasks and all review seats:** Bounded `<=10`-file tasks and diff-scoped acceptance reviews run without sub-agent fan-out. The execution mode of the task states it for a worker.
+Native harnesses own subagent topology, activation, credentials and context. RH coordinates at project PM/seat/work levels; it does not define or launch a fixed Fleet of explorer, reasoner or evaluator child roles. Native settings retain their actual meaning, including an explicitly configured Claude `advisor_model` passed to its native CLI. This is not the retired RH Advisor role. The native approval boundary and independent review authority are unchanged.
 
-### 4. Seat-decoupled cross-family acceptance projection
+### 4. Acceptance attribution and model-family metadata
 
-- `rh review collect` records `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label directly in `acceptance record`.
-- `BoardV1` attributes acceptance rows by explicit `Seat:` metadata rather than local `config.json` reviewer model inference, while `acceptance` independently enforces `Model relation: different-family` via `modelFamily`.
-- `planReview` selects `gatekeeper` for Medium PRs whenever `gatekeeperFamily !== writer_family`, selects `reviewer` when the writer shares `gatekeeper`'s family, and dispatches both in parallel for Dual High PRs.
+- Review collection records the observed acceptance seat (`gatekeeper` or `reviewer`) from the terminal's bound row in the acceptance record. Board attribution uses explicit metadata, not local model configuration.
+- Observed model relation (different-family, same-family or unknown) is informative; it must not reject an otherwise eligible review or require another reviewer solely for its model family. A different-family seat can be preferred when available.
+- Keep the current risk-based reviewer count, independent read-only acceptors, exact subject SHA, valid claims, blocking findings, required CI and owner publication authorization. Low-risk, single-review and dual-review behavior follow the current acceptance contract, not a separate review-family gate. Milestone review may use a different model when available.
+- A review receipt does not grant execution permissions or publication authorization. Native permissions and owner release/production approval remain separate.
 
-### 5. Pre-dispatch triage and file-overlap bundling
+### 5. Pre-dispatch clustering
 
-- `rh board cluster --include-loose` combines loose open issues with unclaimed parent sub-issues, grouping compatible standard-tier work by target-file overlap and `pattern:<theme>` labels while isolating `tier:high` (`<=2` same-file issues), isolating `route:frontend`, and guaranteeing disjoint target files across parallel units.
-- `orchestrator` checks `/tmp/rh-triage/<repo>-<parent>.json` offline with `rh board triage-check` and commits one-way to GitHub via `rh board triage-apply`.
-
-### 6. 2027-01-01 — Superseding per-PR model-family rule
-
-The owner withdrew mandatory cross-model review in [M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636). A review receipt's different-family, same-family or unknown model relation is observed metadata, not an acceptance or dispatch condition. Do not require an additional reviewer or reject an otherwise eligible independent acceptor solely because of family.
-
-Keep the risk-based reviewer count, separate read-only acceptor seats, valid claims and current subject SHA, blocking findings, required CI and owner authorization. Model recommendations remain optional; a read-only milestone review can use Neon or Carbon when available. This decision does not change non-PR council decisions, cosign authority, native permissions, release or production approval.
+`rh board cluster --include-loose` combines loose open issues with unclaimed parent sub-issues. The current clusterer groups compatible work by target-file overlap and pattern labels, separates high-risk and frontend work, and avoids overlapping parallel units. The PM can inspect these observed facts and dispatch work through the current board protocol. There is no separate offline triage transaction or resident orchestrator to approve it.
 
 ## Consequences
 
-- Concrete model upgrades, provider additions, or transport retirements touch `src/core/board/model-catalog.ts`, `seats-settings.ts`, and one-shot `seats-settings-migration.ts` rules without creating dual-source drift against ADR tables.
-- Claude Max quota serves `orchestrator`, `reviewer`, `council` and the Claude worker seats. Below `claude_saving_below_remaining` it is reserved for `orchestrator`. Non-Anthropic Medium reviews default to `gatekeeper`.
-- A task fails closed when no seat of its list is available. It does not move to an easier tier.
-- Legacy `~/.repo-harness/config.json#seats` schemas fail closed with `SeatsConfigMigrationRequiredError` until migrated via one-shot `rh update`.
+- Model upgrades, provider additions and transport retirement use the model catalog, current seat config and explicit installation retirement rules, without maintaining duplicate ADR tables.
+- The Claude saving threshold and account availability govern current Worker and review routing; saving/exhausted Claude is excluded as defined in the current route selector, not reserved for a retired control seat. A configured native Claude advisor is omitted in saving mode unless an owner override already supplies the effective route.
+- A task reports no eligible route when its selected list cannot supply a Worker; it does not silently move to an easier class.
+- Recognized retired seat configuration is handled by the current explicit installation retirement path (`rh install --clean-reinstall`), not automatic reinterpretation of old role values into new Brain authority. User-owned configuration is preserved as documented in the install contract.
 
 ## Retired Options
 

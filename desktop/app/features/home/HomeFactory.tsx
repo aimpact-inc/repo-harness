@@ -1,4 +1,4 @@
-import { Canvas, computed, pixelRatio, reduceMotion, signal, Text, untracked, View } from "nsh";
+import { Canvas, computed, effect, pixelRatio, reduceMotion, signal, Text, untracked, View } from "nsh";
 import { eventsUntil } from "@rh/core/board/day-line";
 import type { FactoryDayV1 } from "@rh/core/dev-activity/factory-day";
 import { localTimeWords } from "../../api/reads";
@@ -56,7 +56,10 @@ export function HomeFactory(props: {
   /** What the end of the time line is: the present, the last time that the service answered today, or the end of a day. */
   readonly end: "now" | "stopped" | "day";
   readonly height: number;
-  readonly onOpenProject: (id: string) => void;
+  /** The moment to open at, in milliseconds. Null is at rest. */
+  readonly start: number | null;
+  /** `at` is the moment that the picture shows, or null while it rests. */
+  readonly onOpenProject: (id: string, at: number | null) => void;
 }) {
   const project = campusProjection();
   const name = (id: string) => props.projects.find(row => row.id === id)?.name ?? "";
@@ -72,7 +75,15 @@ export function HomeFactory(props: {
     ...repo.events.filter(event => Date.parse(event.at) >= from()).map(event => Date.parse(event.at)), ...repo.workers.map(worker => Date.parse(worker.at)),
   ])));
   const player = createReelPlayer(reel);
-  const time = computed(() => (player.atEnd() ? to() : reel().timeAt(player.at())));
+  const time = computed(() => (player.atEnd() ? to() : Math.round(reel().timeAt(player.at()))));
+  // The page opens at the chosen moment as soon as its day is here. After that the time belongs to the reader.
+  let opening = untracked(() => props.start);
+  effect(() => {
+    if (opening === null || opening < from() || opening >= to()) return;
+    const at = opening;
+    opening = null;
+    untracked(() => player.seek(reel().positionOf(at)));
+  });
   /** The pictures change only at a record, and the canvas on each step. */
   const seen = computed(() => [...records().values()].reduce((sum, day) => sum + eventsUntil(day, time()), 0));
   const scenes = computed((): readonly CampusScene[] => {
@@ -90,10 +101,10 @@ export function HomeFactory(props: {
   const waits = (): number[] => props.projects.flatMap((row, i) =>
     (row.waits.length > 0 && props.end === "now" && player.atEnd() ? [i] : []));
   /** A state without a time of its own is in its place at once. Only a record with a time moves. */
-  const untimed = computed(() => new Set(props.day.repositories.flatMap(repo =>
-    repo.events.filter(event => !event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
+  const timed = computed(() => new Set(props.day.repositories.flatMap(repo =>
+    repo.events.filter(event => event.timed).map(event => `${repo.repository_id}:${event.pull_request}:${Date.parse(event.at)}`))));
   const age = (since: number, repo: string, pull: number | null): number =>
-    (player.atEnd() || since < from() || untimed().has(`${repo}:${pull}:${since}`) ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
+    (player.atEnd() || since < from() || (pull !== null && !timed().has(`${repo}:${pull}:${since}`)) ? FLIGHT_MS * 2 : ((player.at() - reel().positionOf(since)) / MOMENT_MS) * FLIGHT_MS);
 
   const captions = computed(() => dayCaptions(visible(), name).map(caption => ({ ...caption, place: reel().positionOf(caption.time) })));
   /** The newest record while the picture rests; the record of the moment while it plays. */
@@ -133,7 +144,7 @@ export function HomeFactory(props: {
             const { x, y } = event.position;
             const target = hits.filter(hit => Math.abs(x - hit.x) <= hit.radius && Math.abs(y - hit.y) <= hit.radius)
               .sort((a, b) => Math.hypot(x - a.x, y - a.y) - Math.hypot(x - b.x, y - b.y))[0];
-            if (target) props.onOpenProject(target.id);
+            if (target) props.onOpenProject(target.id, player.atEnd() ? null : time());
           }}
           draw={(cx, size) => {
             hits = drawCampus(cx, size.width, size.height, {

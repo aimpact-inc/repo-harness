@@ -6,19 +6,17 @@ import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
   runStopHandler as runStopHandlerRuntime,
-  SEAT_RESET_SOFT_WARN_BYTES,
+  WORKER_METER_TRANSCRIPT_BYTES,
   WORKER_METER_CEILING_MIN,
   WORKER_METER_ELAPSED_MS,
 } from '../src/cli/hook/stop-handler';
 import {
   SEAT_STARTED_AT_ENV,
-  seatResetDirectory, seatResetRequestPath, seatSessionPath,
   workerMeterDirectory, workerMeterIdentity,
 } from '../src/core/board/seats-dispatch/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError, type HookIdentity } from '../src/cli/hook/hook-input';
 import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
-import { readSeatSession, recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -126,8 +124,8 @@ function writeSparseTranscript(path: string, line: string, size: number): void {
 test('legacy orchestrator Stop never creates or overwrites a reset request at any size', () => {
   const root = fixture();
   const identity = { seat: 'orchestrator', repository: String(9_119_000_000 + process.pid) } as const;
-  const directory = seatResetDirectory(identity);
-  const request = seatResetRequestPath(identity);
+  const directory = join("/tmp/repo-harness-seats", identity.repository, identity.seat);
+  const request = join(directory, "request.json");
   const transcript = join(root, 'legacy.jsonl');
   writeSparseTranscript(transcript, '{}\n', 40 * 1024 * 1024);
   fixtures.push(dirname(directory));
@@ -148,7 +146,7 @@ test('legacy orchestrator Stop never creates or overwrites a reset request at an
 test.skipIf(process.platform === 'win32')('old Orchestrator prompt no longer writes owner input records', () => {
   const repository=String(9_110_000_000+process.pid);
   const identity={seat:'orchestrator',repository} as const;
-  const dir=seatResetDirectory(identity), root=fixture();
+  const dir=join("/tmp/repo-harness-seats", identity.repository, identity.seat), root=fixture();
   try {
     mkdirSync(dir,{recursive:true});
     const path=join(dir,'owner-input.json'), env={HOME:join(root,'home'),TMPDIR:root,REPO_HARNESS_SEAT:'orchestrator',REPO_HARNESS_SEAT_REPOSITORY:repository};
@@ -173,6 +171,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
   });
 
   test('workerMeterIdentity and workerMeterDirectory derive single-authority thresholds and fail closed on invalid inputs', () => {
+    expect(WORKER_METER_TRANSCRIPT_BYTES).toBe(16 * 1024 * 1024);
     expect(WORKER_METER_ELAPSED_MS).toBe(60 * 60_000);
     expect(WORKER_METER_CEILING_MIN).toBe(120);
     expect(SEAT_STARTED_AT_ENV).toBe('REPO_HARNESS_SEAT_STARTED_AT');
@@ -228,7 +227,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const first = stopWorker(startMs + WORKER_METER_ELAPSED_MS);
     expect(first).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -242,7 +241,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const piFirst = stopWorker(startMs + 65 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1');
     expect(piFirst).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(stopWorker(startMs + 70 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1')).toEqual({
@@ -267,7 +266,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(missingStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -293,7 +292,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(malformedStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or report the blocker if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -308,12 +307,12 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     });
     expect(skewed).toEqual({
       exitCode: 0,
-      stdout: `[WorkerMeter] seat=${customWorkerSeat} elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.`,
+      stdout: `[WorkerMeter] seat=${customWorkerSeat} elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or report the blocker if blocked.`,
       stderr: '',
     });
     expect(existsSync(join(workerMeterDirectory(customWorkerSeat, null), 'request.json'))).toBe(false);
 
-    // Codex stays handoff: false and emits no WorkerMeter stdout.
+    // Codex has no WorkerMeter delivery and emits no WorkerMeter stdout.
     expect(runStopHandler({
       repoRoot: cwd,
       identity: hookIdentity({ host: 'codex', sessionId: 'w-codex' }),
@@ -412,7 +411,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     }));
     expect(injected.injectSteps).toHaveLength(1);
     expect(injected.injectSteps[0].systemMessage.systemMessage).toMatch(
-      /^\[WorkerMeter\] seat=worker-neon-high elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked\.$/u,
+      /^\[WorkerMeter\] seat=worker-neon-high elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or report the blocker if blocked\.$/u,
     );
 
     // Subsequent PreInvocation and Stop in the same segment stay silent and never write request.json.

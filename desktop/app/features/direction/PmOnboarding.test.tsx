@@ -3,7 +3,7 @@ import {projectPmConfigRevision} from "@rh/core/board/pm-configuration";
 import {pmDefaultBrainRevision} from "@rh/core/operator/pm-default-brain";
 import {workerSeatId} from "@rh/core/board/worker-seat-id";
 import {routeLine} from "../board/seat-words";
-import {currentSeatsConfig, DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, SEAT_RUNTIMES, SEAT_TOOLS} from "@rh/core/board/seats-settings";
+import {DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, SEAT_RUNTIMES, SEAT_TOOLS} from "@rh/core/board/seats-settings";
 const PATH="/api/v1/pm-default-brain";
 const FIRST="repo_0123456789abcdef";
 const nativeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -83,7 +83,7 @@ test("existing local default leaves every project unchanged",async()=>{
 
 test("worker routing preferences use the existing settings write, only after an explicit save",async()=>{
   const calls:{path:string;body:Record<string,any>}[]=[];
-  const seatConfig=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const seatConfig=DEFAULT_SEATS_CONFIG;
   const range={models:[{runtime:"claude",model:"claude-model"}],tools:SEAT_TOOLS};
   const settings={protocol:1,kind:"operator_seats_settings",config:{revision:"absent",...seatConfig},defaults:seatConfig,
     ranges:{runtimes:SEAT_RUNTIMES.map(id=>({id,enabled:id==="claude",effort:true})),efforts:["low","high"],agy_models:null,seats:Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id=>[id,range])),worker:range}};
@@ -124,7 +124,7 @@ test("worker routing preferences use the existing settings write, only after an 
 
 test("fresh local config offers an explicit enable for an actually installed Seat runtime, never auto-enables all",async()=>{
   const calls:{path:string;body:Record<string,any>}[]=[];
-  const seatConfig=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const seatConfig=DEFAULT_SEATS_CONFIG;
   const range={models:[],tools:SEAT_TOOLS};
   const settings={protocol:1,kind:"operator_seats_settings",config:{revision:"absent",...seatConfig},defaults:seatConfig,
     ranges:{runtimes:SEAT_RUNTIMES.map(id=>({id,enabled:false,effort:true})),efforts:["low","high"],agy_models:null,seats:Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id=>[id,range])),worker:range}};

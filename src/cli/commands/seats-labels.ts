@@ -29,7 +29,7 @@ export function seatCliArgv(): readonly string[] {
 export class SeatsCommandError extends Error {
   constructor(readonly code: 'seat_unknown' | 'seat_not_configured' | 'seat_quota_exhausted' | 'seat_quota_reserved' | 'seat_provider_unavailable' | 'owner_exception_invalid' | 'config_invalid' | 'label_value_invalid' | 'repository_id_required' | 'terminal_unknown' | 'seat_identity_missing' | 'seat_session_unknown' | 'seat_context_unknown' | 'pi_extension_missing' | 'seat_space_missing' | 'seat_tab_failed' | 'seat_tab_unknown' | 'seat_startup_failed'
     | 'seat_runtime_missing' | 'seat_runtime_unsupported' | 'seat_runtime_signed_out' | 'seat_runtime_unknown' | 'seat_model_unavailable'
-    | 'seat_checkout_not_opted_in' | 'antigravity_guard_unready' | 'seat_handoff_request_unavailable' | 'seat_handoff_write_failed'
+    | 'seat_checkout_not_opted_in' | 'antigravity_guard_unready'
     | 'seat_mailbox_unavailable' | 'seat_mailbox_binding_failed' | 'seat_retired', message: string) {
     super(message);
   }
@@ -235,7 +235,7 @@ export async function labelOwnTerminal(seat: string, options: SeatLabelInput, en
   const labels = seatLabels(id, options);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
   const terminal = env.HC_TERMINAL_ID;
-  if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv with herdr-app do tab.new or pane.split.');
+  if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv in a Herdr Core terminal.');
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
   delete hcEnv[SEAT_MAILBOX_KEY_ENV];
   if (mailboxBinding) for (const name of LABEL_HELPER_SECRETS) delete hcEnv[name];

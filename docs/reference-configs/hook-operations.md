@@ -98,9 +98,11 @@ only the native-role evidence.
 `SessionStart` emits the `[RepoHarness]` worktree convention, the Antigravity
 seat brief when present, and an optional `architecture-debt` notice section
 at priority 2 (mandatory when present, bounded to 800 bytes). Each section
-names its source. The only local state that SessionStart reads is a pending
-seat reset request. It reads no handoff or resume file, and writes no run
-identity. One budget of 1,500 estimated tokens applies to the whole payload.
+names its source. SessionStart binds the actual native seat session through
+the Supervisor and records an Antigravity review session when a review launch
+is present. It reads no reset request, handoff or resume file, and writes no
+legacy coordinator session record or run identity. One budget of 1,500
+estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
@@ -110,10 +112,10 @@ sweep. It writes no run identity and never spawns a process. Run `rh security sc
 `rh worktrees start` runs the managed worktree sweep.
 
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
-value stays null. No hook mints an id. The seat session record copies the session
-id that the host supplies.
+value stays null. No hook mints an id. The Supervisor receives the session id
+that the host supplies through the existing mailbox binding.
 
-`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed ordinary answer in the asking Worker pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
 The host handles questions, delegation and scheduling. Stop never starts a worker.
 
 ### SessionStart context
@@ -134,7 +136,7 @@ launches are retired. The legacy `[OrchestratorCard]` injection is retired.
 
 ### Worker question answers
 
-`UserPromptSubmit.inbox` answers an open question in the worker or orchestrator
+`UserPromptSubmit.inbox` answers an ordinary question in its own asking Worker
 pane before it runs question recovery. Every answer starts with the short
 question id that `rh ask` prints, on every host, for example `q-ab12c ship it`.
 Any other prompt settles nothing; with an open question the hook adds one
@@ -144,15 +146,14 @@ never answer a question. A question belongs to the asking seat's repository and
 mailbox thread; a restarted seat on that thread still owns it, and another
 worker pane does not touch it. A worker pane settles only an `ordinary`
 question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
-open there and point to the orchestrator pane. In the orchestrator pane the
-same id form settles any open question of that repository, and the context line
-gives the answer and the worker thread to mail it to. A card answers only an
-`ordinary` question. After the answer step, the route recovers the asking
+open there and require an explicit owner decision in Questions for the logical
+project PM. A historical restricted question must be raised again through the
+project PM; it is not authorization. A card answers only an ordinary question
+unless it is a current logical PM question with the explicit Owner decision. After the answer step, the route recovers the asking
 seat's unfinished questions only, so a prompt without unfinished questions makes
 no extra mailbox request or store write. A failure adds one line with its error
 code to the context and never blocks the prompt. An Antigravity pane cannot
-answer because its `PreInvocation` payload has no prompt text; the owner answers
-in the orchestrator pane on Claude, Codex or Pi, or on an ordinary card.
+answer because its `PreInvocation` payload has no prompt text; the owner answers in Questions through the logical project PM.
 
 ### Mid-turn mail hints
 
@@ -165,8 +166,8 @@ turn end. Every host that supports mid-turn hints follows one contract:
   already runs.
 - **Long call:** the hint waits for the end of the call. Report that wait
   separately from delivery delay.
-- **Three separate facts:** hint shown, `rh mail ack`, and `rh mail processed`
-  are distinct states. A hint proves neither acknowledgement nor processing.
+- **Separate facts:** a hint, an explicit `rh mail ack`, and confirmed Supervisor
+  delivery processing are distinct. A hint proves neither receipt nor completion.
 - **Hint state:** a hint claims no wake, takes no execution slot, and sends no
   acknowledgement. An ignored or failed hint leaves the message queued for the
   normal wake. An acknowledged message causes no redundant wake.
@@ -383,7 +384,7 @@ the repository's `.git/info/exclude`.
 | Point | Hosts | Behavior |
 | --- | --- | --- |
 | `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]` or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
-| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
+| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed ordinary answer in the asking Worker pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 | `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |
 

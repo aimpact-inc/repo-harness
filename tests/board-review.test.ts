@@ -237,7 +237,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
     resolveSpace: () => ({ id: 's', tabs: [] }),
     seatTerminals: () => [],
     scopeSources: [{kind:'parent',issue:100,url:'https://github.com/example/repo/issues/100',comments:page()}],
-    placePane: placement => { if (placement.command === 'tab.new') tabs.push(placement.args); },
+    placePane: placement => { if (placement.kind === 'standalone') tabs.push({ ...placement }); },
     launch: async seat => ({ argv: ['agent'], tab: 'review', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
     ...overrides,
   };
@@ -335,7 +335,7 @@ test('each required seat opens its tab with its launch argv in the writer worktr
   expect(routes[0]).toBe(GATEKEEPER);
   expect(p.comments[0]).toContain(`Subject: ${SHA}\nSeat: gatekeeper`);
   expect(p.comments[1]).toContain('Seat: reviewer');
-  expect(p.tabs[1]).toMatchObject({ folder: '/tmp/w', name: 'reviewer', space: 's' });
+  expect(p.tabs[1]).toMatchObject({ folder: '/tmp/w', kind: 'standalone', space: null, tabId: null });
   expect(spaceFolders).toEqual(['/tmp/w', '/tmp/w']);
   const argv = p.tabs[1]!.argv as string[];
   expect(argv.slice(0, -1)).toEqual(seatLoginShell(['reviewer', '--']));
@@ -414,7 +414,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   writeFileSync(agy, `#!/bin/sh\nprintf '%s\\n' "$${AGY_REVIEW_LAUNCH_ENV}"\n`, { mode: 0o700 });
   const tab = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const events: string[] = [];
-  const p = ports({ agy: { hc, env }, placePane: placement => { if (placement.command === 'tab.new') tab.resolve(placement.args); }, launch: async (seat, labels, _cwd, route) => {
+  const p = ports({ agy: { hc, env }, placePane: placement => { if (placement.kind === 'standalone') tab.resolve({ ...placement }); }, launch: async (seat, labels, _cwd, route) => {
     expect(seat).toBe('gatekeeper');
     expect(route).toBe(gatekeeper);
     return { argv: labeledSeatArgv(seat, labels, [agy, '--agent', 'rh-gatekeeper-fallback'], env, 'new'), tab: 'review', runtime: 'agy' };
@@ -424,7 +424,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   const run = executeReview(decisions, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
   try {
     const placement = await Promise.race([tab.promise, run.then(() => { throw new Error('the review finished without placing a tab'); })]);
-    expect(placement).toMatchObject({ folder: '/tmp/w', name: 'review', space: 's' });
+    expect(placement).toMatchObject({ folder: '/tmp/w', kind: 'standalone', space: null, tabId: null });
     expect(placement).not.toHaveProperty('task');
     expect(placement).not.toHaveProperty('labels');
     expect(events).toEqual([]);
@@ -475,7 +475,7 @@ test('a dry run, and a worktree off the head, write no marker and open no seat',
 });
 
 test('a launch that sent nothing releases the marker; an ambiguous one keeps it', async () => {
-  const failing = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('herdr-app', reason); } });
+  const failing = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('hc', reason); } });
   const notSent = failing('missing');
   await expect(executeReview(high, context, notSent)).rejects.toThrow();
   expect(notSent.comments[1]).toContain('Claim: https://example.test/c1\nStatus: released');
@@ -538,7 +538,7 @@ test('a disposed gatekeeper FAIL does not stop a model-less gatekeeper PASS rela
 test('a reviewer that sent nothing releases its own marker and leaves the started gatekeeper alone', async () => {
   // The gatekeeper's marker and PASS row of an earlier run stay; only the failed reviewer marker is released.
   const passed = page(marker(SHA), record(SHA, 'pi (gpt-6.1-sol)', 'PASS'));
-  const p = ports({ placePane: () => { throw new HerdrCoreError('herdr-app', 'missing'); } });
+  const p = ports({ placePane: () => { throw new HerdrCoreError('hc', 'missing'); } });
   await expect(executeReview(plan([pr(1, { second_review: 'pending', gatekeeper_review: 'pass' })], passed), context, p)).rejects.toThrow();
   expect(p.comments).toHaveLength(2);
   expect(p.comments[1]).toContain('Claim: https://example.test/c1\nStatus: released');
@@ -909,7 +909,7 @@ test.each([
 test('matchingWorkerTerminals orders live worker matches by closing issue, PR label, then canonical worktree cwd', () => {
   const mk = (address: string, seat: string, extra: Partial<BoardSeatTerminalReadV1> = {}): BoardSeatTerminalReadV1 => ({
     address, name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: null, where: null, agent_pid: null, labels: { seat }, ...extra,
+    turn: 0, cwd: null, where: null, labels: { seat }, ...extra,
   });
   const terminals: BoardSeatTerminalReadV1[] = [
     mk('t1', 'orchestrator', { cwd: '/tmp/wt-2479' }),
@@ -931,7 +931,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   // Worker t10 was started in the primary checkout while the PR head lives in /tmp/wt-2479 (P1 trigger).
   const worker: BoardSeatTerminalReadV1 = {
     address: 't10', name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: '/repo/primary', where: 'repo / #2479', agent_pid: null, labels: { seat: 'worker-astra-xhigh', issue: '2479', parent: '2457' },
+    turn: 0, cwd: '/repo/primary', where: 'repo / #2479', labels: { seat: 'worker-astra-xhigh', issue: '2479', parent: '2457' },
   };
   let tabsState: HerdrAppTab[] = [mkTab('tb1', '#2479', [['t10', 'p1']])];
   const calls: HerdrSeatPlacement[] = [];
@@ -983,12 +983,12 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
     launch: async seat => ({ argv: [seat], tab: 'PR#2485', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
     placePane: placement => {
       pendingCalls.push(placement);
-      return placement.command === 'hc.run' ? { space: placement.space, tab: placement.tabId, terminal: 't20' } : { tab: 'tb-new', terminal: 't21' };
+      return placement.kind === 'observed-tab' ? { space: placement.space, tab: placement.tabId, terminal: 't20' } : { tab: 'tb-new', terminal: 't21' };
     },
   });
   await executeReview(plan([pending]), context, pPending);
   expect(pendingCalls[0]).toMatchObject({ command: 'hc.run', tabId: 'tb1', folder: '/tmp/wt-2479' });
-  expect(pendingCalls[1]).toMatchObject({ command: 'tab.new', args: { name: 'PR#2485', space: 's', folder: '/tmp/wt-2479' } });
+  expect(pendingCalls[1]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: '/tmp/wt-2479' });
 
   // Worker tab full (3 panes) and existing PR#2485 also full (3 panes) -> opens tab.new named 'PR#2485 2', then second seat joins 'PR#2485 2' via hc.run.
   let overflowState: HerdrAppTab[] = [
@@ -1004,18 +1004,15 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
     launch: async seat => ({ argv: [seat], tab: 'PR#2485', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
     placePane: placement => {
       overflowCalls.push(placement);
-      if (placement.command === 'tab.new') {
-        overflowState = [...overflowState, mkTab('tb3', String(placement.args.name), [['t16', 'p7']])];
-        return { tab: 'tb3', terminal: 't16' };
-      }
+      if (placement.kind === 'standalone') return { space: null, tab: null, terminal: 't16' };
       return { space: placement.space, tab: placement.tabId, terminal: 't17' };
     },
   });
   await executeReview(plan([pending]), context, pOverflow);
-  expect(overflowCalls[0]).toMatchObject({ command: 'tab.new', args: { name: 'PR#2485 2', space: 's', folder: '/tmp/wt-2479' } });
-  expect(overflowCalls[1]).toMatchObject({ command: 'hc.run', space: 's', tabId: 'tb3', folder: '/tmp/wt-2479' });
+  expect(overflowCalls[0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: '/tmp/wt-2479' });
+  expect(overflowCalls[1]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: '/tmp/wt-2479' });
 
-  // Fail-closed split: HERDR_APP_NOT_SENT releases marker; timeout keeps marker as launch_unknown; resolveSpace failure writes no marker.
+  // Fail-closed split: CORE_LAUNCH_NOT_SENT releases marker; timeout keeps marker as launch_unknown; resolveSpace failure writes no marker.
   const splitNotSent = ports({
     resolveSpace: () => ({ id: 's', tabs: [mkTab('tb1', '#2479', [['t10', 'p1']])] }),
     seatTerminals: () => [worker],
@@ -1058,7 +1055,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   const split = Promise.withResolvers<HerdrSeatPlacement>();
   const worker: BoardSeatTerminalReadV1 = {
     address: 't10', name: null, agent: 'pi', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 0, cwd: root, where: null, agent_pid: null, labels: { seat: 'worker-astra-xhigh', issue: '10' },
+    turn: 0, cwd: root, where: null, labels: { seat: 'worker-astra-xhigh', issue: '10' },
   };
   const workerTab: HerdrAppTab = { id: 'tb1', name: '#10', active: true, paneCount: 1, terminals: [{ terminal: 't10', pane: 'p1', name: null, status: null, app: null }] };
   const p = ports({
@@ -2046,7 +2043,7 @@ test('review-input writer refuses symlinks escaping worktree and production work
     expect(reviewInput).toContain('parent/sibling sources parent #1 are unavailable or truncated');
     expect(reviewInput).not.toContain('Unauthorized injected instruction');
     expect(placed).toHaveLength(1);
-    const launchedArgv = placed[0]!.command === 'tab.new' ? placed[0]!.args.argv as readonly string[] : placed[0]!.argv;
+    const launchedArgv = placed[0]!.argv;
     const launchedPacket = launchedArgv.at(-1)!;
     expect(launchedPacket).toContain('Read .repo-harness/review-input/1-1.md first');
     expect(launchedPacket).not.toMatch(/codegraph:/iu);

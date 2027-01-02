@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { assertProcessProof, assertSessionDirectory, processProofAlive, type TerminalTaskBinding } from '../../src/effects/terminal/task-session-record';
+import { assertProcessProof, assertSessionDirectory, processProofAlive } from '../../src/effects/terminal/task-session-record';
 import { ensureSessionDirectory, processIdentity, writeSessionBytes, type SessionProcessPorts } from '../../src/effects/terminal/task-session-io';
-import { assertTaskBinding, assertTerminalProcess, requestOutbox, type TerminalProcessPorts } from '../../src/effects/terminal/runtime-closeout';
+import { requestOutbox } from '../../src/effects/terminal/runtime-closeout';
 // POSIX process.kill(pid, 0) probe error handling; win32 verifies kernel creation time via windowsStartTime instead (#3933).
 test.skipIf(process.platform === 'win32').each(['ESRCH', 'EPERM', 'EINVAL', undefined])('process liveness: provider probe %s retains identity checks', code => {
   const proof = { pid: process.pid, identity: processIdentity(process.pid) };
@@ -109,67 +109,14 @@ test('win32 session artifacts fsync the file and skip directory fsync', () => {
   } finally { flush.mockRestore(); }
 });
 
-test('win32 and POSIX terminal process verification checks identity and command line without ps on win32', () => {
-  const command = ['C:\\node\\node.exe', '--disable-sigusr1', 'C:\\repo\\dist\\hook-entry.js', 'C:\\tmp\\spec.json'];
-  let startTime: string | null = 'win32:134000000000000000';
-  let commandLine: string | null = '"C:\\node\\node.exe" --disable-sigusr1 "C:\\repo\\dist\\hook-entry.js" C:\\tmp\\spec.json';
-  const winPorts: TerminalProcessPorts = {
-    platform: 'win32',
-    windowsStartTime: pid => { expect(pid).toBe(process.pid); return startTime; },
-    windowsCommandLine: pid => { expect(pid).toBe(process.pid); return commandLine; },
-    execFile: () => { throw new Error('unexpected ps'); },
-  };
-  const proof = { pid: process.pid, identity: startTime };
-  expect(() => assertTerminalProcess(proof, command, winPorts)).not.toThrow();
-  commandLine = command.join(' ');
-  expect(() => assertTerminalProcess(proof, command, winPorts)).not.toThrow();
-  const binding: TerminalTaskBinding = {
-    protocol: 2, runtime: 'terminal', repository_id: 'repo-1', execution_root: 'C:\\repo', task: 'task-1',
-    role: 'deep-reasoner', harness_kind: 'codex', max_requests: 3, command,
-    ownership: { disposition: 'created', intent_id: 'intent-1' },
-    provider: { ...proof, ownership: { disposition: 'created', intent_id: 'intent-1' } },
-  };
-  expect(() => assertTaskBinding(binding, false, winPorts)).not.toThrow();
-  commandLine = '"C:\\node\\node.exe" --disable-sigusr1 C:\\repo\\dist\\hook-entry.js C:\\tmp\\other.json';
-  expect(() => assertTerminalProcess(proof, command, winPorts)).toThrow('task_agent_terminal_host_command_mismatch');
-  commandLine = null;
-  expect(() => assertTerminalProcess(proof, command, winPorts)).toThrow('task_agent_terminal_host_command_mismatch');
-  startTime = 'win32:134000000000000001';
-  expect(() => assertTerminalProcess(proof, command, winPorts)).toThrow('task_agent_process_identity_lost');
-  startTime = null;
-  expect(() => assertTaskBinding(binding, false, winPorts)).toThrow('task_agent_provider_exited');
-
-  const posixCmd = ['/usr/local/bin/node', '--disable-sigusr1', '/repo/dist/hook-entry.js', '/tmp/spec.json'];
-  const started = `${process.pid} ${process.pid} Sat Dec  5 09:00:00 2026`;
-  const commands: string[][] = [];
-  const posixPorts: TerminalProcessPorts = {
-    platform: 'darwin',
-    windowsStartTime: () => { throw new Error('unexpected Windows start time'); },
-    windowsCommandLine: () => { throw new Error('unexpected Windows command line'); },
-    execFile: (file, args, options) => {
-      commands.push([file, ...args]);
-      if (args.at(-1) === 'args=') {
-        expect(options.env?.LC_ALL).toBe('en_US.UTF-8');
-        return posixCmd.join(' ');
-      }
-      return `${started} node`;
-    },
-  };
-  expect(() => assertTerminalProcess({ pid: process.pid, identity: `${started} node` }, posixCmd, posixPorts)).not.toThrow();
-  expect(commands).toEqual([
-    ['ps', '-p', String(process.pid), '-o', 'pid=,pgid=,lstart=,comm='],
-    ['ps', '-ww', '-p', String(process.pid), '-o', 'args='],
-  ]);
-});
-
 test('win32 and POSIX outbox paths use platform separators instead of slash splits', () => {
   const key = 'a'.repeat(64);
-  const winBinding = { execution_root: 'C:\\worktree' } as TerminalTaskBinding;
+  const winBinding = { execution_root: 'C:\\worktree' };
   expect(requestOutbox(winBinding, `C:\\primary\\.ai\\harness\\runs\\task-agents\\${key}`, 'win32'))
     .toBe(`C:\\worktree\\.ai\\harness\\runs\\task-agent-outbox\\${key}`);
   expect(() => requestOutbox(winBinding, 'C:\\', 'win32')).toThrow('task_agent_unsafe_directory');
 
-  const posixBinding = { execution_root: '/worktree' } as TerminalTaskBinding;
+  const posixBinding = { execution_root: '/worktree' };
   expect(requestOutbox(posixBinding, `/primary/.ai/harness/runs/task-agents/${key}`, 'darwin'))
     .toBe(`/worktree/.ai/harness/runs/task-agent-outbox/${key}`);
 });

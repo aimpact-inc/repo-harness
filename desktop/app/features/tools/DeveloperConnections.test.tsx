@@ -12,8 +12,18 @@ const facts:RepositoryOnboardingFactsV1={
 
 test("shows only available native actions and refreshes facts after return from Herdr",async()=>{
   let observed=facts, reads=0;
+  const nativeCalls: [string, unknown][] = [];
   const app=await open("./DeveloperConnections.fixture.tsx",{width:800,height:720,
-    network:{[PATH]:()=>{reads++;return {body:JSON.stringify(observed)};}}});
+    network:{[PATH]:()=>{reads++;return {body:JSON.stringify(observed)};}},
+    modules:{"repo-harness-native":{
+      "OperatorHost.randomUuid":"request",
+      "OperatorHost.postWrite":(path:string,body:string)=>{
+        nativeCalls.push([path,JSON.parse(body)]);
+        return {status:200,body:JSON.stringify(path.endsWith("/read")
+          ? {protocol:4,kind:"operator_conversation",repository_id:ID,workers:[],shells:[]}
+          : path.endsWith("/shell-open") ? {status:"opened",thread_id:`thread_${"c".repeat(32)}`} : {status:"closed"})};
+      },
+    }} });
   await app.waitFor("id:developer-action-install_gh");
   expect(app.shows("id:developer-action-login_cf")).toBe(true);
   expect(app.shows("id:developer-action-install_cf")).toBe(false);
@@ -21,6 +31,12 @@ test("shows only available native actions and refreshes facts after return from 
   expect(app.texts("id:developer-github-remote")).toContain(translate("en","tools.developer.github.local"));
   await app.press("id:developer-action-install_gh");
   await app.waitUntil(()=>app.texts("id:developer-fixture-action").includes("install_gh"));
+  await app.waitUntil(()=>nativeCalls.length===3);
+  expect(nativeCalls).toEqual([
+    ["/api/v1/conversation/read",{repository_id:ID,mode:"open"}],
+    ["/api/v1/conversation/shell-open",{repository_id:ID,request_id:"request",tool_action:"install_gh"}],
+    ["/api/v1/conversation/close",{repository_id:ID}],
+  ]);
   expect(reads).toBe(1);
   observed={...facts,tools:{gh:"present",cf:"present"},github_auth:"unauthenticated",actions:["login_gh","login_cf"]};
   await app.press("id:developer-fixture-return");
@@ -35,4 +51,23 @@ test("a failed read cannot advertise or launch any installer",async()=>{
   await app.waitFor(`text:${translate("en","tools.developer.github.unknown")}`);
   expect(app.shows("id:developer-action-install_gh")).toBe(false);
   expect(app.shows("id:developer-action-login_cf")).toBe(false);
+});
+
+
+test("a rejected Connector lease cannot launch the tool shell",async()=>{
+  const nativeCalls:string[]=[];
+  const app=await open("./DeveloperConnections.fixture.tsx",{width:800,height:720,
+    network:{[PATH]:{body:JSON.stringify(facts)}},
+    modules:{"repo-harness-native":{
+      "OperatorHost.randomUuid":"request",
+      "OperatorHost.postWrite":(path:string,_body:string)=>{
+        nativeCalls.push(path);
+        return {status:403,body:JSON.stringify({error:{code:"conversation_access_ended"}})};
+      },
+    }} });
+  await app.waitFor("id:developer-action-install_gh");
+  await app.press("id:developer-action-install_gh");
+  await app.waitFor(`text:${translate("en","tools.developer.openFailed")}`);
+  await app.waitUntil(()=>nativeCalls.length===2);
+  expect(nativeCalls).toEqual(["/api/v1/conversation/read","/api/v1/conversation/close"]);
 });

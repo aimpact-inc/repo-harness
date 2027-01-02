@@ -200,12 +200,6 @@ export function prReviews(run: ReviewPublishGhRunner, slug: string, prNumber: nu
   return ghPages(run, 'repos/' + slug + '/pulls/' + prNumber + '/reviews');
 }
 
-export function repositoryId(run: ReviewPublishGhRunner, slug: string): string {
-  const id = ghJson(run, ['api', 'repos/' + slug, '--hostname', 'github.com']).id;
-  if (!Number.isSafeInteger(id) || (id as number) < 1) throw new Error('provider returned no valid repository id for ' + slug);
-  return String(id);
-}
-
 const normalizeNewlines = (text: string): string => text.replace(/\r\n/gu, '\n');
 
 const hasWriteAccess = (entry: Record<string, unknown>): boolean =>

@@ -43,9 +43,9 @@ test('exact current same-PM dispatch audit and claim bind one continuation; reti
           head_sha:world.head,head_ref:'work-7',head_repo_id:world.headRepository,base_repo_id:101};
         if(path==='repos/example/pm/issues/7'&&argv.at(-1)==='{comments}')return {comments:1};
         if(path.startsWith('repos/example/pm/issues/7/comments'))return [{url:world.claim,created_at:at,author_association:'OWNER',
-          body:`repo-harness issue claim\nRole: writer\nBranch: ${world.branch}\nCoordinator: https://github.com/example/pm/issues/5#issuecomment-2`}];
+          body:`repo-harness issue claim\nRole: writer\nBranch: ${world.branch}`}];
         if(path.startsWith('repos/example/pm/issues/comments/'))return {url:world.claim,created_at:at,updated_at:world.updated,
-          body:`repo-harness issue claim\nRole: writer\nBranch: ${world.branch}\nCoordinator: https://github.com/example/pm/issues/5#issuecomment-2`};
+          body:`repo-harness issue claim\nRole: writer\nBranch: ${world.branch}`};
         if(path==='repos/example/pm/issues/7')return {number:7,state:'open',pull_request:false,url:'https://github.com/example/pm/issues/7',parent_url:`https://api.github.com/repos/example/pm/issues/${world.parent}`};
         return null;
       }};

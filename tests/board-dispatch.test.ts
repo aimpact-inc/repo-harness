@@ -20,7 +20,6 @@ import { renderInstruction } from '../src/core/operator/pm-dispatch';
 import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/seats-dispatch/desk';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
 import { WORKER_AUTHORITY, executeDispatch, readNextDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/seats-dispatch/dispatch';
 import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
@@ -28,7 +27,6 @@ import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
 import { buildSeatLaunch } from '../src/core/board/seats-dispatch/seat-launch';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../src/effects/repo-registry';
-import { withSeatLine } from '../src/core/board/seats-dispatch/seat-line';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
@@ -369,7 +367,35 @@ test('the worker limit counts live seats of the parent and stops further dispatc
   expect(reasons(plan).slice(0, 4)).toEqual(['1:dispatch', '2:not_sub_issue', '3:over_limit', '4:over_limit']);
 });
 
-test('planDispatch counts busy workers against seat_limits.worker and all live workers against ISSUE_FLOW_LIVE_WORKER_LIMIT (#3761, #3831)', () => {
+test('dispatch has no implicit 8-busy or 16-live cap when the eligible route can start', () => {
+  const worker = (issueNumber: string, status: string) => ({
+    state: 'live' as const, status, labels: { seat: 'worker-astra-medium', issue: issueNumber, parent: '100' },
+  });
+  const parent = read([issue(1)], 32, [1]);
+  const noPlan = { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [] } } };
+  const busy = Array.from({ length: 9 }, (_, i) => worker(String(50 + i), 'working'));
+  const idle = Array.from({ length: 16 }, (_, i) => worker(String(50 + i), 'done'));
+  for (const input of [
+    { parent: noPlan, terminals: busy },
+    { parent: noPlan, terminals: idle },
+    { parent, terminals: idle },
+  ]) {
+    const plan = planDispatch({ ...input, seats: FIXED_SEATS, quota: NORMAL, bundle: [1] });
+    expect(plan.live_workers).toBe(input.terminals.length);
+    expect(plan.units).toEqual([[1]]);
+    expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1 });
+  }
+  // A real owner plan cap, unavailable runtime, and a current claim remain authoritative.
+  const bounded = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: busy, parent: read([issue(1)], 9, [1]) });
+  expect(bounded.decisions[0]).toMatchObject({ action: 'skip', reason: 'over_limit', detail: '9 of 9 busy worker seats run (plan limit)' });
+  const unavailable = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: idle, parent: noPlan,
+    modelBlock: () => 'runtime unavailable' });
+  expect(unavailable.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
+  const claimed = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [...idle, worker('1', 'done')], parent: noPlan });
+  expect(claimed.decisions[0]).toMatchObject({ action: 'skip', reason: 'claimed' });
+});
+
+test('planDispatch honors only the explicit plan busy-worker limit and preserves live-count observation', () => {
   const worker = (issueNumber: string, status?: string | null, parent = '100') =>
     ({ state: 'live' as const, ...(status === undefined ? {} : { status }), labels: { seat: 'worker-astra-medium', issue: issueNumber, parent } });
 
@@ -412,15 +438,15 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
     action: 'skip', reason: 'over_limit', detail: '5 of 5 busy worker seats run (plan limit)',
   });
 
-  // Eight waiting (done/idle) workers and 0 busy workers: dispatches up to seat_limits.worker (8, total live 16 <= 16), then stops on busy limit.
-  const waitingEight = Array.from({ length: ISSUE_FLOW_WORKER_LIMIT }, (_, idx) => worker(String(50 + idx), idx % 2 === 0 ? 'done' : 'idle'));
+  // Eight waiting (done/idle) workers and 0 busy workers: dispatches up to owner plan seat_limits.worker (8), then stops on busy limit.
+  const waitingEight = Array.from({ length: 8 }, (_, idx) => worker(String(50 + idx), idx % 2 === 0 ? 'done' : 'idle'));
   const nineReadyOrder = [1, 3, 4, 5, 6, 7, 8, 9, 10];
   const eightWaitingFullTarget = planDispatch({
     seats: FIXED_SEATS, quota: NORMAL,
     terminals: waitingEight,
-    parent: read(nineReadyOrder.map(n => issue(n)), ISSUE_FLOW_WORKER_LIMIT, nineReadyOrder),
+    parent: read(nineReadyOrder.map(n => issue(n)), 8, nineReadyOrder),
   });
-  expect(eightWaitingFullTarget.live_workers).toBe(ISSUE_FLOW_WORKER_LIMIT);
+  expect(eightWaitingFullTarget.live_workers).toBe(8);
   expect(reasons(eightWaitingFullTarget)).toEqual([
     '1:dispatch', '3:dispatch', '4:dispatch', '5:dispatch',
     '6:dispatch', '7:dispatch', '8:dispatch', '9:dispatch',
@@ -430,27 +456,22 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
     action: 'skip', reason: 'over_limit', detail: '8 of 8 busy worker seats run (plan limit)',
   });
 
-  // Sixteen waiting live workers (2x busy target) -> over_limit naming ISSUE_FLOW_LIVE_WORKER_LIMIT.
+  // Idle workers beyond the retired total-live cap do not constrain an explicit busy limit.
   const sixteenDone = planDispatch({
     seats: FIXED_SEATS, quota: NORMAL,
-    terminals: Array.from({ length: ISSUE_FLOW_LIVE_WORKER_LIMIT }, (_, idx) => worker(String(50 + idx), 'done')),
-    parent: read([issue(1)], ISSUE_FLOW_WORKER_LIMIT),
+    terminals: Array.from({ length: 16 }, (_, idx) => worker(String(50 + idx), 'done')),
+    parent: read([issue(1)], 8),
   });
-  expect(sixteenDone.live_workers).toBe(ISSUE_FLOW_LIVE_WORKER_LIMIT);
-  expect(sixteenDone.decisions[0]).toMatchObject({
-    action: 'skip', reason: 'over_limit', detail: `${ISSUE_FLOW_LIVE_WORKER_LIMIT} of ${ISSUE_FLOW_LIVE_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_LIVE_WORKER_LIMIT)`,
-  });
+  expect(sixteenDone.live_workers).toBe(16);
+  expect(sixteenDone.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1 });
 
-  // Each new dispatch increments both busy and live: 14 done live workers with plan limit 5 allows 2 dispatches (live 14 -> 16), then stops on ISSUE_FLOW_LIVE_WORKER_LIMIT.
+  // Each new dispatch consumes a real busy slot, not a waiting/live slot.
   const fourteenDone = planDispatch({
     seats: FIXED_SEATS, quota: NORMAL,
-    terminals: Array.from({ length: ISSUE_FLOW_LIVE_WORKER_LIMIT - 2 }, (_, idx) => worker(String(50 + idx), 'done')),
+    terminals: Array.from({ length: 14 }, (_, idx) => worker(String(50 + idx), 'done')),
     parent: read([issue(1), issue(3), issue(4)], 5),
   });
-  expect(reasons(fourteenDone).slice(0, 4)).toEqual(['1:dispatch', '2:not_sub_issue', '3:dispatch', '4:over_limit']);
-  expect(fourteenDone.decisions.find(d => d.issue === 4)).toMatchObject({
-    action: 'skip', reason: 'over_limit', detail: `${ISSUE_FLOW_LIVE_WORKER_LIMIT} of ${ISSUE_FLOW_LIVE_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_LIVE_WORKER_LIMIT)`,
-  });
+  expect(reasons(fourteenDone).slice(0, 4)).toEqual(['1:dispatch', '2:not_sub_issue', '3:dispatch', '4:dispatch']);
 
   // An issue with a live done worker is still skipped as claimed.
   const doneClaimed = planDispatch({
@@ -506,7 +527,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
     kind: 'repo-harness.plan',
     merge_order: [10, 11, 12],
     holds: [],
-    seat_limits: { worker: 8 },
+    seat_limits: null,
   });
   expect(reasons(plan)).toEqual(['10:dispatch', '11:closed', '12:blocked']);
   expect(plan.units).toEqual([[10]]);
@@ -753,7 +774,7 @@ test('a unit is its open members: a closed member does not stop it and gets no c
     expect([reasons(plan), plan.units]).toEqual([['101:dispatch', '102:closed'], [[101]]]);
     const bodies: string[] = [];
     const tasks: string[] = [];
-    const run = ports({ comment: (_issue, body) => { bodies.push(body); return 'claim'; }, placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
+    const run = ports({ comment: (_issue, body) => { bodies.push(body); return 'claim'; }, placePane: placement => { if (placement.kind === 'standalone') tasks.push(String(placement.argv.at(-1))); } });
     expect((await executeDispatch(plan, context, run.base)).map(entry => entry.issue)).toEqual([101]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).not.toContain('Issues:');
@@ -769,7 +790,7 @@ function ports(overrides: Partial<DispatchPorts> = {}) {
     comment: (issueNumber, body) => { calls.push(`comment ${issueNumber}: ${body.split('\n')[0]} ${body.split('\n').find(line => line.startsWith('Status:'))}`); return `https://example.test/claim-${issueNumber}`; },
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
-    placePane: placement => { calls.push(`tab ${placement.command === 'tab.new' ? String(placement.args.folder) : placement.folder}`); },
+    placePane: placement => { calls.push(`tab ${placement.folder}`); },
     launch: async () => ({ argv: ['agent'], tab: 'tab-name', runtime: 'claude' }),
     ...overrides,
   };
@@ -788,16 +809,25 @@ test('execute starts the worktree, posts the claim, then opens the tab; a dry ru
   expect(dry.calls).toEqual([]);
 });
 
-test('dispatch writes the earliest active coordinator claim URL', async () => {
+test('a historical parent coordinator claim never becomes current worker authority', async () => {
   const parent = read([issue(1)]);
-  const newer = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');
-  const released = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T12:00:00Z');
-  const status = comment(`repo-harness issue claim status\nClaim: ${released.url}\nStatus: released`, '2026-11-09T13:00:00Z');
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, newer, released, status] } } } });
-  let body = '';
-  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; } });
-  await executeDispatch(plan, context, run.base);
-  expect(body).toContain(`\nCoordinator: ${coordinator.url}\n`);
+  const run = ports();
+  const bodies: string[] = [];
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
+  expect(Object.hasOwn(plan, 'coordinator')).toBe(false);
+  expect(await executeDispatch(plan, context, {...run.base, comment: (_issue, body) => { bodies.push(body); return 'claim'; }})).toHaveLength(1);
+  expect(bodies[0]).toContain('Role: writer');
+  expect(bodies[0]).not.toContain('Coordinator:');
+  expect(bodies[0]).not.toContain(coordinator.url);
+});
+
+test('a retired parent claim cannot reserve a current child or hide its real writer claim', () => {
+  const old = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');
+  const writer = comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: work-1', '2026-11-09T10:00:00Z');
+  expect(issueClaim(withComments(old).comments, 1)).toEqual({status:'none'});
+  expect(issueClaim(withComments(writer, old).comments, 1)).toMatchObject({status:'active',role:'writer',url:writer.url});
+  const plan = planDispatch({seats:FIXED_SEATS,quota:NORMAL,terminals:[],parent:read([issue(1, withComments(old))],4,[1])});
+  expect(reasons(plan)).toEqual(['1:dispatch']);
 });
 
 test('the claim names the model from the context; a seat with no model writes no Model line', async () => {
@@ -820,41 +850,28 @@ test('the claim names the model from the context; a seat with no model writes no
   }
 });
 
-test('dispatch refuses before any writes without an active coordinator claim', async () => {
+test('manual dispatch and the next plan unit start without any coordinator claim', async () => {
   const parent = read([issue(1)]);
-  const status = comment(`repo-harness issue claim status\nClaim: ${coordinator.url}\nStatus: released`);
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, status] } } } });
-  const run = ports();
-  await expect(executeDispatch(plan, context, run.base)).rejects.toThrow(/no active coordinator claim/);
-  expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'no_coordinator' });
-  expect(run.calls).toEqual([]);
-});
-
-test('a released successor does not reactivate its predecessor; dry run reports truncated comments', async () => {
-  const parent = read([issue(1)]);
-  const successor = comment(`repo-harness issue claim\nStatus: active\nRole: coordinator\nPrior claim: ${coordinator.url}`, '2026-11-09T11:00:00Z');
-  const status = comment(`repo-harness issue claim status\nClaim: ${successor.url}\nStatus: released`, '2026-11-09T12:00:00Z');
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: true, comments: [...parent.parent.comments.comments, successor, status] } } } });
-  const run = ports();
-  for (const dry_run of [false, true]) {
-    await expect(executeDispatch(plan, { ...context, dry_run }, run.base)).rejects.toThrow(/no active coordinator claim.*older parent comments were not read/);
+  const released = comment(`repo-harness issue claim status\nClaim: ${coordinator.url}\nStatus: released`);
+  for (const comments of [
+    { truncated: false, comments: [comment(planBody(4))] },
+    { truncated: true, comments: [comment(planBody(4)), coordinator, released] },
+  ]) {
+    const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments } } });
+    expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: [1] });
+    const dry = ports();
+    expect(await executeDispatch(plan, {...context,dry_run:true}, dry.base)).toEqual([]);
+    expect(dry.calls).toEqual([]);
+    const run = ports();
+    expect(await executeDispatch(plan, context, run.base)).toHaveLength(1);
+    expect(run.calls).toEqual(['worktree 1', 'comment 1: repo-harness issue claim Status: active', 'tab /tmp/wt-1']);
   }
-  expect(run.calls).toEqual([]);
-});
-
-test('coordinator ties use comment IDs and a handoff selects the successor', () => {
-  const parent = read([issue(1)]);
-  const first = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-9' };
-  const second = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-10' };
-  const selected = (claims: BoardCommentV1[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [comment(planBody(4)), ...claims] } } } }).coordinator;
-  expect(selected([second, first])).toBe(first.url);
-  expect(selected([first, { ...second, body: `${second.body}\nPrior claim: ${first.url}` }])).toBe(second.url);
 });
 
 test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
   const tasks: string[] = [];
   const claims: string[] = [];
-  const run = ports({ comment: (_issue, text) => { claims.push(text); return 'https://github.com/o/r/issues/1#issuecomment-101'; }, placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
+  const run = ports({ comment: (_issue, text) => { claims.push(text); return 'https://github.com/o/r/issues/1#issuecomment-101'; }, placePane: placement => { if (placement.kind === 'standalone') tasks.push(String(placement.argv.at(-1))); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
   expect(tasks[0]).toContain('Work as the writer assigned by the project PM');
@@ -874,7 +891,7 @@ test('the emitted worker packet carries the current EDD brief and Authority line
 });
 
 test('a tab failure before the request releases the claim; an ambiguous one keeps it and reports launch_unknown', async () => {
-  const fail = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('herdr-app', reason); } });
+  const fail = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('hc', reason); } });
   const before = fail('missing');
   await expect(executeDispatch(planOf(['route:deep']), context, before.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(before.calls.at(-1)).toBe('comment 1: repo-harness issue claim status Status: released');
@@ -943,19 +960,13 @@ test('a credentials issue whose launch resolves to Pi starts no claim and no tab
   expect(run.calls).toEqual(['worktree 1']);
 });
 
-test('a seat comment gets the Seat line only when the seat env and the hc address are both set', () => {
-  expect(withSeatLine('body', { REPO_HARNESS_SEAT: 'orchestrator', HC_TERMINAL_ID: 't5' })).toBe('body\nSeat: orchestrator t5');
-  expect(withSeatLine('body', { REPO_HARNESS_SEAT: 'orchestrator' })).toBe('body');
-  expect(withSeatLine('body', { HC_TERMINAL_ID: 't5' })).toBe('body');
-});
-
 test('the plan starts one worktree and one tab with a bundle claim on each issue of a unit; --issues starts only as a whole and releases every claim when the tab fails before the request', async () => {
   const parent = read([1, 2, 3, 4, 5].map(medium('route:deep')), 2, [[1, 3], 5, [2, 4]]);
   const bundlePlan = (bundle?: number[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent, ...(bundle === undefined ? {} : { bundle }) });
   const bodies: string[] = [];
   const tasks: string[] = [];
   const run = ports({ comment: (issueNumber, body) => { bodies.push(body); run.calls.push(`comment ${issueNumber}`); return `https://example.test/claim-${issueNumber}`; },
-    placePane: placement => { if (placement.command === 'tab.new') { tasks.push(String(placement.args.task)); run.calls.push(`tab ${String(placement.args.folder)}`); } } });
+    placePane: placement => { if (placement.kind === 'standalone') { tasks.push(String(placement.argv.at(-1))); run.calls.push(`tab ${placement.folder}`); } } });
   // Default dispatch: the unit [1, 3] and the unit [5] take the two seats; the held unit [2, 4] starts nothing and throws nothing.
   const started = await executeDispatch(bundlePlan(), context, run.base);
   expect(run.calls).toEqual(['worktree 1', 'comment 1', 'comment 3', 'tab /tmp/wt-1', 'worktree 5', 'comment 5', 'tab /tmp/wt-5']);
@@ -965,7 +976,7 @@ test('the plan starts one worktree and one tab with a bundle claim on each issue
   const held = ports();
   await expect(executeDispatch(bundlePlan([2, 4]), context, held.base)).rejects.toThrow(/starts only as a whole; #2 held/);
   expect(held.calls).toEqual([]);
-  const lost = ports({ placePane: () => { throw new HerdrCoreError('herdr-app', 'missing'); } });
+  const lost = ports({ placePane: () => { throw new HerdrCoreError('hc', 'missing'); } });
   await expect(executeDispatch(bundlePlan([1, 3]), context, lost.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(lost.calls.slice(-2)).toEqual(['comment 1: repo-harness issue claim status Status: released', 'comment 3: repo-harness issue claim status Status: released']);
 });
@@ -974,7 +985,7 @@ test('executeDispatch passes -i <task> in argv and omits task when launching an 
   const tabs: Record<string, unknown>[] = [];
   const run = ports({
     launch: async () => ({ argv: ['agy', '--model', 'gemini-4-neon-high'], tab: '#1', runtime: 'agy' }),
-    placePane: placement => { if (placement.command === 'tab.new') tabs.push({ ...placement.args }); },
+    placePane: placement => { if (placement.kind === 'standalone') tabs.push({ ...placement }); },
   });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tabs).toHaveLength(1);
@@ -1015,10 +1026,11 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     placePane: placement => { overflowPlaced.push(placement); },
   });
   await executeDispatch(planOf(['route:deep']), context, overflowRun.base);
-  expect(overflowPlaced[0]).toMatchObject({ command: 'tab.new', args: { name: '#1 2', space: 's1', folder: '/tmp/wt-1' } });
-  expect(claimBodies[0]).toContain('Agent: worker-opus-high, session #1 2');
+  expect(overflowPlaced[0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: '/tmp/wt-1' });
+  expect(claimBodies[0]).toContain('Agent: worker-opus-high');
+  expect(claimBodies[0]).not.toContain('session #1 2');
 
-  // Fail-closed split: HERDR_APP_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
+  // Fail-closed split: CORE_LAUNCH_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
   const splitNotSent = ports({
     resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1']])] }),
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
@@ -1046,11 +1058,11 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
   });
   await expect(executeDispatch(planOf(['route:deep']), context, listFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(resolvedFolders).toEqual(['/repo', '/tmp/wt-1']);
+  expect(resolvedFolders).toEqual(['/tmp/wt-1']);
   expect(listFailed.calls).toEqual(['worktree 1']);
   const firstReadFailed = ports({ resolveSpace: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
   await expect(executeDispatch(planOf(['route:deep']), context, firstReadFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(firstReadFailed.calls).toEqual([]);
+  expect(firstReadFailed.calls).toEqual(['worktree 1']);
 });
 
 test.skipIf(process.platform === 'win32')('runDispatch includes agy probes and dispatches a healthy native agy worker seat, while skipping read-only legacy agy workers', async () => {
@@ -1110,7 +1122,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     // runDispatch passes hc status through to planDispatch: done workers use no busy slot, while working workers hit seat_limits.worker.
     const terminalWithStatus = (issueNumber: string, status: string) => ({
       address: `t${issueNumber}`, name: null, agent: 'claude', state: 'live' as const, status,
-      status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null, agent_pid: null,
+      status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null,
       labels: { seat: 'worker-astra-medium', issue: issueNumber, parent: '100' },
     });
     const doneHost = {
@@ -1436,7 +1448,7 @@ test('a launch that the provider refuses starts the next entry of the same list,
   expect(startedBefore).toEqual([[], ['worker-neon-xhigh']]);
   expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1', 'worktree 3']);
   expect(comments).toHaveLength(2);
-  expect(comments[0]).toContain('Agent: worker-neon-xhigh, session #1');
+  expect(comments[0]).toContain('Agent: worker-neon-xhigh, session Core terminal');
   expect(comments[0]).toContain('Harness: lean');
   expect(comments[0]).toContain(`Dispatch reading: ${next.line}`);
   expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }, { issue: 3, seat: 'worker-neon-xhigh' }]);
@@ -1465,7 +1477,7 @@ test('a named seat outside the list starts, and the claim records the choice, th
   });
   await executeDispatch(plan, context, run.base);
   expect(launched).toEqual(['worker-helium-xhigh']);
-  expect(comments[0]).toContain('Agent: worker-helium-xhigh, session #1');
+  expect(comments[0]).toContain('Agent: worker-helium-xhigh, session Core terminal');
   expect(comments[0]).toContain('Harness: guided');
   expect(comments[0]).toContain('Seat choice: worker-helium-xhigh; the selection returned worker-opus-high; reason: owner asked for this model');
 });
@@ -1735,12 +1747,12 @@ test('planDispatch and executeDispatch pick a worker seat on an agy Claude model
     launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-agy-opus-high' ? 'agy' : 'pi' }),
   });
   expect(started).toMatchObject([{ issue: 1, seat: 'worker-agy-opus-high', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
-  expect(comments[0]?.body).toContain('Agent: worker-agy-opus-high, session #1');
+  expect(comments[0]?.body).toContain('Agent: worker-agy-opus-high, session Core terminal');
   expect(comments[0]?.body).toContain('Runtime: agy');
   expect(comments[0]?.body).toContain('Model: claude-opus-5-5-high');
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before creating a worktree, posting claims, or opening a tab (#3973)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch starts an independent Core terminal rather than joining a foreign repository UI space', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-space-guard-'));
   const repo = tmpWorkspace('dispatch-space-repo-');
   const other = tmpWorkspace('dispatch-space-other-');
@@ -1784,19 +1796,18 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       ports: { startWorktree, comment, placePane },
       env,
     });
-    // Only a space of another repository, named like this one: no worktree, claim or tab (#3973, #4067).
+    // A foreign UI space must not receive the seat; a separate Core terminal uses its exact worktree.
     writeLayout([layout.spaces[1]]);
-    await expect(runOnce()).rejects.toMatchObject({ name: 'seat_space_missing', code: 'seat_space_missing' });
-    expect(startWorktree).not.toHaveBeenCalled();
-    expect(comment).not.toHaveBeenCalled();
-    expect(placePane).not.toHaveBeenCalled();
+    expect((await runOnce()).started.map(entry => entry.issue)).toEqual([1]);
+    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: repo });
+    startWorktree.mockClear(); comment.mockClear(); placePane.mockClear();
     writeLayout(layout.spaces);
     const matched = await runOnce();
     expect(matched.started.map(entry => entry.issue)).toEqual([1]);
     expect(startWorktree).toHaveBeenCalledTimes(1);
     expect(comment).toHaveBeenCalledTimes(1);
     expect(placePane).toHaveBeenCalledTimes(1);
-    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'tab.new', args: { space: 'sp-same', folder: repo } });
+    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: repo });
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
@@ -1986,7 +1997,6 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
       { issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-11' },
       { issue: 4184, url: 'https://github.com/o/r/issues/4184#issuecomment-12' },
     ],
-    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
     plan: {
       protocol: 3 as const,
       kind: 'repo-harness.plan' as const,
@@ -2338,8 +2348,8 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       now: () => new Date(fixedNow),
       resolveSpace: () => ({ id: 's1', tabs: [] }),
       placePane: placement => {
-        if (placement.command === 'tab.new') {
-          const task = String(placement.args.task);
+        if (placement.kind === 'standalone') {
+          const task = String(placement.argv.at(-1));
           const match = /#(\d+)/u.exec(task);
           placedTasks.push({ issue: Number(match?.[1]), task });
         }
@@ -2747,7 +2757,6 @@ test('dispatch-input validates comment authority, AST verification extraction wi
     tier: 'medium',
     branch: 'feat/4183',
     claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
-    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
     plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
     parent_comments: {
       truncated: false,
@@ -2820,10 +2829,10 @@ test('dispatch-input validates comment authority, AST verification extraction wi
     adr_paths: [],
   });
 
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:00:00Z (https://github.com/o/r/issues/4180#issuecomment-20)');
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:01:00Z (https://github.com/o/r/issues/4180#issuecomment-21)');
-  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:02:00Z (https://github.com/o/r/issues/4183#issuecomment-30)');
-  expect(doc).toContain('- [scope change] [coordinator authority unverified] 2026-12-09T01:07:00Z (https://github.com/o/r/issues/4183#issuecomment-35)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:00:00Z (https://github.com/o/r/issues/4180#issuecomment-20)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:01:00Z (https://github.com/o/r/issues/4180#issuecomment-21)');
+  expect(doc).toContain('- [decision] [PM authority unverified] 2026-12-09T01:02:00Z (https://github.com/o/r/issues/4183#issuecomment-30)');
+  expect(doc).toContain('- [scope change] [PM authority unverified] 2026-12-09T01:07:00Z (https://github.com/o/r/issues/4183#issuecomment-35)');
   expect(doc).not.toContain('missing required Re/Why/Applies to');
   expect(doc).not.toContain('unrelated bundle');
   expect(doc).not.toContain('malformed without protocol fields');

@@ -178,7 +178,6 @@ function bare(args: string[]): unknown[] {
   return args.slice(expectedUnset.length);
 }
 
-const AGY_ORCHESTRATOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] } as const;
 const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"] } as const;
 const AGY_WORKER_NO_GH = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: "xhigh", tools: ["edit", "net", "read", "shell"] } as const;
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
@@ -192,7 +191,7 @@ const workerMap = (...seats: readonly SeatConfigV1[]) => ({ workers: Object.from
 const withWorker = <T extends { readonly workers: object }>(seats: T, worker: SeatConfigV1) => ({ ...seats, workers: { ...seats.workers, ...workerMap(worker).workers } });
 /** The Pi worker on the Magpie Astra route. */
 const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } as const;
-const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR },
+const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG,
   ...workerMap({ ...PI_ULTRA_WORKER_NEON }, { ...PI_ULTRA_WORKER_NEON_DEEP }, PI_WORKER_LIGHT) };
 const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] } as const;
 const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
@@ -221,7 +220,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     const configure = (overrides: Record<string, unknown> = {}, enabled = true) => {
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
         agents: { enabled: enabled ? ["antigravity", "claude", "codex", "pi"] : [], uses: { review: [] } },
-        seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: AGY_ORCHESTRATOR, ...overrides },
+        seats: { ...DEFAULT_SEATS_CONFIG, ...overrides },
       }));
     };
     configure();
@@ -247,14 +246,15 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     ]);
     const tab = join(home, "tab.json");
     writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
-if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'rh', folder: ${JSON.stringify(cwd)}, machine: null, active: true, tabs: [] }] }));
-  process.exit(0);
-}
-const args = JSON.parse(process.argv[4]);
-require('node:fs').appendFileSync(${JSON.stringify(tab)}, JSON.stringify(args) + '\\n');
-if (process.env.AGY_HERDR_FAIL) { console.error(JSON.stringify(args)); process.exit(1); }
-console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
+if (process.argv[2] === 'ls') { console.log(JSON.stringify({ spaces: [] })); process.exit(0); }
+process.exit(99);
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "hc"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] !== 'run') process.exit(99);
+require('node:fs').appendFileSync(${JSON.stringify(tab)}, JSON.stringify({ folder: args[args.indexOf('--cwd')+1], argv: args.slice(args.indexOf('--')+1), keep: args.includes('--keep'), noParent: args.includes('--no-parent') }) + '\\n');
+if (process.env.AGY_HERDR_FAIL) { process.exit(1); }
+console.log(JSON.stringify({ address: 't9', state: 'live' }));
 `, { mode: 0o755 });
     const run = (args: string[], extra: Record<string, string> = {}) => {
       const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd, env: { ...setup, ...extra }, encoding: "utf8", timeout: 40_000 });
@@ -299,10 +299,10 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(startedAtArgs).toHaveLength(1);
     const printed = [...labeled.argv, "-i", task];
     expect({ ...sent, argv: (sent.argv as string[]).filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")) }).toEqual({
-      name: labeled.tab, space: "sp1", folder: f.cwd, focus: false, argv: printed,
+      folder: f.cwd, argv: printed, keep: true, noParent: true,
     });
     expect(opened.stdout).not.toContain(task);
-    expect(childJson(opened).placement).toEqual({ tab: "tb1", terminal: "t9" });
+    expect(childJson(opened).placement).toEqual({ space: null, tab: null, terminal: "t9" });
   }));
 
   test.each(["worker-neon-high"] as const)("a native agy %s launch and its catalog probe force AGY_CLI_DISABLE_AUTO_UPDATE=true over a shell that exports false", seat => withAgySeat(f => {
@@ -708,10 +708,9 @@ try {
     expect(help.stdout).not.toMatch(/Pi\s+fleet role files/u);
   }));
 
-  test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
+  test("Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
     const legacyNativeSeats = {
       ...DEFAULT_SEATS_CONFIG,
-      orchestrator: AGY_ORCHESTRATOR,
       ...workerMap(
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS },
         { ...AGY_WORKER, tools: ["net", "read", "shell"] },
@@ -935,7 +934,7 @@ describe("rh seats argv", () => {
   });
 
   test("an old seats section fails closed with the update action", () => {
-    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } };
+    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.reviewer, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } };
     withHome(seats, home => {
       const result = argv(home, "worker-astra-medium", "--json");
       expect([result.status, result.stdout]).toEqual([1, ""]);
@@ -1756,16 +1755,12 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     expect(()=>seatTabName("council" as never)).toThrow(expect.objectContaining({code:"pane_name_invalid"}));
   });
 
-  test("historical council never selects a model in saving and hyper modes", () => {
-    const council = { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable", advisor_model: null, effort: "medium" };
-    const seats = { ...DEFAULT_SEATS_CONFIG, council };
-    const quota = seatAccountQuotas([], seats.routing);
-    for (const mode of ["saving", "hyper"] as const) {
-      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toBeNull();
-    }
+  test("historical council settings require explicit clean retirement", () => {
+    expect(() => decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, council: null }))
+      .toThrow(expect.objectContaining({ code: "seats_config_migration_required" }));
   });
 
-  test("seats launch opens the seats argv launch in the Herdr.app space of its repository and fails closed without one or a tab (#3166, #4067)", () => {
+  test("seats launch starts exactly one Core terminal with exact argv and optional safe view grouping even without Herdr.app", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(PI_ASTRA_WORKER) }, (home) => {
       withRepository(home, "rh", (repo, worktree) => {
         // A fake hc and a fake herdr-app first on PATH: no real terminal or tab is touched.
@@ -1775,20 +1770,33 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
         writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
         writeFileSync(join(piBin, "pi"), "#!/bin/sh\nexit 0\n");
-        writeFileSync(join(bin, "hc"), `#!/bin/sh\nprintf 'hc %s\\n' "$*" >> "${log}"\n`
-          + `if [ "$1" = "connect" ]; then\n`
-          + `  cat >/dev/null\n`
-          + `  if [ -n "$FAKE_HC_CONNECT_JSON" ]; then printf '%s\\n' "$FAKE_HC_CONNECT_JSON"; else printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"machines":[],"terminals":[]}}'; fi\n`
-          + `  exit 0\nfi\n`
-          + `if [ "$4" = "t9" ]; then\n`
-          + `  printf '%s' '{"address":"t9","state":"live","turn":0,"status":{"state":"idle","app":"pi"},"labels":{"repo-harness.repository":"1186405141","repo-harness.seat":"worker-pi-astra-medium","repo-harness.issue":"1473","repo-harness.parent":"1000"}}'\n`
-          + `  exit 0\nfi\n`
-          + `printf '{"address":"t5","state":"live","turn":0,"labels":{%s}}' "\${FAKE_SPACE+\\"herdr.space\\":\\"$FAKE_SPACE\\"}"\n`);
-        writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
-          + `if [ "$1" = "ls" ]; then\n`
-          + `  if [ -n "$FAKE_HERDR_LS_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\n`
-          + `  if [ -n "$FAKE_HERDR_LS_JSON" ]; then printf '%s' "$FAKE_HERDR_LS_JSON"; else printf '%s' '{"spaces":[]}'; fi\n  exit 0\nfi\n`
-          + `if [ -n "$FAKE_HERDR_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\nprintf '%s' '{"tab":"tb1","terminal":"t9"}'\n`);
+        const runArgvFile = join(home, "run-argv.json");
+        writeFileSync(join(bin, "hc"), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['hc', ...args])+'\\n');
+if (args[0] === 'connect') {
+  console.log(process.env.FAKE_HC_CONNECT_JSON || JSON.stringify({ jsonrpc:'2.0',id:1,result:{hidden_finished:0,machines:[],terminals:[]} })); process.exit(0);
+}
+if (args[0] === 'run') {
+  fs.writeFileSync(${JSON.stringify(runArgvFile)}, JSON.stringify(args));
+  if (process.env.FAKE_CORE_FAIL) process.exit(1);
+  console.log(JSON.stringify({address:'t9',state:'live'})); process.exit(0);
+}
+if (args[0] === 'get' && args.at(-1) === 't9') {
+  console.log(JSON.stringify({address:'t9',state:'live',turn:0,status:{state:'idle',app:'pi'},labels:{'repo-harness.repository':'1186405141','repo-harness.seat':'worker-pi-astra-medium','repo-harness.issue':'1473','repo-harness.parent':'1000'}})); process.exit(0);
+}
+console.log(JSON.stringify({address:'t5',state:'live',turn:0,labels:process.env.FAKE_SPACE?{'herdr.space':process.env.FAKE_SPACE}:{}}));
+`);
+        const writeViewFixture = () => writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['herdr-app', ...args])+'\\n');
+if (args[0] !== 'ls') process.exit(99);
+if (process.env.FAKE_HERDR_LS_FAIL) { console.log(JSON.stringify({error:'no window'})); process.exit(1); }
+console.log(process.env.FAKE_HERDR_LS_JSON || JSON.stringify({spaces:[]}));
+`, {mode:0o755});
+        writeViewFixture();
         chmodSync(join(piBin, "pi"), 0o755);
         for (const name of ["hc", "herdr-app"]) chmodSync(join(bin, name), 0o755);
         const { CLAUDE_CONFIG_DIR: _c, PI_CODING_AGENT_DIR: _p, HC_TERMINAL_ID: _t, HERDR_ENV: _h, ...base } = process.env;
@@ -1797,7 +1805,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
           writeFileSync(log, "");
           const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd: runCwd, encoding: "utf8",
             env: { ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), PATH: `${bin}${delimiter}${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
-          return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, error: result.status === 0 ? null : childJson(result, "stderr").error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+          return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, error: result.status === 0 ? null : childJson(result, "stderr").error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as string[]) };
         };
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
@@ -1809,26 +1817,26 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const same = { id: "sp-same", name: "repo-harness-wt-4043", folder: repo, machine: null, active: false, tabs: [] };
         const misnamed = { id: "sp-misnamed", name: basename(repo), folder: otherRepo, machine: null, active: true, tabs: [] };
         const withSpace = layout(misnamed, same);
-        // The tab gets the seats argv argv and its issue tab name (#1473) in the space whose folder is this repository.
+        // The new seat is a real standalone Core terminal, independent of optional UI layout.
         const opened = seats({ ...withSpace, HC_TERMINAL_ID: "t5" }, ["launch", ...launchArgs]);
-        expect([opened.status, childJson(opened).placement, childJson(opened).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
-        expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
-        expect(opened.calls[2]).toBe("hc get --json -- t9");
+        expect([opened.status, childJson(opened).placement, childJson(opened).space]).toEqual([0, { space:null, tab:null, terminal:"t9" }, null]);
+        expect(opened.calls.map(line => line.slice(0, 3).join(" "))).toEqual(["herdr-app ls", "hc run --json", "hc get --json"]);
+        const coreArgv = JSON.parse(readFileSync(runArgvFile,"utf8")) as string[];
+        expect(opened.calls.find(call => call[0] === "hc" && call[1] === "run")?.slice(1)).toEqual(coreArgv);
+        expect(coreArgv.slice(0,8)).toEqual(["run","--json","--bg","--keep","--no-parent","--cwd",worktree,"--"]);
         const argvLaunch = childJson(seats({}, ["argv", ...labels, "--json"], worktree));
-        const tabPayload = JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length)) as {
-          name: string; space: string; folder: string; argv: string[]; task: string; focus: boolean;
-        };
-        const startedAtArgs = tabPayload.argv.filter(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="));
+        const runtimeArgv = coreArgv.slice(8);
+        const startedAtArgs = runtimeArgv.filter(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="));
         expect(startedAtArgs).toHaveLength(1);
         expect(startedAtArgs[0]).toMatch(/^REPO_HARNESS_SEAT_STARTED_AT=[1-9][0-9]*$/u);
         expect((argvLaunch.argv as string[]).some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
-        expect({ ...tabPayload, argv: tabPayload.argv.filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")) }).toEqual({
-          name: "#1473", space: "sp-same", folder: worktree, argv: argvLaunch.argv, task: "Task: issue #1473", focus: false });
-
-        // No space of this repository (none, a space named after it with another folder, a remote space): no tab and no headless terminal.
+        expect(runtimeArgv.filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toEqual([...argvLaunch.argv,"--","Task: issue #1473"]);
+        // No matching view, foreign layout, remote-only view: Core still runs once, with no view labels.
         for (const env of [layout(), layout(misnamed), layout({ ...same, id: "mini-cf/sp2", machine: "mini-cf" })]) {
           const missing = seats(env, ["launch", ...launchArgs]);
-          expect([missing.status, missing.error, missing.calls]).toEqual([1, "seat_space_missing", ["herdr-app ls"]]);
+          expect([missing.status,childJson(missing).space]).toEqual([0,null]);
+          expect(missing.calls.filter(line=>line[0] === "hc" && line[1] === "run")).toHaveLength(1);
+          expect(JSON.parse(readFileSync(runArgvFile,"utf8"))).not.toContain("--label");
         }
         // `rh seats space` prints the same selection for the orchestrator start skill.
         const herdrSpace = (env: Record<string, string>) => spawnSync(process.execPath, [CLI, "seats", "space", "--cwd", worktree], { cwd: home, encoding: "utf8",
@@ -1842,22 +1850,25 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
           env: { ...base, ...registryEnv(home), PATH: `${bin}${delimiter}${piBin}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` } });
         expect([pinned.status, pinned.stderr]).toEqual([1, expect.stringContaining("unknown option '--space'")]);
 
-        // Herdr.app refuses the tab after ls succeeds: the launch fails closed as seat_tab_unknown and never falls back to hc run.
-        const refused = seats({ ...withSpace, FAKE_HERDR_FAIL: "1" }, ["launch", ...launchArgs]);
-        expect([refused.status, refused.error, refused.calls.map(line => line.split(" ").slice(0, 3).join(" "))]).toEqual([1, "seat_tab_unknown", ["herdr-app ls", "herdr-app do tab.new"]]);
-        // Herdr.app ls fails before any mutation: fails closed as seat_tab_failed without sending tab.new.
-        const lsFailed = seats({ FAKE_HERDR_LS_FAIL: "1" }, ["launch", ...launchArgs]);
-        expect([lsFailed.status, lsFailed.error, lsFailed.calls]).toEqual([1, "seat_tab_failed", ["herdr-app ls"]]);
-        // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
-        const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs]);
-        expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
+        // Core lost/failed response is still unknown, never retries or falls back to another launcher.
+        const refused = seats({ ...withSpace, FAKE_CORE_FAIL: "1" }, ["launch", ...launchArgs]);
+        expect([refused.status, refused.error, refused.calls.map(line=>line.slice(0,3).join(" "))]).toEqual([1,"seat_tab_unknown",["herdr-app ls","hc run --json"]]);
+        const lsFailed = seats({ FAKE_HERDR_LS_FAIL:"1" }, ["launch", ...launchArgs]);
+        expect([lsFailed.status, childJson(lsFailed).space]).toEqual([0,null]);
+        expect(lsFailed.calls.filter(line=>line[0] === "hc" && line[1] === "run")).toHaveLength(1);
+        // Remove only the optional viewing program from the fixture; hc still starts the exact seat.
+        rmSync(join(bin,"herdr-app"));
+        const absent = seats({}, ["launch", ...launchArgs,"--focus"]);
+        expect([absent.status,childJson(absent).placement]).toEqual([0,{space:null,tab:null,terminal:"t9",focus:"unavailable"}]);
+        expect(absent.calls.map(line=>line.slice(0,3).join(" "))).toEqual(["hc run --json","hc get --json"]);
+        writeViewFixture();
 
         // Round-2 P1 (#4174): seats launch forwards --repository-id through openSeatTab to resolveRepositorySpace so a
         // HOME-launched foreign seat in a second linked worktree space is rejected instead of beating the clean space.
         const worktree2 = join(home, "rh-wt2");
         git(repo, "worktree", "add", "-b", "wt2", worktree2);
         const tabOf = (id: string, terms: readonly string[]) => [{
-          id, name: "1", active: true,
+          id, name: "#1473", active: true,
           terminals: terms.map((terminal, idx) => ({ terminal, pane: `${id}-p${idx + 1}`, name: null, status: null, app: null })),
         }];
         const spWt1 = { id: "sp-wt1", name: "wt1", folder: worktree, machine: null, active: true, tabs: tabOf("tb-wt1", ["t1"]) };
@@ -1878,8 +1889,8 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const forwarded = seats({ ...layout(spWt2, spWt1), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
         expect([forwarded.status, forwarded.status === 0 ? childJson(forwarded).space : forwarded.error]).toEqual([0, "sp-wt1"]);
         const onlyForeign = seats({ ...layout(spWt2), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
-        expect([onlyForeign.status, onlyForeign.error]).toEqual([1, "seat_space_conflict"]);
-        expect(onlyForeign.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect([onlyForeign.status, childJson(onlyForeign).space]).toEqual([0, null]);
+        expect(onlyForeign.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
 
         // Round-3 P1 (#4174): explicit --repository-id forwarding must not let a matching seat launched in an
         // independent clone X2 outrank the clean X space when `seats launch --repository-id <X-id> --cwd <X>` runs.
@@ -1903,8 +1914,8 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const keptTargetCheckout = seats({ ...layout(spClone2, spCleanX), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
         expect([keptTargetCheckout.status, keptTargetCheckout.status === 0 ? childJson(keptTargetCheckout).space : keptTargetCheckout.error]).toEqual([0, "sp-clean-x"]);
         const onlyClone2 = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
-        expect([onlyClone2.status, onlyClone2.error]).toEqual([1, "seat_space_missing"]);
-        expect(onlyClone2.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect([onlyClone2.status, childJson(onlyClone2).space]).toEqual([0, null]);
+        expect(onlyClone2.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
 
         // Round-1 P1 (#4201): a HOME-launched matching-ID seat in clone2 visiting repoX must not outrank sp-clean-x.
         const clone2HomeVisitReply = JSON.stringify({
@@ -1922,17 +1933,16 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const keptOverHomeVisit = seats({ ...layout(spClone2, spCleanX), FAKE_HC_CONNECT_JSON: clone2HomeVisitReply }, ["launch", ...launchArgs]);
         expect([keptOverHomeVisit.status, keptOverHomeVisit.status === 0 ? childJson(keptOverHomeVisit).space : keptOverHomeVisit.error]).toEqual([0, "sp-clean-x"]);
         const onlyClone2HomeVisit = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2HomeVisitReply }, ["launch", ...launchArgs]);
-        expect([onlyClone2HomeVisit.status, onlyClone2HomeVisit.error]).toEqual([1, "seat_space_missing"]);
-        expect(onlyClone2HomeVisit.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+        expect([onlyClone2HomeVisit.status, childJson(onlyClone2HomeVisit).space]).toEqual([0, null]);
+        expect(onlyClone2HomeVisit.calls.some(line => line[0] === "herdr-app" && line[1] === "do")).toBe(false);
       });
     });
   });
 
-  test("seats launch enforces Option A tab naming (#<issue>, PR#<pr>) and 3-pane hc.run tab packing with worktree cwd (#3494)", () => {
+  test("seats launch starts distinct Core workers, groups only in an actually observed existing tab with room, and preserves worktree cwd", () => {
     const seatsConfig = {
       ...defaultSeatsConfig("magpie"),
       ...workerMap(PI_ASTRA_WORKER),
-      council: PI_COUNCIL,
       reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "pi" as const, model: "magpie/group/deepseek-v4.1-flash", effort: null },
     };
     withHome(seatsConfig, (home) => {
@@ -2064,9 +2074,12 @@ if (cmd === 'tab.new') {
         // Start w1 in the primary checkout (repo) while its PR lives in worktree (P1 trigger setup).
         const w1 = childJson(runSeats(["launch", "worker-pi-astra-medium", "--repository-id", "1", "--parent", "2457", "--issue", "2479", "--cwd", repo, "--task", "Task #2479"]));
         const w2 = childJson(runSeats(["launch", "worker-pi-astra-medium", "--repository-id", "1", "--parent", "2457", "--issue", "2461", "--cwd", repo, "--task", "Task #2461"]));
-        expect([w1.tab, w2.tab]).toEqual(["#2479", "#2461"]);
+        expect([w1.tab, w2.tab]).toEqual([null, null]);
+        expect(w1.placement.terminal).not.toBe(w2.placement.terminal);
         // Record w1 as a live hc worker terminal with cwd = worktree so standalone seats launch discovers it by cwd/pr.
         const stateAfterWorkers = JSON.parse(readFileSync(stateFile, "utf8"));
+        // User already retained this exact existing worker in an external Herdr.app tab.
+        stateAfterWorkers.spaces[0].tabs.push({id:"tb1",name:"#2479",active:true,terminals:[{terminal:w1.placement.terminal,pane:"p1",status:null,app:null,name:null}]});
         stateAfterWorkers.terminals[w1.placement.terminal] = {
           address: w1.placement.terminal, name: null, state: "live", agent: "pi", turn: 0, status: null, pid: null, foreground: null, reason: null,
           cwd: worktree, labels: { "repo-harness.repository": "1", "repo-harness.seat": "worker-pi-astra-medium", "repo-harness.issue": "2479", "repo-harness.parent": "2457" },
@@ -2083,7 +2096,7 @@ if (cmd === 'tab.new') {
         const fb2 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 2"]));
         const fb3 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 3"]));
         const fb4 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]));
-        expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual(["PR#2485", "PR#2485", "PR#2485", "PR#2485 2"]);
+        expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual([null,null,null,null]);
 
         // A retired council command must not launch a pane.
         const retiredCouncil = spawnSync(process.execPath, [CLI, "seats", "council", "--issue", "42", "--members", "fable", "--repository-id", "1"], { cwd: repo, env, encoding: "utf8" });
@@ -2094,17 +2107,12 @@ if (cmd === 'tab.new') {
         const reviewerLaunch = (ops[3]![1].argv as string[]).at(-1);
         expect(reviewerLaunch).toMatch(/^Review PR#2485 rv\nReview launch: [a-f0-9-]{36}$/u);
         expect((ops[4]![1].argv as string[]).at(-1)).toMatch(/^Fallback 1\nReview launch: [a-f0-9-]{36}$/u);
-        expect(ops.map(([cmd, args]) => cmd === "tab.new"
-          ? [cmd, args.name]
-          : [cmd, args.space, args.tab, args.cwd, args.keep, args.noParent])).toEqual([
-          ["tab.new", "#2479"],
-          ["tab.new", "#2461"],
-          ["hc.run", "sp1", "tb1", worktree, true, true],
-          ["hc.run", "sp1", "tb1", worktree, true, true],
-          ["tab.new", "PR#2485"],
-          ["hc.run", "sp1", "tb5", worktree, true, true],
-          ["hc.run", "sp1", "tb5", worktree, true, true],
-          ["tab.new", "PR#2485 2"],
+        expect(ops.map(([cmd,args])=>[cmd,args.space,args.tab,args.cwd,args.keep,args.noParent])).toEqual([
+          ["hc.run",null,null,repo,true,true],
+          ["hc.run",null,null,repo,true,true],
+          ["hc.run","sp1","tb1",worktree,true,true],
+          ["hc.run","sp1","tb1",worktree,true,true],
+          ...Array.from({length:4},()=>["hc.run",null,null,worktree,true,true]),
         ]);
       });
     });
@@ -2181,7 +2189,7 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
     expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
     expect(saved.seat_overrides.gatekeeper).toEqual({ ...owner, active: false });
     expect(JSON.parse(readFileSync(log, 'utf8'))).toMatchObject({ args: ['issue', 'comment', '3925', '--body-file', '-'],
-      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.3-astra\nReason: route-preference\nAgent: orchestrator') });
+      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.3-astra\nReason: route-preference\nAgent: local operator') });
     expect(readFileSync(log, 'utf8')).not.toContain(owner.model);
     const codexArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
     expect(codexArgv.status, codexArgv.stderr).toBe(0);
@@ -2483,7 +2491,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(piOnly.unavailable.reviewer).toContain("No detected host can serve");
     expect(piOnly.unavailable.reviewer).not.toContain("magpie");
-    expect(piOnly.unavailable.orchestrator).toBeUndefined();
+    expect(Object.hasOwn(piOnly.unavailable, "orchestrator")).toBeFalse();
     expect(Object.hasOwn(piOnly.resolved, "orchestrator")).toBe(false);
 
     // A stored worker with a model outside the catalog decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
@@ -2599,9 +2607,12 @@ process.exit(0);
         writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] === "ls") { console.log(JSON.stringify({ spaces: [{ id: "sp1", name: "work", folder: ${JSON.stringify(cwd)}, tabs: [] }] })); process.exit(0); }
-console.log(JSON.stringify({ tab: "tb1", pane: "pn1", terminal: "t1", space: "sp1" }));
+process.exit(99);
 `, { mode: 0o755 });
         writeFileSync(join(bin, "hc"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "run") { console.log(JSON.stringify({address:"t1",state:"live"})); process.exit(0); }
+if (args[0] === "get") { console.log(JSON.stringify({address:"t1",state:"live",turn:0,labels:{},status:{state:"idle",app:"pi"}})); process.exit(0); }
 console.log(JSON.stringify({ terminals: [] }));
 `, { mode: 0o755 });
 
@@ -2664,7 +2675,7 @@ console.log(JSON.stringify({ terminals: [] }));
         const piLaunch = runIsolated(["launch", "gatekeeper", "--pr", "4031", "--cwd", cwd, "--task", "Run on Pi Magpie", "--json"]);
         expect(piLaunch.status, piLaunch.stderr).toBe(0);
         const piLaunchOut = childJson(piLaunch);
-        expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
+        expect(piLaunchOut).toMatchObject({ ok: true, placement: {space:null,tab:null,terminal:"t1"}, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
         expect(piLaunchOut.launch.argv).toContain("magpie");
         expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.3-astra");
 

@@ -41,7 +41,6 @@ import { applySeatsSettings, readSeatPoolCache, readSeatsConfiguration, readSeat
 import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
-import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
 import { effectiveSeatLaunch, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
@@ -415,7 +414,7 @@ export function buildSeatsCommand(): Command {
             const body = ['repo-harness seat use', `Seat kind: ${id}`, `Old route: ${seatRouteLabel(id, previous)}`,
               `New route: ${seatRouteLabel(id, next)}`, `Reason: ${reason}`, `Agent: ${agent}`].join('\n');
             try {
-              commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], withSeatLine(body, env));
+              commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], body);
             } catch {
               throw new SeatsCommandError('config_invalid', 'Could not record the seat change on GitHub. The configuration was not changed.');
             }
@@ -443,11 +442,11 @@ export function buildSeatsCommand(): Command {
     });
   withSeatLabelOptions(seats
     .command('launch')
-    .description('Open a seat in a Herdr.app tab with the argv of seats argv; fails closed when Herdr.app opens no tab'))
+    .description('Start a seat in a Herdr Core terminal with the argv of seats argv; no separate Herdr.app required'))
     .requiredOption('--cwd <path>', 'Working directory of the seat, usually its worktree')
     .requiredOption('--task <text>', 'First message of the seat')
-    .option('--focus', 'Show the new tab at once')
-    .option('--json', 'Print the launch, the space and the Herdr.app placement as JSON')
+    .option('--focus', 'Request view focus when available (not required to start)')
+    .option('--json', 'Print the launch and actual terminal placement as JSON')
     .action(async (seat: string, options: SeatLabelInput & { cwd: string; task: string; focus?: boolean; json?: boolean }) => {
       let result: Awaited<ReturnType<typeof seatTabLaunch>>;
       try {
@@ -469,7 +468,7 @@ export function buildSeatsCommand(): Command {
         : `${JSON.stringify({ ok: true, seat, name: result.launch.name, tab: result.launch.tab, space: result.space, placement: result.placement, ...model, ...ownerOverride })}\n`);
     });
   seats.command('space')
-    .description('Print the local Herdr.app space of the repository that holds --cwd: the space that every seat launch uses (#4067)')
+    .description('Print an existing local Herdr.app view of the repository that holds --cwd')
     .option('--cwd <path>', 'A folder in the repository; default: the current directory')
     .action((options: { cwd?: string }) => {
       try {

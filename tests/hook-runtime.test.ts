@@ -253,21 +253,18 @@ describe('host envelopes on the real hook entry (#678)', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('HostCapabilities.handoff advertises clear/relaunch/false and never compact-or-clear (#3795)', () => {
+  test('WorkerMeter delivery reflects the native host notice channel', () => {
     expect({
-      claude: HOST_ADAPTERS.claude.capabilities.handoff,
-      codex: HOST_ADAPTERS.codex.capabilities.handoff,
-      pi: HOST_ADAPTERS.pi.capabilities.handoff,
-      antigravity: HOST_ADAPTERS.antigravity.capabilities.handoff,
+      claude: HOST_ADAPTERS.claude.capabilities.workerMeterDelivery,
+      codex: HOST_ADAPTERS.codex.capabilities.workerMeterDelivery,
+      pi: HOST_ADAPTERS.pi.capabilities.workerMeterDelivery,
+      antigravity: HOST_ADAPTERS.antigravity.capabilities.workerMeterDelivery,
     }).toEqual({
-      claude: 'clear',
+      claude: 'stop-output',
       codex: false,
-      pi: 'clear',
-      antigravity: 'relaunch',
+      pi: 'stop-output',
+      antigravity: 'next-prompt',
     });
-    for (const adapter of Object.values(HOST_ADAPTERS)) {
-      expect(adapter.capabilities.handoff as string | boolean).not.toBe('compact-or-clear');
-    }
   });
 
   test('Antigravity tool and Stop advisories emit no decision', () => {

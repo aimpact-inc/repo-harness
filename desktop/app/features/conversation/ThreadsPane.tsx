@@ -99,7 +99,7 @@ function Row(props: { readonly row: ThreadRow; readonly onPick: () => void }) {
   );
 }
 
-function Pages(props: { readonly pages: ThreadFacts["pages"]; readonly onOpen: (name: string | null) => void }) {
+export function ConversationPages(props: { readonly pages: ThreadFacts["pages"]; readonly onOpen: (name: string | null) => void }) {
   return (
     <View class="gap-1">
       <View class="flex-row items-center justify-between gap-2 px-2">
@@ -176,7 +176,7 @@ function ThreadList(props: ThreadsPaneProps & { readonly rows: readonly ThreadRo
       </If>
       <ScrollArea testID="conversation-threads" class="min-h-0 flex-1" contentClass="gap-4 pb-2">
         <If when={wanted() === ""}>
-          <Pages pages={props.facts.pages} onOpen={props.onOpenPage} />
+          <ConversationPages pages={props.facts.pages} onOpen={props.onOpenPage} />
         </If>
         <If when={props.facts.waits === null}>
           <Text testID="conversation-waits-unread" class="px-2 text-xs text-muted-foreground">
@@ -285,9 +285,6 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
         <ConversationThread
           testID="conversation-worker-thread"
           thread={props.row.thread}
-          workers={props.conversation?.workers ?? []}
-          titles={props.facts.titles}
-          onOpenThread={props.onPickWorker}
           onQuote={props.onQuote ? text => props.onQuote?.(props.row.name, text) : undefined}
         />
       }>

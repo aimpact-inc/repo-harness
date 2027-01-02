@@ -24,7 +24,7 @@ import { piAgentDir } from '../../effects/pi-agent-dir';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
-import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
+import { CORE_LAUNCH_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, optionalRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
@@ -254,7 +254,7 @@ export async function seatTabLaunch(
   codexStartupOptions?: CodexSeatStartupOptions,
 ): Promise<{
   readonly launch: Omit<SeatLaunchResult, 'argv'> & { readonly argv?: readonly string[] }; readonly model: string | null;
-  readonly modelField: string | null; readonly space: string; readonly placement: Record<string, unknown>;
+  readonly modelField: string | null; readonly space: string | null; readonly placement: Record<string, unknown>;
 }> {
   const { launch, effective, effectiveId } = await effectiveSeatLaunch(seat, labels, env, input.cwd, { checkAvailability: true, providerUnavailable, startedAtMs: Date.now() });
   const field = seatConfigField(effectiveId, 'model');
@@ -310,7 +310,7 @@ export async function seatTabLaunch(
 }
 
 interface SeatPlacementRequest {
-  /** The seat cwd; its repository selects the Herdr.app space (#4067). */
+  /** The exact seat working directory; a matching external view is merely optional. */
   readonly folder: string;
   readonly argv: readonly string[];
   readonly name?: string;
@@ -325,7 +325,8 @@ const sanitizePlacement = (raw: Record<string, unknown>, privateTask: boolean): 
   !privateTask
     ? raw
     : Object.fromEntries(Object.entries(raw).filter(([key, value]) =>
-      ['tab', 'pane', 'terminal', 'space'].includes(key) && typeof value === 'string' && /^[a-z0-9/_-]+$/iu.test(value)))
+      (['tab', 'pane', 'terminal', 'space'].includes(key) && typeof value === 'string' && /^[a-z0-9/_-]+$/iu.test(value))
+      || ((key === 'tab' || key === 'space') && value === null) || (key === 'focus' && value === 'unavailable')))
 );
 
 export function openSeatTab(
@@ -334,21 +335,14 @@ export function openSeatTab(
   modelField: string | null = null,
   privateTask = false,
   pendingByTab?: Map<string, Set<string>>,
-): { readonly placement: Record<string, unknown>; readonly tabName: string | null; readonly space: string } {
+): { readonly placement: Record<string, unknown>; readonly tabName: string | null; readonly space: string | null } {
   const formatDetail = (error: HerdrCoreError) =>
     modelField !== null ? `${error.reason}. See ${modelField}` : privateTask ? error.reason : error.message;
-  let space: string;
-  let tabs: readonly HerdrAppTab[];
-  try {
-    ({ id: space, tabs } = resolveRepositorySpace(request.folder, {
-      env,
-      ...(request.repositoryId === undefined ? {} : { repositoryId: request.repositoryId }),
-    }));
-  } catch (error) {
-    if (!(error instanceof HerdrCoreError)) throw error;
-    // `herdr-app ls` is read-only: no tab or split request was sent yet.
-    throw new SeatsCommandError('seat_tab_failed', `Herdr.app opened no tab: ${formatDetail(error)}. No seat started. Run the launch on the machine that shows the Herdr.app window.`);
-  }
+  const view = optionalRepositorySpace(request.folder, { env,
+    ...(request.repositoryId === undefined ? {} : { repositoryId: request.repositoryId }),
+  });
+  const space = view?.id ?? null;
+  const tabs = view?.tabs ?? [];
   const effectiveTabs = pendingByTab === undefined ? tabs : withPendingTabPlacements(tabs, pendingByTab);
   try {
     const planned = buildHerdrSeatPlacement({
@@ -363,14 +357,14 @@ export function openSeatTab(
     });
     const raw = executeHerdrSeatPlacement(planned, { env });
     if (pendingByTab !== undefined) recordPendingTabPlacement(pendingByTab, planned, raw);
-    return { placement: sanitizePlacement(raw, privateTask), tabName: planned.tabName, space };
+    return { placement: sanitizePlacement(raw, privateTask), tabName: planned.tabName, space: planned.space };
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     const detail = formatDetail(error);
-    if (HERDR_APP_NOT_SENT.has(error.reason)) {
-      throw new SeatsCommandError('seat_tab_failed', `Herdr.app opened no tab in space ${space}: ${detail}. No seat started. Run the launch on the machine that shows the Herdr.app window.`);
+    if (CORE_LAUNCH_NOT_SENT.has(error.reason)) {
+      throw new SeatsCommandError('seat_tab_failed', `Herdr Core did not start a terminal: ${detail}. No seat started.`);
     }
-    throw new SeatsCommandError('seat_tab_unknown', `Herdr.app did not confirm the tab in space ${space}: ${detail}. The tab may exist: check hc ls before a retry. No headless seat was started.`);
+    throw new SeatsCommandError('seat_tab_unknown', `Herdr Core did not confirm the terminal: ${detail}. The terminal may exist: check hc ls before a retry.`);
   }
 }
 

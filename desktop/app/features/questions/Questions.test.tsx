@@ -45,7 +45,7 @@ describe("Desktop question cards", () => {
     });
     await app.waitFor("id:question-q-ordinary");
     expect(app.accessibility(choice("q-release", "Left path"))?.disabled).toBe(true);
-    expect(app.texts()).toContain(translate("en", "questions.answerInOrchestratorPane", { id: "q-release" }));
+    expect(app.texts()).toContain(translate("en", "questions.historicalDecision", { id: "q-release" }));
 
     await app.press(choice("q-ordinary", "Right path"));
     expect(writes).toEqual([]);

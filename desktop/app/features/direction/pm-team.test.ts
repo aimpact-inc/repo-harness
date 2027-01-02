@@ -1,9 +1,9 @@
 import { expect, test } from "nsh/test";
-import { CURRENT_ROLE_SEAT_IDS, DEFAULT_SEATS_CONFIG, ROUTING_CLASSES, SEAT_TOOLS, currentSeatsConfig, newWorkerSeat, withSeatConfig, type SeatRuntime, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import { CURRENT_ROLE_SEAT_IDS, DEFAULT_SEATS_CONFIG, ROUTING_CLASSES, SEAT_TOOLS, newWorkerSeat, withSeatConfig, type SeatRuntime, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import { workerSeatId } from "@rh/core/board/worker-seat-id";
 import { enabledRoutes, routeOf, seatBlocked, suggestedPicks, teamWith, workerFits, type TeamRoute } from "./pm-team";
 
-const fresh = currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+const fresh = DEFAULT_SEATS_CONFIG;
 const ranges = (...on: SeatRuntime[]): SeatsSettingsV1["ranges"] => {
   const range = { models: [{ runtime: "claude" as const, model: "opus" }], tools: SEAT_TOOLS };
   return {

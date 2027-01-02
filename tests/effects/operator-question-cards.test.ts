@@ -26,7 +26,6 @@ import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/c
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { git, registeredReposFixture, writeRegistry } from '../helpers/registered-repos';
 import { tmpWorkspace, writeShellExecutableFixture } from '../helpers/repo-fixture';
-import { seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
 
 const GITHUB_ID = '42';
 const ORIGIN = 'https://github.com/example/repo.git';
@@ -42,7 +41,6 @@ function seatMailbox(repositoryId: string): AskQuestionMailboxPortV1 & { readonl
     voids,
     send: () => ({ status: 'ok', message_state: 'queued' }),
     voidRequest: ({ message_id }) => { voids.push(message_id); return { status: 'ok', message_state: 'superseded' }; },
-    acknowledgeRequest: () => ({ status: 'ok', message_state: 'acknowledged' }),
     inspect: () => ({ status: 'observed', state: 'queued' }),
     callerThread: () => ({ status: 'ok', repository_id: repositoryId, thread_id: 'issue:9' }),
   };
@@ -119,10 +117,9 @@ async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
     const output = JSON.parse(stdout);
     return host === 'pi' ? output.additional_context : output.hookSpecificOutput.additionalContext;
   };
-  // This fixture covers historical native mail only; new rh ask has no legacy route.
   const ask = (key: string) => JSON.parse(run(key,['-e',`import {takeSeatMailboxKey} from ${JSON.stringify(join(src,'effects/seat-mailbox-key.ts'))};
     import {openAskQuestion,mailboxClientAskQuestionPort} from ${JSON.stringify(join(src,'effects/board/attention-inbox/ask-question.ts'))};
-    takeSeatMailboxKey(process.env);const question=openAskQuestion({repository_id:'42',question:'Which path?',boundary:'ordinary',
+    takeSeatMailboxKey(process.env);const question=openAskQuestion({repository_id:'42',question:'Which path?',boundary:'ordinary',delivery:'pm_inbox',
       choices:[{id:'left',label:'Left path'},{id:'right',label:'Right path'}],mailbox:mailboxClientAskQuestionPort()});console.log(JSON.stringify({question}));`])).question.question_id as string;
   return { register, inbox, ask };
 }
@@ -133,7 +130,7 @@ async function post(server: OperatorServerHandle, repositoryId: string, fields: 
     headers: { 'Content-Type': 'application/json', [OPERATOR_WRITE_TOKEN_HEADER]: token },
     body: JSON.stringify({ request_id: randomUUID(), ...fields }),
   });
-  return { status: response.status, body: await response.json() as { readonly error?: { readonly code: string } } };
+  return { status: response.status, body: await response.json() as { readonly error?: { readonly code: string; readonly next_action?: string } } };
 }
 
 describe('operator question cards', () => {
@@ -267,36 +264,27 @@ describe('operator question cards', () => {
     expect(worker.inbox(worker.register('issue:9'), 'pi')).toBeNull();
   });
 
-  test('the asking worker receives the choice alongside open questions while closing the request', async () => {
-    const { env, repoPath, server, id, stored } = await harness();
-    const worker = await workerInbox(env, repoPath);
-    seedHistoricalAssignment(mailboxServicePaths(env).databasePath,{repository_id:GITHUB_ID,thread_id:'orchestrator',role:'orchestrator'});
-    const key = worker.register('issue:9');
-    const question_id = worker.ask(key);
-    const open = worker.ask(key);
-    expect((await post(server, id, { question_id, choice_id: 'left' })).status).toBe(200);
-    const decision = worker.inbox(key, 'pi', `${question_id} right`);
-    expect(decision).toContain(question_id);
-    expect(decision).toContain('left');
-    expect(decision).not.toContain('right');
-    expect(decision).toContain(open);
+  test('the current Worker receives an exact logical owner decision, without voiding the PM report', async () => {
+    let store: MailboxStore | undefined;
+    const { env, repoPath, server, id, stored } = await harness(ORIGIN, env=>createPmSupervisorClient({env,cliArgv:[],async request(request){
+      const decision=request.decision as {choice_id:string};
+      const result=answerOwnerLogicalQuestion(store!,env,GITHUB_ID,String(request.question_id),String(request.expected_sha256),decision);
+      return result?{ok:true,result}:{ok:false,error:'pm_question_refused'};
+    }}));
+    const worker=await workerInbox(env,repoPath);
+    store=new MailboxStore(mailboxServicePaths(env).databasePath);
+    cleanup.push(()=>store?.close());
+    expect(store.activatePmInbox({repository_id:GITHUB_ID,repo_key:'fixture'})).toBe(true);
+    const key=worker.register('issue:9');
+    const question_id=worker.ask(key);
+    const open=worker.ask(key);
+    expect((await post(server,id,{question_id,expected_sha256:questionFingerprint(questionCard(stored(question_id))),decision:{choice_id:'left'}})).status).toBe(200);
+    expect(stored(question_id).answer).toMatchObject({source:'owner',value:'Left path',choice_id:'left'});
     expect(stored(open).state).toBe('open');
-    // A prompt gives each mailbox call 300 ms. A busy host can leave the close unconfirmed, and a later prompt completes it.
-    for (let prompt = 0; prompt === 0 || (prompt < 5 && stored(question_id).layers.message.state === 'queued'); prompt += 1) {
-      const next = worker.inbox(key);
-      expect(next).toContain(open);
-      expect(next).not.toContain(question_id);
-      expect(next).not.toContain('left');
-    }
-    expect(stored(question_id).layers.message.state).toBe('superseded');
-
-    expect((await post(server, id, { question_id: open, choice_id: 'right' })).status).toBe(200);
-    const relaunched = worker.register('issue:9');
-    const later = worker.inbox(relaunched);
-    expect(later).toContain(open);
-    expect(later).toContain('right');
-    expect(later).not.toContain(question_id);
-    expect(worker.inbox(relaunched)).toBeNull();
+    const messages=mailboxClientRequest(env,key,{op:'list_messages'});
+    expect(messages).toMatchObject({ok:true,result:{messages:[{body:expect.stringContaining('Answer: Left path\nChoice ID: left'),purpose:'report'}]}});
+    expect(store.findPmMessage('ask:'+question_id)?.state).toBe('queued');
+    expect(store.findPmMessage('ask:'+open)?.state).toBe('queued');
   });
 
   test('a pane answer stays first, and its text does not leave the question store', async () => {
@@ -317,6 +305,7 @@ describe('operator question cards', () => {
     for (const boundary of restricted) {
       const refused = await post(server, id, { question_id: `q-${boundary}`, choice_id: 'left' });
       expect([refused.status, refused.body.error?.code]).toEqual([409, 'ask_card_out_of_scope']);
+      expect(refused.body.error?.next_action).toContain('project PM');
     }
     const unknown = await post(server, id, { question_id: 'q-ordinary', choice_id: 'other' });
     expect([unknown.status, unknown.body.error?.code]).toEqual([422, 'ask_card_choice_invalid']);

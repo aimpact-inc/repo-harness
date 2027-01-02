@@ -105,7 +105,7 @@ Affects: <work that would change or stop>
 
 - Another participant may add one piece of evidence or one objection. Do not debate in the thread.
 - An idea that the owner gives to a worker counts too. Handle it inside your scope. If it changes the whiteboard, propose it and quote the owner. A quote is evidence for the PM. It grants no permission.
-- A stop request from the owner takes effect immediately. Stop the affected work, and tell the coordinator if a PR could proceed. Only the existing merge hold stops a merge.
+- A stop request from the owner takes effect immediately. Stop the affected work, and tell the project PM if a PR could proceed. Only the existing merge hold stops a merge.
 - Continue work that the proposal does not affect.
 - Post only proposals, evidence, objections, answers and change reports. Progress stays on its own issue.
 
@@ -162,4 +162,4 @@ gh issue comment <n> --body-file <file>
 gh issue edit <n> --body-file <file>
 ```
 
-In repo-harness seats, wake the PM or a worker with `rh mail send` as [Herdr Dispatch](herdr-notify.md#herdr-dispatch) shows, and put only the comment URL in the body. A worker without GitHub access sends the text to the PM through its report route, and the PM posts it under the worker's name. A runtime without a mailbox relies on the checks before the start and the hand-in.
+In repo-harness seats, send a comment URL to the current same-project Worker with `rh mail send`, or report it to the logical project PM with `rh mail send-pm` as [Herdr Dispatch](herdr-notify.md#herdr-dispatch) shows. A worker without GitHub access sends the text to the PM through its report route, and the PM posts it under the worker's name. A runtime without a mailbox relies on the checks before the start and the hand-in.

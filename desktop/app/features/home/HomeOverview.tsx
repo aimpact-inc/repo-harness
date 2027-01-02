@@ -5,7 +5,7 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { PageHeader } from "../../components/PageHeader";
 import { campus as colors } from "../../theme/campus";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, Icon, SegmentedControl, Separator, Skeleton, type BadgeVariant } from "../../ui";
-import { dayName, dayProjects, daySentence, type HomeDayProject, type HomeDayRead } from "./home-day";
+import { dayName, dayProjects, dayReadAt, daySentence, type HomeDayProject, type HomeDayRead } from "./home-day";
 import { HomeFactory, MAX_BUILDINGS, type FactoryProject } from "./HomeFactory";
 import type { HomeFreshness, HomeGap, HomeView, HomeWait } from "./home-view";
 
@@ -18,15 +18,13 @@ export interface HomeOverviewActions {
   /** The page with every step of every pull request. */
   readonly onOpenReplay: () => void;
   /** A building opens its project. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string) => void;
+  readonly onOpenProject: (id: string, at: number | null) => void;
   /** Adds the first project. Without it, the page names the command. */
   readonly onAddProject?: () => void;
   /** An ordinary question answered on its row. The service still decides: the row says answered only when it did. */
   readonly onAnswer: (wait: HomeWait, choiceId: string) => Promise<HomeAnswer>;
   /** A question without choices, or a review: open it where it lives. */
   readonly onOpenWait: (wait: HomeWait) => void;
-  /** An authorization: open the orchestrator pane, where the owner types the words. Resolves why it did not open. */
-  readonly onOpenPane: (wait: HomeWait) => Promise<string | null>;
   readonly onPickDay: (day: "today" | "earlier") => void;
 }
 
@@ -63,7 +61,6 @@ interface WaitPresses {
   /** Why the last press on this wait did not do its job. */
   readonly problem: (id: string) => string | null;
   readonly answer: (wait: HomeWait, choiceId: string) => void;
-  readonly openPane: (wait: HomeWait) => void;
 }
 
 function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
@@ -88,7 +85,6 @@ function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
       answered.update(map => new Map([...map, [wait.id, result.choice]]));
       return null;
     }),
-    openPane: wait => void press(wait.id, () => actions.onOpenPane(wait)),
   };
 }
 
@@ -122,12 +118,6 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             )}
           </If>
         </View>
-        <If when={props.wait.kind === "authorization"}>
-          <Button size="sm" testID={`home-wait-pane-${id()}`} loading={props.presses.pending(id())}
-            onPress={() => props.presses.openPane(props.wait)}>
-            {t("console.wait.openPane")}
-          </Button>
-        </If>
         <If when={answer()}>
           {choice => (
             <Text testID={`home-wait-answer-${id()}`} class="text-sm text-success-text">
@@ -150,10 +140,10 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             </Each>
           </View>
         </If>
-        <If when={props.wait.kind !== "authorization" && answer() === null && choices().length === 0}>
-          <Button size="sm" variant="outline" testID={`home-wait-open-${id()}`}
+        <If when={answer() === null && choices().length === 0}>
+          <Button size="sm" variant={props.wait.kind === "authorization" ? "default" : "outline"} testID={`home-wait-open-${id()}`}
             onPress={() => props.actions.onOpenWait(props.wait)}>
-            {t(props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
+            {t(props.wait.kind === "authorization" ? "console.wait.openProject" : props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
           </Button>
         </If>
       </View>
@@ -239,6 +229,8 @@ export function HomeOverview(props: {
   readonly width: number;
   readonly height: number;
   readonly now: number;
+  /** The moment of the replay to open at, or null at rest. */
+  readonly start: number | null;
 } & HomeOverviewActions) {
   const presses = createWaitPresses(props);
   const problem = () => (props.view.gap?.kind === "problem" ? props.view.gap : null);
@@ -274,10 +266,11 @@ export function HomeOverview(props: {
   const empty = () => projects().length === 0;
   const stopped = () => props.day.read.state === "ok" && props.day.read.stopped;
   const end = () => (stopped() ? "stopped" : day() !== null && dayName(day()!.date, props.now).key === "today" ? "now" : "day");
+  const readAt = () => (end() === "now" && !empty() ? dayReadAt(day()!) : null);
   /** The header, the time line and, in a narrow window, the oldest wait stay in view with the picture. */
   const height = () => {
     const width = wide() && side() ? props.width - SIDE - 16 : props.width;
-    const words = wide() || !side() ? 240 : problem() === null ? 274 : empty() ? 250 : 380;
+    const words = (wide() || !side() ? 240 : problem() === null ? 274 : empty() ? 250 : 380) + (wide() || readAt() === null ? 0 : 20);
     return Math.round(Math.min(620, width * 0.66, Math.max(wide() ? 300 : 200, props.height - words)));
   };
   return (
@@ -285,7 +278,11 @@ export function HomeOverview(props: {
       <PageHeader
         title={homeHeadline(props.view, props.day, props.now)}
         titleID="home-summary"
-        actions={<View class="flex-row flex-wrap items-center gap-2">
+        // In a narrow window the time stands under the days, so the sentence keeps its one line.
+        actions={<View class={wide() ? "flex-row items-center gap-3" : "flex-col-reverse items-end gap-1"}>
+          <If when={readAt()}>{at => (
+            <Text testID="home-day-read" class="shrink-0 text-xs tabular-nums text-muted-foreground">{t("home.day.readAt", { time: localTimeWords(at(), props.now) })}</Text>
+          )}</If>
           <If when={empty() ? null : props.day.earlier}>{earlier => (
             <SegmentedControl
               testID="home-day" accessibilityLabel={t("home.day.pick")}
@@ -323,7 +320,7 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={id => { if (id) props.onOpenProject(id); }} />
+            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} start={props.start} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
           )}</If>
           <If when={!empty()}>
             <View class="flex-row items-center justify-between gap-3">

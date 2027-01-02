@@ -81,19 +81,12 @@ export const PURPOSES: readonly MailboxPurpose[] = ['report', 'coordinate', 'rev
 
 export type MailboxOperation =
   | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
-  /**
-   * The current orchestrator completes mail of its own assignment. The Supervisor uses `manage_delivery`.
-   * `recipient` is null for an unknown message, so its refusal equals the refusal of a foreign one.
-   */
-  | { readonly kind: 'process_own_message'; readonly recipient: MailboxAssignmentRef | null }
   | { readonly kind: 'send_pm'; readonly repository_id: string; readonly purpose: 'report' | 'review_result' }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
-  | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
   /** `sender` is null for mail from outside a seat. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
-  | { readonly kind: 'conversation_reports'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'manage_pm_inputs' | 'grant_bbs_home' | 'grant_conversation' };
 
@@ -117,12 +110,12 @@ export function sameMailboxSeatBinding(expected: MailboxSeatBinding, current: Ma
   return sameAssignment(expected, current) && expected.session_id === current?.session_id;
 }
 
-/** Supply the binding and current assignments from Supervisor state. For an ACK or a completion, use the stored message recipient. */
+/** Supply the binding and current assignments from Supervisor state. For an ACK, use the stored message recipient. */
 export function authorizeMailboxOperation(authority: MailboxAuthority, operation: MailboxOperation): MailboxAuthorizationError | null {
   const { binding, currentCallerAssignment, currentRecipientAssignment } = authority;
   if (binding === null) return 'mail_caller_unbound';
 
-  if (binding.kind === 'seat' && !sameMailboxSeatBinding(binding.seat, currentCallerAssignment)) return 'mail_caller_unbound';
+  if (binding.kind === 'seat' && (binding.seat.role === 'orchestrator' || !sameMailboxSeatBinding(binding.seat, currentCallerAssignment))) return 'mail_caller_unbound';
 
   switch (operation.kind) {
     case 'manage_assignments':
@@ -134,18 +127,9 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'conversation_roster':
       return binding.kind === 'conversation' && binding.repository_id === operation.repository_id
         ? null : 'mail_scope_denied';
-    case 'conversation_reports':
-      return binding.kind === 'conversation' && binding.repository_id === operation.recipient.repository_id
-        && operation.recipient.role === 'orchestrator' && operation.recipient.thread_id === ORCHESTRATOR_THREAD_ID
-        && sameMailboxSeatBinding(operation.recipient, currentRecipientAssignment)
-        ? null : 'mail_scope_denied';
     case 'read':
     case 'acknowledge':
       return binding.kind === 'seat' && sameAssignment(binding.seat, operation.recipient)
-        ? null : 'mail_scope_denied';
-    case 'process_own_message':
-      return binding.kind === 'seat' && binding.seat.role === 'orchestrator'
-        && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID && sameAssignment(binding.seat, operation.recipient)
         ? null : 'mail_scope_denied';
     case 'supersede_message':
     case 'inspect_message':
@@ -158,19 +142,10 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'bbs_context':
     case 'bbs_match':
       return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id
-        && (binding.seat.role === 'worker' || binding.seat.role === 'gatekeeper'
-          || (binding.seat.role === 'orchestrator' && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID))
+        && (binding.seat.role === 'worker' || binding.seat.role === 'gatekeeper')
         ? null : 'mail_scope_denied';
     case 'read_execution_slots':
-      return binding.kind === 'supervisor'
-        || (binding.kind === 'seat' && binding.seat.role === 'orchestrator' && binding.seat.repository_id === operation.repository_id)
-        ? null : 'mail_scope_denied';
-    case 'send_notice':
-      return binding.kind === 'supervisor'
-        && operation.recipient.repository_id === operation.repository_id
-        && (operation.recipient.role === 'orchestrator' || operation.recipient.role === 'worker')
-        && sameAssignment(operation.recipient, currentRecipientAssignment)
-        ? null : 'mail_scope_denied';
+      return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
     case 'send_pm':
       return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id
         && ((binding.seat.role === 'worker' && operation.purpose === 'report')
@@ -185,17 +160,10 @@ function canSendMailboxMessage(
   binding: MailboxCallerBinding,
   { recipient, purpose }: Extract<MailboxOperation, { kind: 'send' }>,
 ): boolean {
-  if (binding.kind !== 'seat') return false;
-  if (binding.seat.repository_id !== recipient.repository_id) return false;
-  switch (binding.seat.role) {
-    case 'worker':
-      return (purpose === 'report' && recipient.role === 'orchestrator')
-        || (purpose === 'coordinate' && recipient.role === 'worker' && recipient.assignment_id !== binding.seat.assignment_id);
-    case 'orchestrator':
-      return purpose === 'coordinate';
-    case 'gatekeeper':
-      return purpose === 'review_result' && recipient.role === 'orchestrator';
-  }
+  return binding.kind === 'seat'
+    && binding.seat.role === 'worker' && recipient.role === 'worker'
+    && purpose === 'coordinate' && binding.seat.repository_id === recipient.repository_id
+    && recipient.assignment_id !== binding.seat.assignment_id;
 }
 
 export type MailboxMessageState = 'queued' | 'acknowledged' | 'processed' | 'superseded';

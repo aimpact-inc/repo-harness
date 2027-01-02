@@ -10,7 +10,7 @@ responsibilities:
   - "Derive PullRequestReadinessV2 from explicit canonical REST repository identity, PR number and exact expected head/base through provider identity, facts and reobservation."
   - "Bind registry-scoped readiness to the local GitHub origin before provider reads; preserve the standalone explicit PR CLI capability."
   - "Provide live provider merge commit/tree evidence for exact integration candidates and guarded worktree cleanup without changing GitHub issue or PR authority."
-  - "Own the GitHub writes that plugins use: push one commit to a new remote ref, find or create a Draft PR for one exact head, and set the GitHub App hook config. A lost or invalid response after a write stays unknown."
+  - "Own the GitHub writes that plugins use: push one commit to a new remote ref and find or create a Draft PR for one exact head. A lost or invalid response after a write stays unknown."
 source:
   include:
     - "src/core/publication/**"
@@ -26,14 +26,6 @@ source:
             - id: "sink.publication.readiness"
               path: "src/effects/publication/merge-readiness.ts"
               symbol: "collectPullRequestMergeReadiness"
-    - id: "entrypoint.publication.app-hook-config"
-      path: "src/effects/publication/app-hook-config.ts"
-      symbols:
-        - name: "publishAppHookConfig"
-          sinks:
-            - id: "sink.publication.app-hook-config-validation"
-              path: "src/core/publication/publication-writes.ts"
-              symbol: "checkAppHookConfig"
     - id: "entrypoint.publication.merge-executor"
       path: "src/effects/publication/merge-executor.ts"
       symbols:

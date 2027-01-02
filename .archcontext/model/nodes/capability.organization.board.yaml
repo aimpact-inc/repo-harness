@@ -8,7 +8,7 @@
   "summary": "Projects the board of one parent issue from GitHub plan data, linked pull requests and hc seat terminals; provides exact hold, dependency, readiness and execution observations for Desktop; and owns the seat launch and quota reads that the board and claims use.",
   "responsibilities": [
     "Read one parent issue with its sub-issues, blocked-by edges, labels, milestone and protocol comments, and the pull requests whose body closes or refs a sub-issue.",
-    "Decode the plan block of the newest coordinator plan comment; refuse an unknown protocol or kind.",
+    "Decode the newest observed repository plan protocol comment; refuse an unknown protocol or kind. A plan or historical coordinator comment grants no dispatch authority.",
     "Read the seat labels of the hc terminals that carry the parent label; a terminal without a seat label stays unavailable.",
     "Reuse the single-PR merge readiness projection for open pull requests; never decide merge readiness again.",
     "Provide read-only board facts to Desktop; owner waits come from the BBS and ordinary questions from the existing question service, not inferred attention rules.",
@@ -18,7 +18,7 @@
     "Own the status line route that writes the Claude capture file; the route is core and has no plugin gate.",
     "Own the seat launch of rh seats argv and the public contracts of the seats and agents sections of the global configuration.",
     "Own the only writer of the seats section; the operator console save calls it.",
-    "Own quota-aware seat routing for five task classes, the Claude reserve and frontend wait rule, low-quota explorer settings, and the shared hyper model projection for human quota lines and seat launch argv.",
+    "Own quota-aware seat routing for four current classes (deep, normal, fast, frontend), the Claude reserve and frontend wait rule, and the shared hyper model projection for human quota lines and seat launch argv. Retired routing and control-role settings are handled only by explicit installation retirement.",
     "Own the one local Supervisor per repo-harness home: the mailbox service, the scoped observation cadence of each repository and the BBS contracts. The BBS is a read-only projection of board, mailbox and question facts; it routes no mail and decides nothing."
   ],
   "source": {

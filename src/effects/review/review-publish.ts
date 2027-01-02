@@ -1,8 +1,6 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { join } from 'path';
-import { isJsonlReviewLaunch, parseReviewPacket, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
-import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { sha256Hex } from '../../core/evidence/sha256';
 import {
   renderConfirmedReply,
@@ -18,8 +16,6 @@ import { errorMessage } from '../../core/evidence/error-message';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
-import { hcGet, hcList, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
-import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../terminal/herdr-labels';
 import {
   ReviewPublishError,
   createGhRunner,
@@ -30,7 +26,6 @@ import {
   prDiffLines,
   prIssueComments,
   prReviews,
-  repositoryId,
   findExistingRecord,
   findExistingReview,
   reviewRecordModel,
@@ -83,87 +78,6 @@ const MAX_RECEIPT_BYTES = 1024 * 1024;
 const DEFAULT_LOCK_WAIT_MS = 60_000;
 const REPLY_MUTATION = 'mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) { comment { url } } }';
 const RESOLVE_MUTATION = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }';
-
-function canonicalReviewSeat(seat: string): ReviewRecordSeat | null {
-  if (!isReviewSeat(seat as SeatId)) return null;
-  return seat === 'reviewer' ? 'reviewer' : 'gatekeeper';
-}
-
-function terminalReviewPacket(terminal: HcTerminal): ReviewPacketBinding | null {
-  const agyBinding = terminal.labels[RH_LABEL.agyReview];
-  if (agyBinding !== undefined) {
-    const separator = agyBinding.indexOf(' ');
-    return separator < 0 ? null : parseReviewPacket(agyBinding.slice(separator + 1));
-  }
-  const launch = terminal.argv?.at(-1);
-  return launch !== undefined && isJsonlReviewLaunch(launch) ? parseReviewPacket(launch) : null;
-}
-
-/**
- * True when a live review seat for `(prNumber, seat, subjectSha)` runs under a
- * live `--review` attention watcher for the same repository. In that state,
- * watcher auto-collect (and `rh review collect` for held FAILs) owns publication
- * and `rh review publish` refuses before touching GitHub.
- */
-function findLiveAutoCollectBinding(
-  prNumber: number,
-  seat: ReviewRecordSeat,
-  subjectSha: string,
-  readRepoId: () => string,
-): { readonly seatTerminal: string; readonly watcherTerminal: string } | null {
-  let candidates;
-  try {
-    candidates = hcList({ [RH_LABEL.pr]: String(prNumber) });
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return null;
-    throw error;
-  }
-  let expectedRepoId: string | null = null;
-  for (const entry of candidates) {
-    if (entry.state !== 'live') continue;
-    let terminal: HcTerminal;
-    try {
-      terminal = hcGet(entry.address);
-    } catch (error) {
-      if (error instanceof HerdrCoreError) continue;
-      throw error;
-    }
-    if (terminal.state !== 'live' || terminal.labels[RH_LABEL.service] !== undefined) continue;
-    if (terminal.labels[RH_LABEL.pr] !== String(prNumber)) continue;
-    const seatLabel = terminal.labels[RH_LABEL.seat];
-    if (seatLabel === undefined || canonicalReviewSeat(seatLabel) !== seat) continue;
-    const repoId = terminal.labels[RH_LABEL.repository];
-    if (repoId === undefined || !/^[1-9][0-9]*$/u.test(repoId)) continue;
-    const packet = terminalReviewPacket(terminal);
-    if (packet === null || packet.pr !== prNumber || canonicalReviewSeat(packet.seat) !== seat || packet.head_sha !== subjectSha) continue;
-    if (expectedRepoId === null) expectedRepoId = readRepoId();
-    if (expectedRepoId !== repoId) continue;
-    let watchers;
-    try {
-      watchers = hcList({ ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: repoId });
-    } catch (error) {
-      if (error instanceof HerdrCoreError) return null;
-      throw error;
-    }
-    for (const watcherEntry of watchers) {
-      if (watcherEntry.state !== 'live') continue;
-      let watcher: HcTerminal;
-      try {
-        watcher = hcGet(watcherEntry.address);
-      } catch (error) {
-        if (error instanceof HerdrCoreError) continue;
-        throw error;
-      }
-      if (watcher.state !== 'live'
-        || watcher.labels[RH_LABEL.service] !== RH_ATTENTION_SERVICE_LABELS[RH_LABEL.service]
-        || watcher.labels[RH_LABEL.repository] !== repoId) continue;
-      if (watcher.argv?.includes('--review') === true || watcher.foreground?.argv.includes('--review') === true) {
-        return { seatTerminal: terminal.address, watcherTerminal: watcher.address };
-      }
-    }
-  }
-  return null;
-}
 
 /** One exclusive publish authority per `(repo, pr, reviewer, round, subject_sha)` across all entry points and seat labels. */
 function withPublishLock<T>(
@@ -261,20 +175,11 @@ export function readPrHeadSha(input: Omit<ReviewPublishInput, 'seat'>): string {
 
 export function publishReview(input: ReviewPublishInput & { readonly receiptPath: string }): ReviewPublishResult {
   const profile = readRecordedInstallProfile(input.env);
-  return publishReceiptInternal(input, readReceipt(input.receiptPath, profile), true, profile);
+  return publishReceipt(input, readReceipt(input.receiptPath, profile), profile);
 }
 
 /** Publish a receipt that `parseReceipt` already validated under `profile`. */
 export function publishReceipt(input: ReviewPublishInput, receipt: ReviewPublishReceipt, profile: InstallProfile): ReviewPublishResult {
-  return publishReceiptInternal(input, receipt, false, profile);
-}
-
-function publishReceiptInternal(
-  input: ReviewPublishInput,
-  receipt: ReviewPublishReceipt,
-  rejectLiveAutoCollect: boolean,
-  profile: InstallProfile,
-): ReviewPublishResult {
   if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1) {
     throw new ReviewPublishError('review_receipt_invalid', 'review publish requires a positive PR number', 2);
   }
@@ -290,23 +195,6 @@ function publishReceiptInternal(
       'review receipt subject ' + receipt.subject_sha + ' is not the PR head ' + pr.headSha + '; nothing was posted', 2);
   }
   checkOwnerRecord(input.ownerRecord, receipt.round, pr, input.prNumber, profile, run);
-  if (rejectLiveAutoCollect) {
-    let binding: { readonly seatTerminal: string; readonly watcherTerminal: string } | null;
-    try {
-      binding = findLiveAutoCollectBinding(input.prNumber, input.seat, receipt.subject_sha, () => repositoryId(run, pr.slug));
-    } catch (error) {
-      if (error instanceof ReviewPublishError) throw error;
-      throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
-    }
-    if (binding !== null) {
-      throw new ReviewPublishError(
-        'review_publish_conflict',
-        `PR #${input.prNumber} ${input.seat} has a live auto-collect binding (seat ${binding.seatTerminal}, watcher ${binding.watcherTerminal}); `
-        + `let the attention watcher auto-collect PASS or run \`rh review collect --seat ${binding.seatTerminal} --pr ${input.prNumber}\`; nothing was posted`,
-        2,
-      );
-    }
-  }
   const recordBody = renderAcceptanceRecord(receipt, input.ownerRecord, input.seat);
   return withPublishLock(pr.slug, input.prNumber, input.seat, receipt, input.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_MS, input.env,
     () => publishReceiptLocked(input, receipt, run, pr, recordBody, profile));

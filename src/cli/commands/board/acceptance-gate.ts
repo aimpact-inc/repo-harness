@@ -99,7 +99,7 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
       }
     });
   declareCommandEnvironment(board.command('merge'), 'both')
-    .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
+    .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Uses rule-authorized publication; exit codes follow publication merge, 4 when none is eligible')
     .option('--pr <number>', 'The pull request to merge; default: the first eligible one in plan merge order')
     .option('--expected-head <sha>', 'Require this exact PR head (single --pr only)')
     .option('--all', 'Merge every eligible pull request in plan merge order after one board read; stop at the first executor refusal')

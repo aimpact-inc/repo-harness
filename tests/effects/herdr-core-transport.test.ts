@@ -4,8 +4,8 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeF
 import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HERDR_SPACE_CONFLICT_CODE, HerdrSpaceConflictError, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
-  buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppCommand, herdrAppDo,
+  CORE_LAUNCH_NOT_SENT, HERDR_SPACE_CONFLICT_CODE, HerdrSpaceConflictError, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
+  buildHerdrSeatPlacement, executeHerdrSeatPlacement,
   herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
@@ -20,7 +20,6 @@ import { createMachinesReader, createOperatorMachinesReader } from '../../src/ef
 import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
-import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -65,88 +64,7 @@ async function asyncFailure(call: () => Promise<unknown>): Promise<HerdrCoreErro
     (error: unknown) => { expect(error).toBeInstanceOf(HerdrCoreError); return error as HerdrCoreError; });
 }
 
-test('win32 child counts use one process snapshot without spawning ps and ignore stale parent PIDs', () => {
-  const startTimes = new Map<number, string | null>([
-    [10, 'win32:100'],
-    [12, 'win32:200'],
-    [13, 'win32:250'],
-    [14, 'win32:300'],
-    [15, 'win32:50'],  // started before reused parent 10 -> stale th32ParentProcessID
-    [16, 'win32:150'], // parent 99 exited (absent from snapshot) -> stale
-    [20, null],        // exited between snapshot and start-time probe -> stale
-    [21, 'win32:400'],
-  ]);
-  const ports = boardHostPorts({}, {
-    platform: 'win32',
-    windowsProcessParents: () => [
-      { pid: 10, ppid: 1 },
-      { pid: 12, ppid: 10 },
-      { pid: 13, ppid: 10 },
-      { pid: 14, ppid: 12 },
-      { pid: 15, ppid: 10 },
-      { pid: 16, ppid: 99 },
-      { pid: 20, ppid: 1 },
-      { pid: 21, ppid: 20 },
-    ],
-    windowsStartTime: pid => startTimes.get(pid) ?? null,
-    spawnProcess: () => { throw new Error('unexpected ps'); },
-  });
-  expect(ports.childProcessCounts()).toEqual({
-    status: 'observed', counts: new Map([[10, 2], [12, 1]]), child_pids: new Map([[10, [12, 13]], [12, [14]]]),
-  });
-  expect(boardHostPorts({}, { platform: 'win32', windowsProcessParents: () => null }).childProcessCounts())
-    .toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
-  expect(boardHostPorts({}, {
-    platform: 'win32',
-    openWindowsKernel32: () => { throw new Error('dlopen kernel32.dll failed'); },
-    spawnProcess: () => { throw new Error('unexpected ps'); },
-  }).childProcessCounts()).toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
-});
 
-test('POSIX child counts retain the ps command and its unavailable result', () => {
-  let status = 0;
-  const ports = boardHostPorts({ env: { PATH: '/bin' }, timeoutMs: 500 }, {
-    platform: 'darwin',
-    windowsProcessParents: () => { throw new Error('unexpected Windows snapshot'); },
-    spawnProcess: (file, args, options) => {
-      expect([file, ...args]).toEqual(['ps', '-A', '-o', 'pid=,ppid=']);
-      expect(options).toMatchObject({ encoding: 'utf8', env: { PATH: '/bin', LC_ALL: 'C' }, timeout: 500 });
-      return { status, stdout: ' 12 10\nignored\n 13 10\n', stderr: '', pid: 99, signal: null, output: [] };
-    },
-  });
-  expect(ports.childProcessCounts()).toEqual({
-    status: 'observed', counts: new Map([[10, 2]]), child_pids: new Map([[10, [12, 13]]]),
-  });
-  status = 1;
-  expect(ports.childProcessCounts()).toEqual({ status: 'unavailable', reason: 'ps_unavailable' });
-});
-
-test.if(process.platform === 'win32')('win32 child counts read a live child process from the native Tool Help snapshot', async () => {
-  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); await Bun.sleep(30_000);'], {
-    stdout: 'pipe', stderr: 'ignore',
-  });
-  try {
-    const reader = child.stdout.getReader();
-    await reader.read();
-    reader.releaseLock();
-    const observed = boardHostPorts().childProcessCounts();
-    expect(observed.status).toBe('observed');
-    if (observed.status !== 'observed') throw new Error('expected observed snapshot');
-    expect(observed.child_pids?.get(process.pid)).toContain(child.pid);
-    expect(observed.counts.get(process.pid)).toBeGreaterThanOrEqual(1);
-    child.kill();
-    await child.exited;
-    const after = boardHostPorts().childProcessCounts();
-    expect(after.status).toBe('observed');
-    if (after.status !== 'observed') throw new Error('expected observed snapshot');
-    expect(after.child_pids?.get(process.pid) ?? []).not.toContain(child.pid);
-  } finally {
-    if (child.exitCode === null) {
-      child.kill();
-      await child.exited;
-    }
-  }
-});
 
 // hc and herdr-app are POSIX-only binaries spawned with shell: false; fake POSIX scripts cannot run on win32.
 const posixTest = test.skipIf(process.platform === 'win32');
@@ -518,7 +436,7 @@ test('hc missing: the error names the missing program', () => {
   const empty = tmpWorkspace('hc-missing'); roots.push(empty);
   const error = failure(() => hcGet('t4', { env: { PATH: empty } }));
   expect([error.program, error.reason]).toEqual(['hc', 'missing']);
-  expect(failure(() => herdrAppDo('pane.close', { pane: 'p1' }, { env: { PATH: empty } })).program).toBe('herdr-app');
+  expect(failure(() => herdrAppList({ env: { PATH: empty } })).program).toBe('herdr-app');
 });
 
 test('scope: nested runtimes, labels outside the repo-harness set and addresses other than t<n> are refused before any spawn', () => {
@@ -544,24 +462,6 @@ posixTest('scope: a terminal without a repo-harness label is refused, and kill a
     expect(failure(call).reason).toBe('unowned');
   }
   expect(personal.argv()).toEqual([...GET, ...GET, ...GET, ...GET]);
-});
-
-posixTest('herdr-app do sends one JSON object and reads its stdout error', () => {
-  const ok = fake('ok', { pane: 'p12', terminal: 't5' });
-  expect(herdrAppDo('pane.split', { direction: 'right', pane: 'p3', argv: ['claude'] }, { env: ok.env })).toEqual({ pane: 'p12', terminal: 't5' });
-  expect(ok.argv()).toEqual(['do', 'pane.split', '{"direction":"right","pane":"p3","argv":["claude"]}']);
-  const error = failure(() => herdrAppDo('tab.new', { place: 'x' }, { env: fake('app-error').env }));
-  expect([error.program, error.reason, error.exitCode, error.message]).toEqual(['herdr-app', 'failed', 1, 'herdr-app_failed (exit 1): unknown argument "place"']);
-  // The operator shows the argv that herdrAppDo runs, so both come from one builder.
-  const keep = fake('ok', { pane: 'p4', terminal: 't12' });
-  expect(herdrAppCommand('terminal.keep', { terminal: 't12' })).toEqual(['herdr-app', 'do', 'terminal.keep', '{"terminal":"t12"}']);
-  expect(herdrAppDo('terminal.keep', { terminal: 't12' }, { env: keep.env })).toEqual({ pane: 'p4', terminal: 't12' });
-  expect(keep.argv()).toEqual(['do', 'terminal.keep', '{"terminal":"t12"}']);
-  // Untargeted pane.split is refused before spawning herdr-app (and classified as not-sent).
-  for (const args of [{ direction: 'right' }, { direction: 'right', pane: '' }, { direction: 'right', pane: '   ' }, { direction: 'right', pane: 12 }]) {
-    const untargeted = failure(() => herdrAppDo('pane.split', args, { env: ok.env }));
-    expect([untargeted.program, untargeted.reason, HERDR_APP_NOT_SENT.has(untargeted.reason)]).toEqual(['herdr-app', 'invalid_address', true]);
-  }
 });
 
 posixTest('herdrAppList decodes local and remote spaces with tab pane counts and rejects malformed responses', () => {
@@ -1792,7 +1692,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
   ).toBeInstanceOf(HerdrSpaceConflictError);
 });
 
-test('planHerdrPlacement packs up to 3 panes via rightmost pane.split and suffixes overflow tabs', () => {
+test('planHerdrPlacement chooses a known existing tab under capacity or a standalone Core terminal', () => {
   const tab = (id: string, name: string | null, panes: readonly [string, string][]): HerdrAppTab => ({
     id, name, active: false, paneCount: panes.length,
     terminals: panes.map(([terminal, pane]) => ({ terminal, pane, name: null, status: null, app: null })),
@@ -1803,23 +1703,23 @@ test('planHerdrPlacement packs up to 3 panes via rightmost pane.split and suffix
     .toEqual({ action: 'pane.split', pane: 'p2', tabId: 'tb1', tabName: '#2479' });
   // Prefix boundary: #10 does not match #100.
   expect(planHerdrPlacement({ tabs: [tab('tb1', '#100', [['t1', 'p1']])], baseTabName: '#10' }))
-    .toEqual({ action: 'tab.new', name: '#10' });
+    .toEqual({ action: 'standalone' });
   // Full 3-pane tab opens <base> 2; once <base> 2 exists with < 3 panes it splits there; when both are full opens <base> 3.
   const full1 = tab('tb1', '#2479', [['t1', 'p1'], ['t2', 'p2'], ['t3', 'p3']]);
-  expect(planHerdrPlacement({ tabs: [full1], baseTabName: '#2479' })).toEqual({ action: 'tab.new', name: '#2479 2' });
+  expect(planHerdrPlacement({ tabs: [full1], baseTabName: '#2479' })).toEqual({ action: 'standalone' });
   const open2 = tab('tb2', '#2479 2', [['t4', 'p4']]);
   expect(planHerdrPlacement({ tabs: [full1, open2], baseTabName: '#2479' }))
     .toEqual({ action: 'pane.split', pane: 'p4', tabId: 'tb2', tabName: '#2479 2' });
   const full2 = tab('tb2', '#2479 2', [['t4', 'p4'], ['t5', 'p5'], ['t6', 'p6']]);
-  expect(planHerdrPlacement({ tabs: [full1, full2], baseTabName: '#2479' })).toEqual({ action: 'tab.new', name: '#2479 3' });
+  expect(planHerdrPlacement({ tabs: [full1, full2], baseTabName: '#2479' })).toEqual({ action: 'standalone' });
   // Preferred worker terminal splits right of that worker tab's rightmost pane while < 3 panes; falls back to PR#<pr> when full.
   expect(planHerdrPlacement({ tabs: [tab('tb1', '#2479', [['t10', 'p1'], ['t11', 'p2']])], baseTabName: 'PR#2485', preferredTerminals: ['t10'] }))
     .toEqual({ action: 'pane.split', pane: 'p2', tabId: 'tb1', tabName: '#2479' });
   expect(planHerdrPlacement({ tabs: [tab('tb1', '#2479', [['t10', 'p1'], ['t11', 'p2'], ['t12', 'p3']])], baseTabName: 'PR#2485', preferredTerminals: ['t10'] }))
-    .toEqual({ action: 'tab.new', name: 'PR#2485' });
+    .toEqual({ action: 'standalone' });
   // A 0-terminal mod tab cannot be split and still reserves its base name.
   expect(planHerdrPlacement({ tabs: [tab('tb0', 'council', [])], baseTabName: 'council' }))
-    .toEqual({ action: 'tab.new', name: 'council 2' });
+    .toEqual({ action: 'standalone' });
 });
 
 test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlacement, executeHerdrSeatPlacement, and withPendingTabPlacements start existing-tab splits via hc run in the target cwd', () => {
@@ -1851,9 +1751,9 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
   // buildHerdrSeatPlacement emits hc.run (with explicit folder, space, tabId) when joining a <3-pane tab, and tab.new for a new tab.
   const tabWithPane: HerdrAppTab = { id: 'tb1', name: '#42', active: true, paneCount: 1, terminals: [{ terminal: 't1', pane: 'p1', name: null, status: null, app: null }] };
   const splitPlacement = buildHerdrSeatPlacement({ space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', baseTabName: '#42', tabs: [tabWithPane] });
-  expect(splitPlacement).toEqual({ command: 'hc.run', space: 'sp1', tabId: 'tb1', pane: 'p1', folder: worktree, machine: null, argv: splitLabeled, tabName: '#42' });
+  expect(splitPlacement).toEqual({ command: 'hc.run', kind: 'observed-tab', space: 'sp1', tabId: 'tb1', pane: 'p1', folder: worktree, machine: null, argv: splitLabeled, tabName: '#42' });
   const tabPlacement = buildHerdrSeatPlacement({ space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', focus: false, baseTabName: '#42', tabs: [] });
-  expect(tabPlacement).toEqual({ command: 'tab.new', tabName: '#42', args: { name: '#42', space: 'sp1', folder: worktree, argv: labeled, task: 'Task: issue #42', focus: false } });
+  expect(tabPlacement).toEqual({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, pane: null, folder: worktree, machine: null, argv: splitLabeled, tabName: null });
 
   // executeHerdrSeatPlacement runs hc run --bg --keep --no-parent --cwd <worktree> --label herdr.space=... --label herdr.tab=... for local splits.
   const ok = fake('ok', { address: 't21', state: 'live', cwd: worktree });
@@ -1863,6 +1763,12 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
     '--cwd', worktree, '--label', 'herdr.space=sp1', '--label', 'herdr.tab=tb1',
     '--', ...splitLabeled,
   ]);
+
+  // No app/view: same Core transport, exact cwd and argv, no invented view ID or second launch.
+  const standalone = buildHerdrSeatPlacement({ space: null, folder: worktree, argv: labeled, task: 'Task: issue #42', focus: true, baseTabName: '#42', tabs: [] });
+  const independent = fake('ok', { address: 't21', state: 'live', cwd: worktree });
+  expect(executeHerdrSeatPlacement(standalone, { env: independent.env })).toEqual({ space: null, tab: null, terminal: 't21', focus: 'unavailable' });
+  expect(independent.argv()).toEqual(['run', '--json', '--bg', '--keep', '--no-parent', '--cwd', worktree, '--', ...splitLabeled]);
 
   // Remote tabs strip the <machine>/ prefix from herdr.space / herdr.tab labels and pass --on <machine>.
   const remoteTab: HerdrAppTab = { id: 'mini-cf/tb9', name: 'council', active: true, paneCount: 1, machine: 'mini-cf', terminals: [{ terminal: 'mini-cf/t6j7', pane: 'mini-cf/p9', name: null, status: null, app: null }] };
@@ -1875,7 +1781,7 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
     '--cwd', '/srv/wt', '--label', 'herdr.space=sp2', '--label', 'herdr.tab=tb9',
   ]);
 
-  // Validation and missing hc fail closed as HERDR_APP_NOT_SENT before spawning hc.
+  // Validation and missing hc fail closed as CORE_LAUNCH_NOT_SENT before spawning hc.
   const notSentChecks = [
     () => buildHerdrSeatPlacement({ space: 'sp1', folder: '', argv: labeled, baseTabName: '#42', tabs: [tabWithPane] }),
     () => buildHerdrSeatPlacement({ space: 'sp1', folder: '/tmp/bad\0dir', argv: labeled, baseTabName: '#42', tabs: [tabWithPane] }),
@@ -1885,7 +1791,7 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
   ];
   for (const call of notSentChecks) {
     const err = failure(call);
-    expect([err.program, HERDR_APP_NOT_SENT.has(err.reason)]).toEqual(['hc', true]);
+    expect([err.program, CORE_LAUNCH_NOT_SENT.has(err.reason)]).toEqual(['hc', true]);
   }
 
   // withPendingTabPlacements increments paneCount until herdr-app ls reflects the adopted terminal, then stops double-counting.
@@ -1897,7 +1803,7 @@ test.skipIf(process.platform === 'win32')('prepareSplitArgv, buildHerdrSeatPlace
   ] };
   const mergedPending = withPendingTabPlacements([twoPaneTab], pending);
   expect(mergedPending[0]!.paneCount).toBe(3);
-  expect(planHerdrPlacement({ tabs: mergedPending, baseTabName: '#42' })).toEqual({ action: 'tab.new', name: '#42 2' });
+  expect(planHerdrPlacement({ tabs: mergedPending, baseTabName: '#42' })).toEqual({ action: 'standalone' });
   const adoptedTab: HerdrAppTab = { ...twoPaneTab, paneCount: 3, terminals: [...twoPaneTab.terminals, { terminal: 't21', pane: 'p3', name: null, status: null, app: null }] };
   expect(withPendingTabPlacements([adoptedTab], pending)[0]!.paneCount).toBe(3);
 });

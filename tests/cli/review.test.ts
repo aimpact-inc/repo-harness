@@ -20,7 +20,7 @@ import { gatesDirectoryName } from '../../src/effects/git/repository-identity';
 import * as accountHome from '../../src/effects/runtime/os-account-home';
 import * as herdrBoardPorts from '../../src/effects/terminal/herdr-board-ports';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
-import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { publishSeatReceipt, publishSeatReceiptAsync, readSeatReceipt } from '../../src/effects/review/review-collect';
 import { hashVerificationPlan } from '../../src/core/evidence/verification-plan';
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
@@ -38,7 +38,7 @@ function peerGateFixture() {
   const root = tmpWorkspace('peer-gate'), home = join(root, 'home'); roots.push(root);
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
   const probe = join(root, 'probe.ts');
-  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
+  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/]herdr-actions\.ts)|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
   const select = (plugins: readonly PluginId[], selection: PluginSelection = plugins) => recordPluginSelection(env, plugins, selection);
   const run = (args: string[]) => {
     const result = spawnSync(process.execPath, ['--preload', probe, join(import.meta.dir, '../../src/cli/index.ts'), ...args],
@@ -53,7 +53,7 @@ test('peer-runtime guards refuse before loading actions and preserve the recorde
   const f = peerGateFixture();
   const commands = [
     ['herdr', 'notify', 'install'], ['herdr', 'notify', 'start'], ['herdr', 'notify', 'uninstall'],
-    ['herdr', 'notify', 'relay', '--home', f.root], ['events', 'install'],
+    ['herdr', 'notify', 'relay', '--home', f.root],
   ];
   for (const selection of [['operator'], 'all'] as const) {
     f.select(['operator'], selection);
@@ -74,12 +74,20 @@ test('core commands and help load no peer-runtime modules; a selected action loa
     ['status', '--json'], ['doctor', '--json'], ['seats', 'argv', 'worker', '--json'],
     ['review', 'admit', '--request', 'missing.json'], ['review', 'revoke', '--request', 'missing.json'],
     ['review', 'publish', '--pr', '1', '--receipt', 'missing.json', '--seat', 'gatekeeper'],
-    ['herdr', 'notify', 'install', '--help'], ['events', 'install', '--help'],
+    ['herdr', 'notify', 'install', '--help'],
   ]) {
     const result = f.run(args);
     expect(result.error).toBeUndefined();
     expect(result.stderr).not.toContain('install_plugin_unavailable: ');
     expect(result.loaded, args.join(' ')).toEqual([]);
+  }
+  for (const selection of [[], hardDependencyPluginIds()] as const) {
+    f.select(selection);
+    const retired = f.run(['events', 'install']);
+    expect(retired.status).not.toBe(0);
+    expect(retired.stdout).toBe('');
+    expect(retired.stderr).toContain("unknown command 'events'");
+    expect(retired.loaded).toEqual([]);
   }
   f.select(hardDependencyPluginIds(), 'all');
   const selected = f.run(['herdr', 'notify', 'start']);
@@ -1019,7 +1027,7 @@ test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown
   const host = withExecutionSlots({
     ...herdrBoardPorts.boardHostPorts({ env }),
     seatTerminals: () => ({ status: 'observed', terminals: [{
-      address: 't9', state: 'live', name: null, agent: null, agent_pid: null, turn: 1, cwd: fixture.cwd, where: null,
+      address: 't9', state: 'live', name: null, agent: null, turn: 1, cwd: fixture.cwd, where: null,
       status: 'done', status_kind: null, status_msg: null, status_ms: 1, labels: { seat: 'gatekeeper', pr: String(PUBLISH_PR) },
     }] }),
     closeTerminal: () => { throw new Error('must not close a held or unpublished seat'); },
@@ -1908,46 +1916,38 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
   expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 });
 
-test('publish refuses when the PR and seat have a live auto-collect binding and allows unbound or non-review watchers', async () => {
+test('publish ignores a stale legacy attention watcher for current Pi and native agy review receipts', async () => {
   const seatTerminal = (overrides: Partial<herdrCore.HcTerminal> = {}): herdrCore.HcTerminal => ({
-    address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
+    address: 't9', name: null, state: 'live', turn: 2, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
     argv: piLaunchArgv(PUBLISH_HEAD, 'gatekeeper'),
     labels: { [RH_LABEL.seat]: 'gatekeeper-light', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
     ...overrides,
   });
-  const watcherTerminal = (reviewFlag: boolean): herdrCore.HcTerminal => ({
+  const watcher: herdrCore.HcTerminal = {
     address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
-    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review'] : [])],
-    labels: { ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
-  });
-
+    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', '--review'],
+    labels: { [RH_LABEL.service]: 'attention', [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
+  };
   let activeSeat = seatTerminal();
-  let activeWatcher = watcherTerminal(true);
   const listSpy = spyOn(herdrCore, 'hcList').mockImplementation((labels) => {
     if (labels[RH_LABEL.pr] === String(PUBLISH_PR)) return [{ address: activeSeat.address, name: null, state: activeSeat.state, agent: null }];
     if (labels[RH_LABEL.service] === 'attention' && labels[RH_LABEL.repository] === PUBLISH_REPOSITORY) {
-      return [{ address: activeWatcher.address, name: null, state: activeWatcher.state, agent: null }];
+      return [{ address: watcher.address, name: null, state: watcher.state, agent: null }];
     }
     return [];
   });
   const getSpy = spyOn(herdrCore, 'hcGet').mockImplementation((address) => {
     if (address === activeSeat.address) return activeSeat;
-    if (address === activeWatcher.address) return activeWatcher;
+    if (address === watcher.address) return watcher;
     throw new herdrCore.HerdrCoreError('hc', 'failed', 1, 'not_found');
   });
   try {
-    // Live JSONL seat + --review watcher -> refused without posting.
-    const blocked = publishFixture();
-    const refused = await runPublish(blocked, 'gatekeeper', publishReceipt());
-    expect(refused.status).toBe(2);
-    const refusedOut = JSON.parse(refused.stdout);
-    expect(refusedOut).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
-    expect(refusedOut.message).toContain('live auto-collect binding');
-    expect(refusedOut.message).toContain('seat t9, watcher t5');
-    expect(refusedOut.message).toContain(`rh review collect --seat t9 --pr ${PUBLISH_PR}`);
-    expect(postCounts(blocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+    const pi = publishFixture();
+    const piResult = await runPublish(pi, 'gatekeeper', publishReceipt());
+    expect(piResult.status, piResult.stdout).toBe(0);
+    expect(JSON.parse(piResult.stdout)).toMatchObject({ ok: true, head_sha: PUBLISH_HEAD, threads: 1 });
+    expect(postCounts(pi)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
-    // Live native agy review seat + --review watcher -> also refused.
     activeSeat = seatTerminal({
       argv: ['/bin/zsh'],
       labels: {
@@ -1957,27 +1957,15 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
         [RH_LABEL.agyReview]: `${randomUUID()} ${seatPacket('gatekeeper', PUBLISH_HEAD)}`,
       },
     });
-    const agyBlocked = publishFixture();
-    const agyRefused = await runPublish(agyBlocked, 'gatekeeper', publishReceipt());
-    expect(agyRefused.status).toBe(2);
-    expect(postCounts(agyBlocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+    const agy = publishFixture();
+    const agyResult = await runPublish(agy, 'gatekeeper', publishReceipt());
+    expect(agyResult.status, agyResult.stdout).toBe(0);
+    expect(JSON.parse(agyResult.stdout)).toMatchObject({ ok: true, head_sha: PUBLISH_HEAD, threads: 1 });
+    expect(postCounts(agy)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
-    // Different seat (`reviewer`) is not bound by `gatekeeper` seat and still publishes.
-    const otherSeat = publishFixture();
-    expect((await runPublish(otherSeat, 'reviewer', publishReceipt())).status).toBe(0);
-    expect(postCounts(otherSeat)).toEqual({ claims: 0, reviews: 1, records: 1 });
-
-    // Watcher without `--review` does not auto-collect, so publish is allowed.
-    activeSeat = seatTerminal();
-    activeWatcher = watcherTerminal(false);
-    const noReviewFlag = publishFixture();
-    expect((await runPublish(noReviewFlag, 'gatekeeper', publishReceipt())).status).toBe(0);
-
-    // Seat bound to an older head does not block a new head publish.
-    activeSeat = seatTerminal({ argv: piLaunchArgv('b'.repeat(40), 'gatekeeper') });
-    activeWatcher = watcherTerminal(true);
-    const staleSeat = publishFixture();
-    expect((await runPublish(staleSeat, 'gatekeeper', publishReceipt())).status).toBe(0);
+    // An obsolete watcher is neither an authority nor a discovery prerequisite.
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(getSpy).not.toHaveBeenCalled();
   } finally {
     listSpy.mockRestore();
     getSpy.mockRestore();
@@ -1995,7 +1983,7 @@ function agyTranscriptFixture() {
 
 const plannerLine = (input: number, cached: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: input, cache_read_tokens: cached }) + '\n';
 
-/** The contract seat-reset-store.ts relies on: a missing transcript throws ENOENT rather than returning null. */
+/** The WorkerMeter transcript reader contract: a missing transcript throws ENOENT rather than returning null. */
 const thrownCode = (run: () => unknown) => {
   try { run(); return null; } catch (error) { return (error as NodeJS.ErrnoException).code ?? null; }
 };

@@ -1,4 +1,4 @@
-import { computed, Scroll, signal } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import planMap from "@rh/assets/plan-map.json";
 import { validLocalProjectName } from "@rh/core/operator/project-create";
 import { t } from "../i18n";
@@ -50,27 +50,28 @@ export function initProjectCommand(name: string, plan: string): string | null {
   return `rh run init-project ${name} ${plan}`;
 }
 
-/** Picks a stack plan and a project name, then shows the scaffold command to run in the parent folder. */
-export function NewProjectDialog(props: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly createLocal?: (name:string)=>Promise<void> }) {
+/** The local project creation flow. Stack commands are optional developer reference, never a prerequisite. */
+export function NewProjectDialog(props: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly createLocal: (name:string)=>Promise<void> }) {
   const name = signal("my-app");
   const plan = signal(DEFAULT_PLAN);
-  const command = computed(() => initProjectCommand(name(), plan()));
-  const local=()=>props.createLocal!==undefined;
-  const valid=()=>local()?validLocalProjectName(name()):validProjectName(name());
+  const command = computed(() => validLocalProjectName(name()) ? initProjectCommand(name(), plan()) : null);
+  const showStack=signal(false);
+  const valid=()=>validLocalProjectName(name());
   const creating=signal(false);
   const create=async()=>{
-    if(!props.createLocal||!valid()||creating())return;
+    if(!valid()||creating())return;
     creating.set(true);
     const selected=name();
+    showStack.set(false);
     props.onOpenChange(false);
     try{await props.createLocal(selected);}finally{creating.set(false);}
   };
 
   return (
-    <Dialog testID="new-project-dialog" open={props.open} onOpenChange={props.onOpenChange} class="max-w-2xl">
+    <Dialog testID="new-project-dialog" open={props.open} onOpenChange={open=>{if(!open)showStack.set(false);props.onOpenChange(open);}} class="max-w-2xl">
       <DialogHeader>
         <DialogTitle>{t("newProject.title")}</DialogTitle>
-        <DialogDescription>{t(local()?"newProject.localBody":"newProject.body")}</DialogDescription>
+        <DialogDescription>{t("newProject.localBody")}</DialogDescription>
       </DialogHeader>
       <Field invalid={!valid()}>
         <FieldLabel>{t("newProject.name")}</FieldLabel>
@@ -87,7 +88,12 @@ export function NewProjectDialog(props: { readonly open: boolean; readonly onOpe
           {valid() ? null : t("newProject.nameInvalid")}
         </FieldError>
       </Field>
-      <If when={!local()} else={<Button testID="new-project-create-local" disabled={!valid()||creating()} loading={creating()} onPress={()=>void create()}>{t("newProject.createLocal")}</Button>}>
+      <View class="flex-row items-center justify-between gap-2">
+        <Button testID="new-project-stack" size="sm" variant="ghost" onPress={()=>showStack.update(value=>!value)}>{t(showStack()?"newProject.hideStack":"newProject.showStack")}</Button>
+        <Button testID="new-project-create-local" disabled={!valid()||creating()} loading={creating()} onPress={()=>void create()}>{t("newProject.createLocal")}</Button>
+      </View>
+      <If when={showStack()}>
+      <Text class="text-xs text-muted-foreground">{t("newProject.body")}</Text>
       <Scroll class="max-h-80" contentClass="w-full">
         <RadioGroup
           testID="new-project-plans"

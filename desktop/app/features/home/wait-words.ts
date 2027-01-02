@@ -27,6 +27,6 @@ export function waitItem(wait: WaitFacts): string {
 /** What waits, for example "#4350 has a question". */
 export const waitPhrase = (wait: WaitFacts): string => t(`home.wait.${wait.category}`, { item: waitItem(wait) });
 
-/** What the owner says in the orchestrator window to end the wait. */
-export const waitPaneWords = (wait: WaitFacts): string =>
-  t(`home.pane.${WORDS[wait.category]}` as OperatorMessageKey, { item: waitItem(wait) });
+/** The decision to review in the actual project, without inventing a native-session target. */
+export const waitDecisionWords = (wait: WaitFacts): string =>
+  t(`home.decision.${WORDS[wait.category]}` as OperatorMessageKey, { item: waitItem(wait) });

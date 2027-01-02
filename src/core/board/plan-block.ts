@@ -1,6 +1,6 @@
 /**
  * The plan block: one fenced JSON block in the newest `repo-harness plan`
- * comment on a parent issue. The coordinator is its only writer. GitHub owns
+ * comment on a parent issue. The project PM writes this plan. GitHub owns
  * membership (sub-issues), dependencies (blocked-by) and tier (labels); the
  * block holds only what GitHub has no field for.
  */
@@ -10,17 +10,6 @@ export const PLAN_BLOCK_PROTOCOL = 3 as const;
 export const PLAN_BLOCK_KIND = 'repo-harness.plan' as const;
 /** The first line of a plan comment; `board.ts` and `board dispatch` read the newest one (`templates.md`, plan). */
 export const PLAN_COMMENT_HEADER = 'repo-harness plan' as const;
-
-/** The fields of one `plan` comment, as `templates.md` names them. */
-export interface PlanCommentFieldsV1 {
-  /** The comment URL of the coordinator claim. */
-  readonly coordinator: string;
-  /** `<branch>@<sha>`, the base that the plan was written against. */
-  readonly baseline: string;
-  /** The plan comment URL that this plan replaces; null on the first plan of a thread. */
-  readonly supersedes: string | null;
-  readonly block: PlanBlockV3;
-}
 
 export interface PlanHoldV1 {
   readonly issue: number;
@@ -132,7 +121,7 @@ export function boardPlanBlock(block: PlanBlockV3, parentRepository: string, boa
 }
 
 /** The units of the merge order: a single issue is a unit of one. */
-export function planOrderUnits(block: PlanBlockV3): readonly (readonly number[])[] {
+export function planOrderUnits(block: Pick<PlanBlockV3, 'merge_order'>): readonly (readonly number[])[] {
   return block.merge_order.map(entry => (typeof entry === 'number' ? [entry] : entry));
 }
 
@@ -144,17 +133,6 @@ export function planOrderIssues(block: PlanBlockV3): readonly number[] {
 /** Every issue that the block names. */
 export function planIssues(block: PlanBlockV3): ReadonlySet<number> {
   return new Set([...planOrderIssues(block), ...block.holds.map(hold => hold.issue)]);
-}
-
-/** The plan comment of these fields: the header, the field lines, then exactly one fenced block. */
-export function renderPlanComment(fields: PlanCommentFieldsV1): string {
-  return [
-    PLAN_COMMENT_HEADER,
-    `Coordinator: ${fields.coordinator}`,
-    `Baseline: ${fields.baseline}`,
-    ...(fields.supersedes === null ? [] : [`Supersedes: ${fields.supersedes}`]),
-    '', '```json', JSON.stringify(fields.block), '```',
-  ].join('\n');
 }
 
 /** Canonical sorted deduplicated member-set key (`a,b`) for comparing plan units. */

@@ -16,9 +16,11 @@ on:
 permissions:
   contents: read
 
-# Daily snapshots finish even when main moves; PR candidates supersede old runs.
+# Daily snapshots finish even when main moves. PR candidates supersede older
+# runs of the same mode: a delayed draft synchronize event must not cancel the
+# Ready suite that publishes the distinct Required / CI check.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event_name == 'pull_request' && (github.event.pull_request.draft && '-draft-fast' || '-full') || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

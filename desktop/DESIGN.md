@@ -59,13 +59,13 @@ The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in t
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
 - Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); seven pages without groups (`Home`, `Whiteboard`, `Progress`, `Architecture`, `Docs`, `Environment`, `Tools`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a one-row footer: language and theme as icon buttons, then the quota. The number of open owner waits is a `SidebarMenuBadge` on `Home`, and each project row has its own. `+` after the number says that a repository did not report.
-- Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press opens the repository on the page that shows, or on `Progress` from a page without a repository.
-- Project list (`app/shell/ChatList.tsx`): one row for each registered repository, in the registry order. A press opens the PM of that project, so the sidebar has no second entry for a conversation. A row shows its state in words when the project waits, is stuck or runs. `#pm`, `#chat` and `#pages` mark the row of their project. The collapsed rail shows each project as up to three letters (`RH`, `RHP`) with its name in a `Tooltip`; the letters take the ink of a project that waits or is stuck. Without a repository the list has one row, `Select repository`.
+- Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. In Bot and Code it asks for the name and parent folder, uses the existing local creation service, and opens the new project’s PM only after its registry entry is observed. Stack commands are optional reference, not a required step. A press on an existing repository opens the page that shows, or `Progress` from a page without a repository.
+- Project list (`app/shell/ChatList.tsx`): one row for each registered repository, in the registry order. A press opens the PM of that project, so the sidebar has no second entry for a conversation. A row shows its state in words when the project waits, is stuck or runs. `#pm` and `#pages` mark the row of their project. The collapsed rail shows each project as up to three letters (`RH`, `RHP`) with its name in a `Tooltip`; the letters take the ink of a project that waits or is stuck. Without a repository the list has one row, `Select repository`.
 - Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and one row for each: the agent tile, the issue and the state in words. Two seats on one issue also show their terminal. Idle chats fold into one group with their number, closed at first.
 - Footer quota (`app/shell/QuotaMeter.tsx`): the percentage left of this week for Claude Code, Codex and Antigravity, each after its one-color mark (`app/components/AgentMark.tsx`). Tight is `warning-text` and exhausted is `danger-text`, and the tooltip says the state in words. `–` means no reading. A press opens the quota area of `Environment`. The sidebar has no status line and no version: `Home` and `Environment` name a problem and its repair.
 - PM page (`#pm`, `app/features/conversation/ProjectPmPage.tsx`). The conversation with the PM is the page, at most `768pt` wide. The threads stand in a side panel at the right, `340pt` by default, in the groups `Waiting for you`, `Running`, `Idle` and `State not reported`; the panel shows by itself while the project has a thread, and `panel-right` in the title row folds and opens it. A press on a thread opens it in the same panel, and the PM stays in place with its draft. An open thread has one action, `Open in Code`, and a menu for the terminal view and the agent's own window. The line between them has the same handle as on the whiteboard: a drag gives the panel `300` to `720pt`, the conversation keeps at least `400pt`, and this computer keeps the width. Under `760pt` the panel lies over the conversation and starts closed, and the button shows the number of threads.
-- `#chat` opens the earlier orchestrator conversation by its address only. The location by itself does not obtain a grant; the view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
-- `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
+- A project PM address opens no worker transcript grant. A press on a current worker or Code opens the corresponding native observation lease. Switching that selected worker between Bot and Code keeps one reader, binding and process. Leaving both views, switching repositories or deregistration closes the lease without ending a worker. A replacement process is never silently adopted by the previous selection. Herdr Core/CLI is the single process authority; Bot, Threads, Code and Progress only project or invoke its real observed targets, never create their own process state.
+- The pages listed in the PM side panel open the existing `#pages` route without obtaining a transcript grant. Existing `#pages/<name>` links remain valid.
 - Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. `+` (`app/shell/NewTerminal.tsx`) stands after the tabs and stays in view while they scroll. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
@@ -136,9 +136,10 @@ of the local service, `GET /api/v1/factory/day`, which uses only records on this
 computer. It never reads GitHub, and it has no read for each project.
 
 The replay with every step is a separate destination (`#board/replay`), not a
-mode of the live factory. It has one card per PR, a shared date/cursor for
+mode of the live factory. `#board/replay/<repository>/<milliseconds>` opens the
+Line of one project at one moment. It has one card per PR, a shared date/cursor for
 historical Line and Campus, and explicit local copy of the selected day's
-summary. Source IDs deduplicate events; merge is not release, a failed check
+summary in the menu of the page. Source IDs deduplicate events; merge is not release, a failed check
 or same-commit rerun is not rework, and issue-only startup does not prove an
 exact PR start. Unknown sources and stale results remain visible in text. Do
 not replace actual status with motion, or introduce an additional state store.
@@ -164,12 +165,31 @@ map fixtures do not prove either historical metric.
 
 ### Recorded Line motion inventory (`app/features/board/`: `FactoryLine`)
 
-One repository, one selected day, one card for each pull request. Motion comes
-only from an observed event or the playback cursor.
+One repository, one selected day, one card for each pull request. The place of
+a card and every journey come only from a recorded event or the playback cursor.
+
+- **One row of controls** (`DayStrip.tsx`) holds the day, play, the clock, the
+  time line, back to now and the speed. Its words, marks and reel are those of
+  Home: the strip starts just before the first record of the day, and a day
+  plays in at most 26 seconds at speed 1.
+- **The cast lives on the cards** (`LiveAgent.tsx`, `line-cast.ts`). The agent
+  that a record names stands on its card and does what the records say: works,
+  tests, reviews, is stuck or has nothing to do. Two hours without a record end
+  the action. Without a name the part itself stands there, never an agent.
+- **The pictures** are one pixel sheet for each agent
+  (`assets/factory/live/*.png`, times in `theme/factory-live-art.ts`), beside
+  the still tiles of `theme/factory-art.ts`. They show at 1 or 2 times their
+  size, never at a size between.
+- **Motion costs no read.** All agents change their picture on one beat of 50
+  ms, rest between rounds, and stand still on a card outside the window, in a
+  hidden window and with reduced motion.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| List / Line switch, speed | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| Campus / Line switch | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| The agent on a card | Its frames play in place, with a rest between rounds. A new record changes the action at once | One still frame of the action |
+| Work changes its station | A part rides the belt from station to station for 0.8 seconds at 1× | No part |
+| The slowest station | The heading of the station with the oldest open card turns to `warning` and says for how long, from 30 minutes on | Identical |
 | A card changes its stage or its row | One keyed layer: `transition-transform duration-500 ease-in-out` from place to place. No transition during a drag of the time, and no transition on the first place | `motion-reduce:transition-none`: the card cuts to its place |
 | A card arrives or leaves | Instant. Its place is its stage | Identical |
 | A check fails or a review returns the work | Instant: the border and the reason turn to `destructive`, and the bug stands on the card | Identical |
@@ -179,7 +199,7 @@ only from an observed event or the playback cursor.
 | Campus | Drag to pan. Zoom and fit snap to device pixels. Full screen keeps the same clock. | Identical |
 | A handoff or merge | A crate follows the track or a rocket leaves the pad. Smoke and working characters move with the playback cursor only. | Show the destination, a still worker and a still rocket |
 | The time moves | The slider thumb, the clock and the belt follow the time (20 steps a second). No easing: the value changes all the time | The belt rests. The thumb and the clock still move, because they are the time |
-| A card enters Merged | A pixel rocket fires and lifts off in the card over 48 playback minutes (2 seconds at 1×). Pause and seek use the same clock as the belt. | The rocket stays on the pad |
+| A card enters Merged | A pixel rocket fires and lifts off in the card for 2 seconds at 1×. Pause and seek use the same clock as the belt. | The rocket stays on the pad |
 | The user drags the time | The thumb follows the pointer 1:1, and the cards cut to their places | Identical |
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |
@@ -218,15 +238,15 @@ The page that starts the first conversation with a PM owns the screen. The page 
 | Looking for the agents | `Skeleton` cards in the place of the agents | No pulse |
 | Save | `Button` `loading` | The spinner stops turning |
 
-### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
+### Conversation motion inventory (`app/features/conversation/`: `ProjectPmPage`, `ProjectThreadsPane`, `ThreadsPane`, `ConversationThread`)
 
-The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
+The project PM conversation (`#pm`) stays in the middle with its own input. The selected worker transcript appears in the right-hand panel. Code has its own explicit observation lease.
 
-The right pane shows either the list or one open thread. The list has the newest pages with `All pages`, then the worker threads in the groups `Waiting for you`, `Running` and `Idle`; a search field shows from six threads on. A row has the worker's name, what it does now, its pull request and the age of its last message. The state, the pull request and the age come from the seat in the terminal of that thread, so two workers on one issue stay apart. An open thread has a back button, its state, the open questions of its issue with their choices, and the messages. The pointer or the keyboard on a message shows its toolbar: `Quote` and copy. A quote shows above the input until it is sent or removed. A worker report is one row that quotes the thread of the report, and its line turns down into the answer (`QuotedAbove`); an arrow at its end shows that a press opens the thread. Without the arrow, the thread is not in the read.
+The right pane shows either the list or one open thread. The list has the newest pages with `All pages`, then the worker threads in the groups `Waiting for you`, `Running` and `Idle`; a search field shows from six threads on. A row has the worker's name, what it does now, its pull request and the age of its last message. The state, the pull request and the age come from the seat in the terminal of that thread, so two workers on one issue stay apart. An open thread has a back button, its state, the open questions of its issue with their choices, and the messages. The pointer or the keyboard on a message shows its toolbar: `Quote` and copy. A quote is appended to the PM draft until it is sent or removed. A worker report is one row that quotes the thread of the report, and its line turns down into the answer (`QuotedAbove`); an arrow at its end shows that a press opens the thread. Without the arrow, the thread is not in the read.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Conversation open, explicit repository change, access end, implicit close on deregistration, `Open Pages` button | Instant swap of the page content | Identical |
+| Worker open, explicit repository change, access end, implicit close on deregistration, `All pages` button | Instant swap of the page content | Identical |
 | First read | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
 | Next answer (messages, recent activity, plan) | Instant re-render of whole messages. No token stream and no typing effect | Identical |
 | New message at the end | `List` follows the end while the view is within `48pt` of it. Otherwise the scroll position stays | Identical |
@@ -238,7 +258,7 @@ The right pane shows either the list or one open thread. The list has the newest
 | Recent, plan, tool step and diff lines, open and close | `Collapsible` height reveal. The chevron swaps `chevron-right` / `chevron-down` | No reveal. The chevron swaps |
 | First state of these lines | Recent and plan start closed. Tool steps start closed unless the row has withheld content or an image placeholder. A diff starts open up to 12 lines | Identical |
 | Hover and press on these lines | `motion.color` wash on `Item` with `onPress` and `expanded` | `motion-reduce:transition-none` |
-| Send, Open Herdr pane, connect action, draft choices | `Button` `motion.press` and `motion.color`. Send and Open Herdr pane use `loading` while they run | Scale clamps to `1`, no transition. The spinner stops turning |
+| PM send, Open Herdr pane, reconnect action, draft choices | `Button` `motion.press` and `motion.color`. PM send and Open Herdr pane use `loading` while they run | Scale clamps to `1`, no transition. The spinner stops turning |
 | Sent, refused, unknown and moved-draft notes | `Alert` appears in place, no motion | Identical |
 | Slow-read and pane-focus notes | Text appears in place, no motion | Identical |
 
@@ -322,23 +342,23 @@ The area answers three questions, each in one card: who writes (the four tiers, 
 
 ### Home: the day of the factory
 
-Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.tsx`. The app opens on Home, or in the conversation of the project that the owner last chose.
+Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.tsx`. The app always opens on Home. The project that the owner last chose stays selected, so it is one press away.
 
 One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
 
-- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. The PM of a project that waits stands at the owner's door, and not in its own yard.
+- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. At rest, a press on a building opens the conversation with the PM of its project. During the replay it opens the line of that project at the same moment, and `Back to Home` there returns to the moment that the line shows (`#home/<milliseconds>`). The PM of a project that waits stands at the owner's door, and not in its own yard.
 - **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
-- **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
+- **The time line** marks merges with a rocket, and failed checks with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
 - **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
-- **Waits** are answered in place. An ordinary question shows its choices. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A narrow window shows the oldest wait and the number of the others.
+- **Waits** are answered in place. An ordinary question shows its choices. An authorization names the decision and opens its registered project’s Progress and Questions view: Home does not approve it or guess a native session. A narrow window shows the oldest wait and the number of the others.
 
 What the page may say:
 
-- Every timed movement has an actual event timestamp. Check and review snapshots establish the observed state but never when it changed, so they provide no timed mark or movement.
-- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the whole shown time inside the source’s rolling history window, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- Every timed movement has an actual event timestamp. A check has the time that GitHub gives for it, from the same answer that gives its state. GitHub gives this page no time for a commit or a review, so they set the state and have no timed mark or movement.
+- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Today is the observed sum through each project’s own last GitHub answer. The small label identifies the oldest answer (`Oldest update 19:20`), not a common cutoff. It is a lower bound (`at least 3`) when a source could not be read in time, or when no answer covers the whole of an earlier day. A project that lost its remote does not certify its earlier work. A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
 - A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
 - A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
-- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens its current PM conversation, never a fictional historical thread.
+- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens the recorded line of its project during the replay, and its current PM conversation at rest, never a fictional historical thread.
 - When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
 - Merged is not released.
 - A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.

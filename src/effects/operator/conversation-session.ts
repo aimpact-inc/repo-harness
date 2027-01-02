@@ -1,10 +1,9 @@
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { MAILBOX_INBOX_SOURCE, ORCHESTRATOR_THREAD_ID, sameMailboxSeatBinding } from '../../core/board/mailbox';
+import { MAILBOX_INBOX_SOURCE, sameMailboxSeatBinding } from '../../core/board/mailbox';
 import { MAILBOX_WAKE_MESSAGE } from '../../core/board/mailbox-wake';
 import { seatPaneName } from '../../core/board/seats-dispatch/seat-pane-name';
-import { isSeatSessionSource, seatSessionPath } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat, SEAT_RUNTIMES, seatHostId } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import type { ConversationLog, ConversationLogMessage } from '../../core/operator/conversation';
@@ -49,7 +48,6 @@ interface Job {
   address: string;
   native: string;
   runtime: SessionLogHost;
-  record: string | null;
   env: NodeJS.ProcessEnv;
 }
 
@@ -65,17 +63,15 @@ function jobFor(input: ConversationSessionInput): Job {
   check(Object.keys(seat).every(key => ['repository_id', 'thread_id', 'role', 'assignment_id', 'session_id'].includes(key)));
   check(/^[1-9][0-9]*$/.test(repositoryId) && repositoryId === seat.repository_id && isAbsolute(repoRoot));
   check(seat.assignment_id && seat.session_id && !seat.session_id.startsWith('launch:'));
-  check(seat.role === 'orchestrator' ? seat.thread_id === ORCHESTRATOR_THREAD_ID
-    : seat.role === 'worker' && /^(?:issue:[1-9]\d*(?::[a-z][a-z0-9]*)?|pr:[1-9]\d*)$/.test(seat.thread_id));
+  check(seat.role === 'worker' && /^(?:issue:[1-9]\d*(?::[a-z][a-z0-9]*)?|pr:[1-9]\d*)$/.test(seat.thread_id));
   const runtime = SEAT_RUNTIMES.find(value => seatHostId(value) === host);
   check(runtime && address && isHcAddress(address) && native && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(native));
-  const record = seat.role === 'orchestrator' ? seatSessionPath({ seat: seat.role, repository: repositoryId }) : null;
   const local: NodeJS.ProcessEnv = { HOME: requireHome(env) };
   for (const key of ['PATH', 'HC_SESSION', 'HC_SOCKET', 'HC_TERMINAL_ID', 'HERDR_ENV', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
     if (env[key] !== undefined) local[key] = env[key];
   }
   if (runtime === 'pi') local.PI_CODING_AGENT_DIR = piAgentDir(local.HOME!, env);
-  return { kind: 'conversation-session', root: repoRoot, target: structuredClone(target), address, native, runtime, record, env: local };
+  return { kind: 'conversation-session', root: repoRoot, target: structuredClone(target), address, native, runtime, env: local };
 }
 
 // A missing leaf permits a pane read. A symlink, including a dangling one above a missing leaf, never does.
@@ -170,25 +166,6 @@ function terminalProof(job: Job, terminal: HcTerminal): { cwd: string; proof: st
   return { cwd, proof: JSON.stringify([pid, foreground.pid, label, name, checkout(job.root, cwd)]) };
 }
 
-function sessionRecord(job: Job): { path: string; started: string } | null {
-  if (!job.record) return null;
-  // macOS exposes /tmp through /private/tmp. Resolve only that platform alias.
-  const path = job.record.startsWith('/tmp/') ? join(realpathSync('/tmp'), job.record.slice(5)) : job.record;
-  const stat = entry(path);
-  if (!stat) return null;
-  const value: unknown = JSON.parse(smallFile(path, stat));
-  check(isRecord(value));
-  const own = value.host === job.target.host && value.session_id === job.native;
-  // The Codex launcher clears the reset identity, so this record can still describe an earlier seat. The mailbox
-  // binding and the rollout header identify a Codex session. A record of this exact session must still agree.
-  if (job.runtime === 'codex' && !own) return null;
-  check(own);
-  check(isSeatSessionSource(value.source) && typeof value.started_at === 'string'
-    && new Date(value.started_at).toISOString() === value.started_at);
-  check(typeof value.transcript_path === 'string' && isAbsolute(value.transcript_path) && resolve(value.transcript_path) === value.transcript_path);
-  return { path: value.transcript_path, started: value.started_at };
-}
-
 const PI_FILE = /^\d{4}-(?:0[1-9]|1[012])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-\d{3}Z_(.+)\.jsonl$/;
 const ROLLOUT = /^rollout-(\d{4})-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-(.+)\.jsonl$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -203,16 +180,12 @@ function codexDays(root: string, native: string): string[] {
 }
 
 // Workers have no reset record. Inspect names only, never the contents of a different run.
-function locateTimestamped(root: string, native: string, codex: boolean, recorded: string | null): string | null {
+function locateTimestamped(root: string, native: string, codex: boolean): string | null {
   const matches = (path: string) => {
     if (!codex) return dirname(path) === root && PI_FILE.exec(basename(path))?.[1] === native;
     const match = ROLLOUT.exec(basename(path));
     return match !== null && match[4] === native && dirname(path) === join(root, match[1]!, match[2]!, match[3]!);
   };
-  if (recorded !== null) {
-    check(matches(recorded));
-    return recorded;
-  }
   let found: string | null = null;
   let entries = 8192;
   for (const directory of codex ? codexDays(root, native) : [root]) {
@@ -236,28 +209,26 @@ function locateTimestamped(root: string, native: string, codex: boolean, recorde
   return found;
 }
 
-function logPath(job: Job, cwd: string, recorded: string | null): string | null {
+function logPath(job: Job, cwd: string): string | null {
   const { env, runtime, native } = job;
   const home = requireHome(env);
   if (runtime === 'claude') {
     const path = join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), native + '.jsonl');
-    check(recorded === null || recorded === path);
     return path;
   }
   if (runtime === 'agy') {
     const roots = ANTIGRAVITY_BRAIN_ROOTS.map(root => join(home, root, native, '.system_generated', 'logs'));
-    const directory = recorded === null ? join(home, '.gemini/antigravity-cli/brain', native, '.system_generated', 'logs') : dirname(recorded);
+    const directory = join(home, '.gemini/antigravity-cli/brain', native, '.system_generated', 'logs');
     check(roots.includes(directory));
     const full = join(directory, 'transcript_full.jsonl');
     const compact = join(directory, 'transcript.jsonl');
-    check(recorded === null || recorded === full || recorded === compact);
-    return recorded === full || entry(full) ? full : compact;
+    return entry(full) ? full : compact;
   }
   if (runtime === 'pi') {
     const project = '--' + cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-') + '--';
-    return locateTimestamped(join(piAgentDir(home, env), 'sessions', project), native, false, recorded);
+    return locateTimestamped(join(piAgentDir(home, env), 'sessions', project), native, false);
   }
-  return locateTimestamped(join(env.CODEX_HOME || join(home, '.codex'), 'sessions'), native, true, recorded);
+  return locateTimestamped(join(env.CODEX_HOME || join(home, '.codex'), 'sessions'), native, true);
 }
 
 function json(line: string): Record<string, unknown> {
@@ -370,16 +341,13 @@ function visiblePart(part: SessionLogPart, assistant: boolean): boolean {
 // A Claude user row can also emit a tool result. All four hosts emit at most
 // one visible message per row, even when that message contains many parts.
 function visibleMessage(host: SessionLogHost, row: Record<string, unknown>): ConversationLogMessage | null {
-  // Antigravity records whole seconds.
-  const time = Date.parse(String(host === 'agy' ? row.created_at : row.timestamp));
-  const at = Number.isNaN(time) ? null : time;
   let message: ConversationLogMessage | null = null;
   for (const entry of parseSessionLog(host, JSON.stringify(row)).entries) {
     if (entry.kind !== 'message' || (entry.role !== 'assistant' && entry.role !== 'user')) continue;
     const parts = entry.parts.filter(part => visiblePart(part, entry.role === 'assistant'));
     if (!parts.length) continue;
     check(message === null);
-    message = { kind: entry.kind, role: entry.role, parts, at };
+    message = { kind: entry.kind, role: entry.role, parts };
   }
   return message;
 }
@@ -424,11 +392,10 @@ function readLog(job: Job, cwd: string, fd: number, size: number): ConversationL
 function observe(job: Job) {
   const terminal = hcGet(job.address, { env: job.env, timeoutMs: HC_TIMEOUT_MS });
   const { proof, cwd } = terminalProof(job, terminal);
-  const record = sessionRecord(job);
-  const path = logPath(job, cwd, record?.path ?? null);
+  const path = logPath(job, cwd);
   const stat = path === null ? null : entry(path);
   if (stat) check(stat.isFile() && stat.nlink === 1);
-  const run = JSON.stringify([proof, record, path, stat && [identity(stat), stat.size, stat.mtimeMs, stat.ctimeMs]]);
+  const run = JSON.stringify([proof, path, stat && [identity(stat), stat.size, stat.mtimeMs, stat.ctimeMs]]);
   return { run, cwd, path, stat };
 }
 

@@ -121,9 +121,9 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     origin, repositoryId:selectedRepository, refreshTick: store.refreshTick, questions,
   });
   effect(()=>{
-    const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
+    const selected=selectedRepository(),code=store.code()?.repositoryId??null;
     feed.update(questionScope(),[
-      ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
+      ...[selected,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
       ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
     ]);
   });
@@ -292,7 +292,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   onRefresh={refreshData}
                 />
                 <View class="flex-1 flex-row min-h-0">
-                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} />
+                  <NavRail store={store} rail={rail} home={home()} chats={threads.of} quota={quota} host={() => { const host = readyHost(); return currentHost(host) ? host : null; }} />
                   <WorkspaceHost
                     store={store}
                     origin={origin()}

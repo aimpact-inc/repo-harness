@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, NO_COORDINATOR_CLAIM, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -19,13 +19,12 @@ import type { SeatLaunchV1 } from '../../../core/board/seats-dispatch/seat-launc
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { disabledAgySeat, effectiveSeatConfig, isSeatProviderUnavailable, seatAccountQuotas, selectSeatRoute, shownModel, type SeatAccountQuotas, type WorkerRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
-import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
 import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
 import { isPathInside } from '../../path-containment';
 import {
-  HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
-  planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
+  CORE_LAUNCH_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
+  planHerdrPlacement, recordPendingTabPlacement, optionalRepositorySpace, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
@@ -43,23 +42,6 @@ import { claudeRepositoryRefusal } from '../claude-repository-trust';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
-
-class DispatchSpaceMissingError extends DispatchError {
-  readonly code = HERDR_SPACE_MISSING_CODE;
-  constructor(message: string) {
-    super(message);
-    this.name = HERDR_SPACE_MISSING_CODE;
-  }
-}
-
-function withSpaceGuard<T>(fn: () => T): T {
-  try {
-    return fn();
-  } catch (error) {
-    if (error instanceof HerdrSpaceMissingError) throw new DispatchSpaceMissingError(error.message);
-    throw error;
-  }
-}
 
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
@@ -105,9 +87,9 @@ export interface DispatchPorts {
   readonly readIssueDocument?: (issue: number) => DispatchIssueDocumentV1;
   /** Write `.repo-harness/dispatch-input/<leadIssue>.md` safely into the worktree and return its absolute path. */
   readonly writeDispatchInputFile?: (worktreePath: string, leadIssue: number, content: string) => string;
-  /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
-  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
-  /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
+  /** Optional observed Herdr.app view of the repository that holds `folder`. */
+  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'> | null;
+  /** Start the actual seat with `hc run --keep --no-parent --cwd`, with optional view labels. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
@@ -145,13 +127,13 @@ const claimModel = (seat: SeatId, model: string | null): string | null => (model
 type StartRoute = Extract<WorkerRouteV1, { id: WorkerSeatId }>;
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null, coordinator: string): string {
+function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
     'Status: active',
     'Role: writer',
-    `Agent: ${route.id}, session ${tab ?? 'unnamed tab'}`,
+    `Agent: ${route.id}, session ${tab ?? 'Core terminal'}`,
     `Runtime: ${launch.runtime}`,
     ...(model === null ? [] : [`Model: ${model}`]),
     ...(launch.harness === undefined ? [] : [`Harness: ${launch.harness}`]),
@@ -159,7 +141,6 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
     ...(bundle ? [renderBundleLine(unit.map(entry => entry.issue))] : []),
     bundle ? `Scope: issues ${issueList(unit)} and their current PM instructions and scope changes, when present` : `Scope: issue #${decision.issue} and its current PM instruction and scope changes, when present`,
     'Not in scope: changes outside the declared goal and limits.',
-    `Coordinator: ${coordinator}`,
     `Dispatch reading: ${route.line}`,
     ...(decision.choice === undefined ? [] : [`Seat choice: ${decision.seat}; the selection returned ${decision.choice.selected ?? 'no seat'}; reason: ${decision.choice.reason}`]),
   ].join('\n');
@@ -264,11 +245,8 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
-  if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
-  // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).
-  if (dispatchUnits.length > 0) withSpaceGuard(() => ports.resolveSpace(context.repo_root));
   const pendingByTab = new Map<string, Set<string>>();
   const startedSeats: WorkerSeatId[] = [];
   for (const unit of dispatchUnits) {
@@ -297,17 +275,17 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
       const untrusted = launch.runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
       if (untrusted !== null) throw new DispatchError(`${untrusted} Nothing was started for ${issueList(unit)}.`);
-      // Read the space layout before posting claims so a failing `herdr-app ls` or a missing space leaves no orphaned claim.
-      const space = withSpaceGuard(() => ports.resolveSpace(worktree.path));
-      const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
+      // Optional external layout only; Core can launch without a UI or a matching tab.
+      const space = ports.resolveSpace(worktree.path);
+      const tabs = withPendingTabPlacements(space?.tabs ?? [], pendingByTab);
       const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
-      const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
+      const resolvedTab = preview.action === 'pane.split' ? (preview.tabName ?? launch.tab) : null;
       const claims: { readonly issue: number; readonly url: string }[] = [];
       const configuredModel = context.model(route.id);
       const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
@@ -344,7 +322,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
           tier,
           branch: worktree.branch,
           claim_urls: claims,
-          coordinator: plan.coordinator,
           dispatched_at: (ports.now?.() ?? new Date()).toISOString(),
           plan: plan.plan,
           plan_comment_url: plan.plan_comment_url ?? null,
@@ -362,17 +339,17 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
-          space: space.id, folder: worktree.path, baseTabName: launch.tab, tabs,
+          space: space?.id ?? null, folder: worktree.path, baseTabName: launch.tab, tabs,
           ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
         });
         placed = ports.placePane(placement);
         recordPendingTabPlacement(pendingByTab, placement, placed);
       } catch (error) {
-        if (error instanceof HerdrCoreError && HERDR_APP_NOT_SENT.has(error.reason)) {
+        if (error instanceof HerdrCoreError && CORE_LAUNCH_NOT_SENT.has(error.reason)) {
           releaseClaims(ports, claims);
           throw error;
         }
-        throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the tab before a retry`);
+        throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the terminal before a retry`);
       }
       if (launch.runtime === 'pi') {
         const startup = await waitForPiSeatStartup({
@@ -488,11 +465,11 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     parent_comments: parent.parent.comments,
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
-    comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
+    comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], body)),
     readIssueDocument: input.ports?.readIssueDocument ?? defaultReadIssueDocument,
     ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
     ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),
-    resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
+    resolveSpace: input.ports?.resolveSpace ?? (folder => optionalRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     claudeRepositoryRefusal: input.ports?.claudeRepositoryRefusal ?? (() => claudeRepositoryRefusal(input.repo_root, env)),
     launch: (seat, labels, cwd, routeClass) => input.launch(seat, labels, cwd, {

@@ -42,7 +42,7 @@ interface Props {
 }
 
 function views(page: OperatorConversationV1): Pane[] {
-  const agents = [...page.workers, ...(page.orchestrator ? [page.orchestrator] : [])].filter(thread =>
+  const agents = page.workers.filter(thread =>
     thread.seat_ref !== null && !(thread.availability.state === "unavailable" && thread.availability.reason === "session_unbound"));
   return [...agents, ...page.shells.map(shell => ({ ...shell, seat_ref: null, issue: null, host: null }))];
 }
@@ -106,9 +106,7 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
     const thread = find(id);
     if (!thread) return t("code.gone");
     if (thread.host === null) return t("code.shell", { number: props.threads.filter(pane => pane.host === null).indexOf(thread) + 1 });
-    return id === props.chat.conversation()?.orchestrator?.thread_id
-      ? t("code.orchestrator")
-      : thread.issue === null ? t("conversation.worker.noIssue") : "#" + thread.issue;
+    return thread.issue === null ? t("conversation.worker.noIssue") : "#" + thread.issue;
   };
   const label = (id: string) => {
     const thread = find(id);

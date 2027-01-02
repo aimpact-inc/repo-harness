@@ -3,7 +3,8 @@ import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { sha256Hex } from '../../evidence/sha256';
 import { A12_NO_PR_MS } from '../attention-constants';
-import { planOrderUnits, type PlanBlockV3 } from '../plan-block';
+import { planOrderUnits } from '../plan-block';
+import type { DispatchPlanShape } from './dispatch';
 import { redactReviewInputText } from '../../security/review-input-redaction';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
@@ -108,9 +109,9 @@ export interface DispatchAdrSourceV1 { readonly path: string; readonly content: 
 export interface DispatchInputDocumentV1 {
   readonly parent?: number; readonly lead_issue: number; readonly bundle_issues: readonly number[];
   readonly route_class: RoutingClass; readonly tier: BoardTier | null; readonly branch: string;
-  readonly claim_urls: readonly DispatchClaimUrlV1[]; readonly coordinator?: string | null;
+  readonly claim_urls: readonly DispatchClaimUrlV1[];
   readonly dispatched_at?: string | null;
-  readonly plan: PlanBlockV3; readonly plan_comment_url?: string | null;
+  readonly plan: DispatchPlanShape; readonly plan_comment_url?: string | null;
   readonly parent_comments?: BoardCommentPageV1 | null;
   readonly issues: readonly DispatchIssueDocumentV1[]; readonly adr_paths: readonly string[];
 }
@@ -272,7 +273,7 @@ function classifyAuthorityProtocolComment(comment: BoardCommentV1, bundleSet: Re
   if (issues === undefined || !issues.some(issue => bundleSet.has(issue))) return null;
   return {
     kind: isDecision ? 'decision' : 'scope change',
-    authority_note: 'coordinator authority unverified',
+    authority_note: 'PM authority unverified',
     comment,
   };
 }
@@ -501,7 +502,7 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     const entries = [...(contract.instruction ? [contract.instruction] : []), ...contract.scope_changes];
     for (const entry of entries) observedContractUrls.add(entry.url);
     contractPreface.push('', `### Issue #${issue} — observed PM contract`, '',
-      'Read this before the historical issue body. These are observed write-access protocol comments; PM/coordinator authority is not independently verified.',
+      'Read this before the historical issue body. These are observed write-access protocol comments; PM authority is not independently verified.',
       ...(contract.work_intent == null ? [] : [`- Effective observed work intent: ${contract.work_intent}`]),
       ...(contract.modules == null ? [] : [`- Effective observed modules: ${contract.modules.length === 0 ? '(none declared)' : contract.modules.map(redactField).join(', ')}`]),
       ...(contract.instruction == null ? ['No initial PM instruction was observed; only the explicit scope changes below are current evidence.'] : []),
@@ -528,7 +529,6 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     `- Resource posture: ${mode.resourcePosture}`,
     `- Tier: ${input.tier ?? 'unknown'}`,
     `- Branch: ${redactField(input.branch)}`,
-    ...(input.coordinator == null ? [] : [`- Coordinator: ${redactField(input.coordinator)}`]),
     '- Claim URLs:',
     ...(orderedClaims.length === 0 ? ['  - (none)'] : orderedClaims.map(claim => `  - #${claim.issue}: ${redactField(claim.url)}`)),
     '', '## Parent Plan Slice', '',

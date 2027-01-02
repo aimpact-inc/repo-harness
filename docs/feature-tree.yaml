@@ -658,6 +658,31 @@ needs:
         package: repo-harness-desktop
       - id: dispatch-many
         name: "一次派活给多个 agent"
+        story: "负责人让 PM 在已登记项目中并行派遣 Worker 和 Reviewer，终端由 Herdr Core 启动和停止，不必打开外部 Herdr.app；项目内协作仍使用 PM、BBS 和信箱。"
+        scenarios:
+          - id: core-headless-dispatch
+            name: "不打开外部应用也能并行派工"
+            given: "本机 Herdr Core 可用，项目和多个 Worker 或 Reviewer 的工作范围已确认，外部 Herdr.app 没有打开或没有可用分组"
+            when: "PM 或负责人按各自任务派遣这些执行者"
+            then: "Herdr Core 在对应工作目录启动实际终端，派工与已确认启动的事实分开显示；没有外部视图不阻断正常派工"
+          - id: core-start-unknown
+            name: "未知启动不重复派遣"
+            given: "一次启动请求可能已交给 Herdr Core，但没有可核实的启动结果"
+            when: "PM 或负责人查看或尝试继续该任务"
+            then: "明确显示启动结果待核对并保留现有任务认领，不重复启动执行者或切换到第二套启动路径"
+          - id: eligible-resources-not-fixed-cap
+            name: "按实际可用资源派工，不被固定数量卡住"
+            given: "项目已有多个忙碌或已完成但仍打开的终端，当前配置与真实资源仍允许独立任务"
+            when: "PM 或负责人按已确认的工作范围派遣下一项任务"
+            then: "不因固定的忙碌或终端数量拒绝；依据实际可用席位、额度和用户明确指定的限制派工，真实资源不可用或已达明确限制时如实说明"
+          - id: core-stop-unverified
+            name: "终端停止后仍有实际执行者时保留现场"
+            given: "已通过 Herdr Core 请求停止对应终端，但实际执行进程仍可观察到，或回收结果不可核实"
+            when: "PM 核对这件任务能否收尾"
+            then: "如实显示清理待完成，保留任务归属证据和工作目录，直至证实已回收；不另用 RH 进程控制补杀，也不把停止或视图关闭当作任务完成"
+        excludes:
+          - "另建 Herdr 之外的终端进程控制链或把外部 Herdr.app 当作启动前置条件"
+          - "把项目内 PM、BBS 和信箱协作改走 Herdr Messenger"
       - id: agent-mail
         name: "agent 之间互相发消息"
         story: "同一项目的 agent 可以不经 PM 中转直接交流真实发现，PM 也能查阅同一项目的 BBS。"
@@ -766,6 +791,16 @@ needs:
             given: "实时工厂已展示本机项目，今天有可读取的历史事件"
             when: "负责人在首页点击每件工作的经过"
             then: "打开当天独立的回放页面，可查看单项目 Line 或历史 Campus，在时间轴暂停、定位和跟随 PR，不改变实时工厂状态"
+          - id: home-to-line
+            name: "从首页的某一刻走进一个项目的产线"
+            given: "首页正在回放这一天，停在某一刻"
+            when: "负责人点一座厂房，看完再返回首页"
+            then: "打开这个项目当天的产线并停在同一刻；返回首页时，首页停在产线上的那一刻。首页没在回放时，点厂房仍打开这个项目的 PM 对话"
+          - id: agents-on-line
+            name: "看见是谁在产线上做什么"
+            given: "一个项目当天有记录到的开工、检查、审查或合并"
+            when: "负责人在产线上播放这一天，或打开停在某一刻的链接"
+            then: "每张卡片上是当时记录里的那个 agent 在干活、测试、审查或卡住，没有记录是谁时只画零件；窗口看不见或要求减少动态时不动，动画不增加任何读取"
           - id: exact-pr-events
             name: "每件工作的事件按真实证据推进"
             given: "同一 issue 有两个 PR，其中一项检查失败后在同一提交重跑，后来才有新的实际工作与合并"
@@ -834,6 +869,20 @@ needs:
             tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
             tested_commit: 53b2301ef917411fbbc2d787fde36d168c96b0b5
             record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: scenario-1
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: scenario-3
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
             record_path: docs/evidence/20270102-environment-code.md
             kind: automated-test
         excludes:

@@ -67,7 +67,7 @@ worktrees of one clone share it, and the managed-entry ledger already uses it.
 ~/.repo-harness/repos/<key>/
   config.json                  local settings of this repository
   ledger.json                  managed host entries, from config/repos/<key>/
-  state/                       autopilot, last dispatch, digest and timer state
+  state/                       repository-local runtime state and receipts
   artifacts/                   operator pages and seat input files
   worktrees/<worktree key>/    runs, evidence, checks, failures, gates
 ```

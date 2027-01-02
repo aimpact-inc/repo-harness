@@ -67,7 +67,7 @@ export function mailboxNeverRan(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * The lease reader of a process outside the Supervisor. `request` holds the caller's own key; the
- * service answers only the Supervisor and the bound orchestrator of the repository.
+ * service answers only the Supervisor; historical role keys grant no live authority.
  * The Supervisor must read its store instead: this request would block the event loop that has to answer it.
  */
 export function mailboxExecutionSlotReader(

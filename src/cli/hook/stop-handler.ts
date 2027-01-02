@@ -1,6 +1,6 @@
 /** Stop reports WorkerMeter advisories; it never grants publication permission. */
 import { createHash } from 'crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { closeSync, fstatSync, openSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
@@ -9,15 +9,26 @@ import { payloadString, payloadValue, type HookIdentity, type HookPayload } from
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
   workerMeterDirectory, workerMeterIdentity,
-  seatResetTranscriptBytes, type WorkerMeterIdentity,
+  type WorkerMeterIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
-import { readTranscriptBytes } from "../../effects/board/seats-dispatch/seat-reset-store";
+
+/** Byte size of a readable regular Worker transcript. */
+function readTranscriptBytes(path: string): number {
+  const fd = openSync(path, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    return stat.size;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 const MIB = 1024 * 1024;
 
 /** WorkerMeter transcript watermark (16 MiB); workers do not reset. */
-export const SEAT_RESET_SOFT_WARN_BYTES = Math.floor(seatResetTranscriptBytes("claude") / 2);
+export const WORKER_METER_TRANSCRIPT_BYTES = 16 * MIB;
 
 /** Single-authority WorkerMeter soft elapsed threshold (half of the A12 no-PR ceiling = 60 min). */
 export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
@@ -69,12 +80,12 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   if (stopHookActive === true || stopHookActive === 'true') {
     return { exitCode: 0, stdout: '', stderr: '' };
   }
-  const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
-  if (!handoff) return { exitCode: 0, stdout: '', stderr: '' };
-  const relaunch = handoff === 'relaunch';
+  const { workerMeterDelivery } = HOST_ADAPTERS[opts.identity.host].capabilities;
+  if (!workerMeterDelivery) return { exitCode: 0, stdout: '', stderr: '' };
+  const deliverAtNextPrompt = workerMeterDelivery === 'next-prompt';
   const worker = workerMeterIdentity(env);
   if (worker !== null) {
-    const meter = workerMeter(worker, opts.payload, env, now, relaunch, opts.identity.sessionId);
+    const meter = workerMeter(worker, opts.payload, env, now, deliverAtNextPrompt, opts.identity.host, opts.identity.sessionId);
     return renderNotices(meter.notices);
   }
   return renderNotices([]);
@@ -291,12 +302,12 @@ function workerMarkerScope(transcript: string, sessionId: string | null, started
 function readWorkerTranscriptBytes(
   transcript: string,
   sessionId: string | null,
-  relaunch: boolean,
+  host: HookIdentity['host'],
   env: NodeJS.ProcessEnv,
 ): number | null {
   if (transcript === '') return null;
   try {
-    return relaunch
+    return host === 'antigravity'
       ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
       : readTranscriptBytes(transcript);
   } catch {
@@ -311,7 +322,7 @@ function formatWorkerMeterAdvisory(
 ): string {
   const elapsedMin = elapsedMs === null ? 'unknown' : String(Math.floor(elapsedMs / 60_000));
   const transcriptMib = transcriptBytes === null ? 'unknown' : (transcriptBytes / MIB).toFixed(1);
-  return `[WorkerMeter] seat=${seat} elapsed_min=${elapsedMin} ceiling_min=${WORKER_METER_CEILING_MIN} transcript_mib=${transcriptMib} — prioritize verification and opening the PR, or post a clean handoff status if blocked.`;
+  return `[WorkerMeter] seat=${seat} elapsed_min=${elapsedMin} ceiling_min=${WORKER_METER_CEILING_MIN} transcript_mib=${transcriptMib} — prioritize verification and opening the PR, or report the blocker if blocked.`;
 }
 
 /**
@@ -324,7 +335,8 @@ function workerMeter(
   payload: HookPayload,
   env: NodeJS.ProcessEnv,
   now: Date,
-  relaunch: boolean,
+  deliverAtNextPrompt: boolean,
+  host: HookIdentity['host'],
   identitySessionId: string | null,
 ): { readonly notices: readonly StopNotice[] } {
   try {
@@ -332,9 +344,9 @@ function workerMeter(
     const transcript = payloadString(payload, 'transcript_path');
     const rawElapsedMs = identity.startedAtMs === null ? null : now.getTime() - identity.startedAtMs;
     const elapsedMs = rawElapsedMs !== null && Number.isFinite(rawElapsedMs) && rawElapsedMs >= 0 ? rawElapsedMs : null;
-    const transcriptBytes = readWorkerTranscriptBytes(transcript, sessionId, relaunch, env);
+    const transcriptBytes = readWorkerTranscriptBytes(transcript, sessionId, host, env);
     const elapsedTriggered = elapsedMs !== null && elapsedMs >= WORKER_METER_ELAPSED_MS;
-    const bytesTriggered = transcriptBytes !== null && transcriptBytes >= SEAT_RESET_SOFT_WARN_BYTES;
+    const bytesTriggered = transcriptBytes !== null && transcriptBytes >= WORKER_METER_TRANSCRIPT_BYTES;
     if (!elapsedTriggered && !bytesTriggered) return { notices: [] };
     const scope = workerMarkerScope(transcript, sessionId, identity.startedAtMs);
     if (scope === null) return { notices: [] };
@@ -351,8 +363,8 @@ function workerMeter(
       warned_at: now.toISOString(),
       session_started_at: startedAtMs === null ? null : new Date(startedAtMs).toISOString(),
       session_id: sessionId || null,
-      delivered_at: relaunch ? null : now.toISOString(),
-      pending_advisory: relaunch ? advisory : null,
+      delivered_at: deliverAtNextPrompt ? null : now.toISOString(),
+      pending_advisory: deliverAtNextPrompt ? advisory : null,
     };
     writeSoftWarnMarkerAt(directory, markerPath, record);
     return { notices: [{ content: advisory }] };
