@@ -316,6 +316,21 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(true);
   });
 
+  test("adds native snapshot descriptors, removes one and sends the other without exposing source paths", async () => {
+    const a={id:"00000000-0000-4000-8000-000000000010",name:"a.png",bytes:10,sha256:"sha256:"+"a".repeat(64)};
+    const b={id:"00000000-0000-4000-8000-000000000011",name:"plan v2.pdf",bytes:20,sha256:"sha256:"+"b".repeat(64)};
+    const app=await open("./Direction.fixture.tsx",{...OPEN,modules:{"repo-harness-native":{"OperatorHost.chooseAttachments":()=>({ok:true,cancelled:false,value:JSON.stringify([a,b])})}}});
+    await app.waitFor("id:pm-attach");await app.press("id:pm-attach");
+    await app.waitFor(`id:pm-remove-attachment-${b.id}`);
+    await app.press(`id:pm-remove-attachment-${a.id}`);
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${a.id}`));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${b.id}`));
+    expect(app.texts().join(" ")).toContain("plan v2.pdf");
+    expect(app.texts().join(" ")).not.toContain("a.png");
+    expect(app.shows(`id:pm-remove-attachment-${b.id}`)).toBe(false);
+  });
+
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
     const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");

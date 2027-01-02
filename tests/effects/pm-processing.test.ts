@@ -66,6 +66,38 @@ test('idle scan makes no discovery; one project FIFO and another independent dri
     expect(ran.filter(id => id === other)).toEqual([other]);
   } finally { release(); await processing.close(); f.store.close(); }
 });
+test('Supervisor wakes current logical Worker mail despite a retired coordinator row, preserving historical receipts', async () => {
+  const f=fixture(), at='2027-01-01T00:00:00.000Z';
+  // The existing v2 database can retain an active historical native assignment.
+  // No fresh orchestrator launch; synthetic stored evidence precedes the logical inbox.
+  const legacy=f.store.registerAssignment({repository_id:f.a.repository_id,thread_id:'orchestrator',role:'orchestrator',
+    assignment_id:randomUUID(),session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
+  const worker=f.store.registerAssignment({repository_id:f.a.repository_id,thread_id:'issue:1',role:'worker',
+    assignment_id:randomUUID(),session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
+  const historical=f.store.insertMessage({message_id:'old-native',sender_assignment_id:worker.assignment_id,sender_session_id:worker.session_id!,
+    recipient:{...legacy,session_id:legacy.session_id!},purpose:'report',body:'historical receipt only',created_at:at});
+  expect(f.store.activatePmInbox(f.a)).toBe(true);
+  const message=f.store.insertPmMessage({message_id:'new-logical',sender:{...worker,session_id:worker.session_id!},
+    repository_id:f.a.repository_id,purpose:'report',body:'current worker report',created_at:at})!;
+  let processing:ReturnType<typeof startPmProcessing>|undefined;
+  const ran:string[]=[];
+  try {
+    expect(f.store.pendingPmInputHeads()).toEqual([{repository_id:f.a.repository_id,repo_key:f.a.repo_key}]);
+    processing=startPmProcessing(f.queue,{},async row=>{
+      const observed=f.store.readPmMailForClaim(f.a,row.request_id,row.attempt_id!,row.payload_sha256);
+      expect(observed?.body).toBe('current worker report');
+      ran.push(row.request_id);
+      return completed;
+    },{locate:f.locate,fallbackMs:10});
+    processing.wake(f.a.repository_id);
+    await wait(()=>f.store.findPmMessage(message.message_id)?.state==='processed');
+    expect(ran).toHaveLength(1);
+    expect(f.store.pendingPmInputHeads()).toEqual([]);
+    expect(f.store.findMessage(historical.message_id)).toEqual(historical);
+    expect(f.store.findActiveAssignment(f.a.repository_id,'orchestrator','orchestrator')?.assignment_id).toBe(legacy.assignment_id);
+  } finally {await processing?.close();f.store.close();}
+});
+
 test('noncooperative driver leaves unknown on bounded close; later result does not settle or replay', async () => {
   const f = fixture();
   let finish!: (result: PmInputSettlement) => void;

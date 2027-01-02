@@ -13,6 +13,8 @@ import { resolveGitCommonDirectory } from '../../src/effects/git/common-director
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { readPmWorkWakeClaims } from '../../src/effects/board/mailbox-service';
+import { recordVerifiedWorkerStart, readLifecycleIndex } from '../../src/effects/board/board-snapshot/lifecycle-index';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeBoard } from '../../src/core/board/board-snapshot/board';
 import type { BoardV1 } from '../../src/core/board/board-contract';
 import board1474 from '../fixtures/board/board-1474.json';
@@ -271,9 +273,10 @@ process.exit(r.status??1);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
     const admitted=await verifiedPmInputScope(a.id,env,signal());
     expect(admitted?.withCurrent(scope=>store.activatePmInbox(scope))).toBe(true);
+    const assignmentId=randomUUID(),sessionId=randomUUID();
     const worker=admitted?.withCurrent(scope=>store.registerAssignment({repository_id:scope.repository_id,
-      role:'worker',thread_id:'issue:1475',assignment_id:randomUUID(),session_id:randomUUID(),host:null,
-      native_session_id:'fixture-native',hc_address:'t2',created_at:new Date().toISOString()},randomUUID()));
+      role:'worker',thread_id:'issue:1475',assignment_id:assignmentId,session_id:sessionId,host:'codex',
+      native_session_id:sessionId,hc_address:'t2',created_at:new Date().toISOString()},randomUUID()));
     expect(worker).not.toBeNull();
     const original=decodeBoard(board1474),pr=original.pull_requests.find(row=>row.number===1491)!;
     if(original.execution.status!=='observed')throw Error('fixture execution');
@@ -284,9 +287,19 @@ process.exit(r.status??1);
         writer_completion:{pr:pr.number,head_sha:pr.head_sha,branch:pr.head_ref}}:item),
       pull_requests:original.pull_requests.map(row=>row.number===1491?{...row,url:`https://github.com/${github}/pull/${row.number}`}:row),
       execution:{status:'observed',terminals:original.execution.terminals.map(row=>row.address==='t2'?{
-        ...row,seat_status:'observed',seat:'worker-a',issue:1475,pr:pr.number,branch:pr.head_ref,state:'live'}:row)}};
-    const claims=(repositoryId='101',root=a.path)=>readPmWorkWakeClaims(store,display,a.id,repositoryId,root,observedBoard,signal(),()=>false);
+        ...row,seat_status:'observed',seat:'worker-a',issue:1475,pr:null,branch:pr.head_ref,state:'live'}:row)}};
+    const claims=(repositoryId='101',root=a.path)=>readPmWorkWakeClaims(store,display,a.id,repositoryId,root,observedBoard,signal(),()=>false,env);
     expect(await claims()).toEqual([claim]);
+    expect(readLifecycleIndex(101,env)).toBeNull();
+    const receipt=sha256Prefixed('worker-start:'+assignmentId);
+    expect(recordVerifiedWorkerStart(101,{kind:'seat.lifecycle',phase:'started',seat:'worker-a',terminal:null,issues:[1475],pr:null,model:null,duration_ms:null,transcript_path:null,start_receipt:{id:receipt,runtime:'codex'}},env,new Date(Date.parse(observedBoard.observed_at)-1000))).toBe('recorded');
+    const wrongBranch:BoardV1={...observedBoard,execution:{status:'observed',terminals:observedBoard.execution.status==='observed'
+      ?observedBoard.execution.terminals.map(row=>row.address==='t2'?{...row,branch:'another-branch'}:row):[]}};
+    expect(await readPmWorkWakeClaims(store,display,a.id,'101',a.path,wrongBranch,signal(),()=>false,env)).toEqual([]);
+    expect(readLifecycleIndex(101,env)).toMatchObject([{phase:'started',pr:null}]);
+    expect(await claims()).toEqual([claim]);
+    expect(await claims()).toEqual([claim]);
+    expect(readLifecycleIndex(101,env)).toMatchObject([{phase:'started',pr:null},{phase:'linked',pr:1491,start_receipt:{id:receipt}}]);
     // Production wake path still requires write access for this exact live claim.
     const wakeReader = createPmWakeScopeReader(env);
     expect(unregisterTestRepo(a.path, {env})).toBe(true);

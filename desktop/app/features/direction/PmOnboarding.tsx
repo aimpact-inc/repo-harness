@@ -46,9 +46,11 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   const newProject=signal(false), completedProject=signal<string|null>(null), saving=signal(false), picked=signal<PmBrainChoice|null>(null);
   const settled=signal(false), own=signal<{readonly id:string;readonly pm:boolean}|null>(null);
   let live=true, sequence=0, pending:Pending|null=null;
+  let environmentReturn:{readonly host:Host;readonly repo:string}|null=null;
   /** The agents of this computer are the same for each project, so one look is enough. */
   let looked=false;
   const workspace=()=>props.store.location().workspace;
+  const guidedWorkspace=()=>["home","pm","chat","board"].includes(workspace())&&props.store.code()===null;
   const saveCheckpoint=async(value:Checkpoint|null)=>{await Storage.setItem(CHECKPOINT,value?JSON.stringify(value):"").catch(()=>{});};
 
   cleanup(()=>{live=false;sequence++;});
@@ -83,6 +85,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   let loaded:Host|null=null;
   const initialize=(host:Host)=>{
     loaded=host;
+    environmentReturn=null;
     saving.set(false);picked.set(null);busy.set(false);failed.set(false);repo.set(null);newProject.set(false);completedProject.set(null);seats.set(null);discovery.set(null);done.set(false);pending=null;
     settled.set(false);own.set(null);looked=false;
     const attempt=++sequence;
@@ -129,8 +132,31 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   // The open project is the answer, and a press on another one in the sidebar is the same answer as its card.
   effect(()=>{
     const open=start();
-    untracked(()=>{if(open!==null&&!(open===repo()&&looked)&&!pending&&!busy())ask(open);});
+    untracked(()=>{
+      // The explicit Environment return owns this same-project inventory refresh.
+      if(open!==null&&environmentReturn?.repo===open&&environmentReturn.host===props.host())return;
+      if(open!==null&&!(open===repo()&&looked)&&!pending&&!busy())ask(open);
+    });
   });
+  // Environment may have installed or repaired a native runtime. Re-observe
+  // only the same project's inventory on return; never choose a brain or
+  // replay an unresolved write merely because a page changed.
+  effect(()=>{
+    const host=props.host(),id=repo(),guided=guidedWorkspace(),working=busy(),open=openProject();
+    if(!environmentReturn)return;
+    if(host!==environmentReturn.host||id!==environmentReturn.repo||deferred()!==false||done()){
+      environmentReturn=null;return;
+    }
+    if(!guided||working)return;
+    environmentReturn=null;
+    if(open!==null&&open!==id)return;
+    if(id&&!pending&&seats()===null&&discovery()?.brain===null)void choose(id);
+  });
+  const openEnvironment=()=>{
+    const id=repo(),host=props.host();
+    if(host&&id&&!pending&&seats()===null&&discovery()?.brain===null)environmentReturn={host,repo:id};
+    props.store.navigate({workspace:"environment",module:null,item:null});
+  };
   const pick=(id:string)=>{
     if(busy()||pending)return;
     const known=start()===id;
@@ -192,7 +218,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   const visible=()=>{
     const at=workspace(),seen=discovery();
     if(done()||deferred()!==false||registered()===null||props.store.code()!==null)return false;
-    if(at!=="home"&&at!=="pm"&&at!=="chat"&&at!=="board")return false;
+    if(!guidedWorkspace())return false;
     if(seats()!==null)return true;
     // Without the first read nobody knows that a PM is missing, so only the PM's own pages say that it failed.
     if(seen===null)return failed()&&(at==="pm"||at==="chat");
@@ -283,7 +309,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
                 <Button testID="pm-onboard-brain-use" size="lg" loading={saving()} disabled={busy()} onPress={()=>void apply(answer()!)}>{t("pm.onboard.useBrain",{name:agentName(answer()!.harness)})}</Button>
               </If>
               <If when={nobody()}>
-                <Button testID="pm-onboard-environment" size="lg" onPress={()=>props.store.navigate({workspace:"environment",module:null,item:null})}>{t("pm.onboard.toEnvironment")}</Button>
+                <Button testID="pm-onboard-environment" size="lg" onPress={openEnvironment}>{t("pm.onboard.toEnvironment")}</Button>
                 <Button testID="pm-onboard-look-again" size="sm" variant="ghost" onPress={()=>void choose(repo()!)}>{t("pm.onboard.retry")}</Button>
               </If>
               {trouble()}

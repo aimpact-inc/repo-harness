@@ -6,7 +6,7 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { campus as colors } from "../../theme/campus";
 import { Button } from "../../ui";
 import type { BoardRepositoryOption } from "./board-api";
-import type { DayRead } from "./day-api";
+import { recordedCoverageWords, type DayRead } from "./day-api";
 import { drawCampus, type CampusHit } from "./campus-draw";
 import { type Point } from "./campus-layout";
 import { campusProjection, stationOf, type CampusRepo } from "./campus-model";
@@ -31,6 +31,7 @@ function status(repo: CampusRepo) {
   if (repo.blocked) label.push(t("campus.blocked", { count: repo.blocked }));
   if (repo.active) label.push(t("campus.tasks", { count: repo.active }));
   label.push(t("campus.merged", { count: repo.merged }));
+  label.push(recordedCoverageWords(read.day));
   return [...new Set(label)].join(" · ");
 }
 

@@ -23,9 +23,12 @@ function coverage(value: unknown): BoardDayV1['coverage'] {
     return { status: 'unmeasurable', reason: d.oneOf(v.reason, ['day_not_finished', 'truncated', 'no_merges'], 'coverage reason') };
   }
   const v = d.obj(value, ['status', 'merged', 'github_facts', 'work_start', 'complete'], 'coverage');
+  const work_start = d.nullable(v.work_start, x => d.count(x, 'starts'));
+  const complete = d.nullable(v.complete, x => d.count(x, 'complete'));
+  if ((work_start === null) !== (complete === null)) throw new Error('board day invalid: inconsistent writer coverage');
   return {
     status: d.oneOf(v.status, ['measured'], 'coverage status'), merged: d.count(v.merged, 'merged'), github_facts: d.count(v.github_facts, 'facts'),
-    work_start: d.count(v.work_start, 'starts'), complete: d.count(v.complete, 'complete'),
+    work_start, complete,
   };
 }
 

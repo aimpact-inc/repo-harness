@@ -39,19 +39,36 @@ test("project selection precedes runtime discovery; real explicit nonpreferred m
   await app.waitFor("id:pm-onboard-seats-skip");
   await app.press("id:pm-onboard-seats-skip");
   await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
+  await app.waitFor("id:pm-onboard-connectors");
+  await app.press("id:pm-onboard-connectors");
+  await app.waitUntil(()=>app.texts("id:onboard-route").includes("tools")&&app.texts("id:onboard-route-item").includes("connectors"));
   expect(calls.filter(c=>c.path===PATH+"/apply").length).toBe(1);
   expect(calls.filter(c=>c.path===PATH+"/read"&&c.body.discover_brains===true).length).toBe(1);
 });
-test("no installed runtime offers Environment without configuring or blocking the app",async()=>{
-  let writes=0;
+test("no installed runtime offers Environment; returning refreshes choices for the same project without writing",async()=>{
+  let writes=0,reads=0,installed=false;
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
-    "OperatorHost.postWrite":(path:string)=>{if(path.endsWith("/pm-configuration/read"))return noPm;if(path!==PATH+"/read")writes++;return ok({revision:"absent",brain:null,choices:[],runtimes:[]});},
+    "OperatorHost.postWrite":(path:string,body:string)=>{
+      if(path.endsWith("/pm-configuration/read"))return noPm;
+      if(path!==PATH+"/read")writes++;
+      const discovering=JSON.parse(body).discover_brains===true;
+      if(discovering)reads++;
+      return ok({revision:"absent",brain:null,choices:discovering&&installed?choices:[],
+        runtimes:discovering&&installed?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+    },
   }}});
   await app.waitFor("id:pm-onboard-project-"+FIRST);
   await app.press("id:pm-onboard-project-"+FIRST);
   await app.waitFor("id:pm-onboard-environment");
+  expect(reads).toBe(1);
   await app.press("id:pm-onboard-environment");
   await app.waitUntil(()=>app.texts("id:onboard-route").includes("environment"));
+  installed=true;
+  await app.press("id:pm-onboard-return-fixture");
+  await app.waitFor("id:pm-onboard-brain-claude");
+  expect(reads).toBe(2);
+  expect(app.shows("id:pm-onboard-project-"+FIRST)).toBe(false);
+  expect(app.shows("id:pm-onboard-brain-use")).toBe(true);
   expect(writes).toBe(0);
 });
 test("existing local default leaves every project unchanged",async()=>{

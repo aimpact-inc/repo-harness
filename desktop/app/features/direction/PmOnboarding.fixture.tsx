@@ -23,6 +23,7 @@ mount(()=>{
   return <View class="flex-1 bg-background p-4">
     <View class="flex-row flex-wrap">
       <Button testID="pm-onboard-restart-fixture" onPress={()=>{connected.set("");epoch.update(n=>n+1);}}>Restart fixture</Button>
+      <Button testID="pm-onboard-return-fixture" onPress={()=>navigate({workspace:"home",module:null,item:null})}>Return to conversation</Button>
       <Button testID="pm-onboard-host-fixture" onPress={()=>host.set({origin:host().origin})}>Change host epoch</Button>
       <Button testID="pm-onboard-many-fixture" onPress={()=>many.set(true)}>Many projects</Button>
       <Button testID="pm-onboard-open-first-fixture" onPress={()=>open.set(FIRST)}>Open first</Button>
@@ -31,9 +32,10 @@ mount(()=>{
     <Each of={[epoch()]} key={value=>value}>{()=><PmOnboarding host={host} home={null} onShown={shown.set}
       store={{...store,repositories:()=>registry().repositories,registryObservation:registry,location,navigate,
         selectedRepoId:()=>open()??store.selectedRepoId(),openProjectPm:id=>open.set(id)}}
-      onReady={id=>connected.set(id)}/>}</Each>
+      onReady={id=>{connected.set(id);open.set(id);}}/>}</Each>
     <Text class="text-foreground" testID="onboard-connected">{connected()}</Text>
     <Text class="text-foreground" testID="onboard-route">{location().workspace}</Text>
+    <Text class="text-foreground" testID="onboard-route-item">{location().item??""}</Text>
     <Text class="text-foreground" testID="onboard-shown">{String(shown())}</Text>
   </View>;
 });
