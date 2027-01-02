@@ -31,7 +31,7 @@ interface QuestionFailure {
 
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ask_card_choice_invalid: "questions.refused.choice",
-  ask_card_out_of_scope: "questions.refused.window",
+  ask_card_out_of_scope: "questions.refused.owner",
   ask_question_not_found: "questions.refused.gone",
 };
 

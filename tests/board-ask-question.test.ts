@@ -190,7 +190,6 @@ function baseQuestion(boundary: QuestionBoundaryV1 = 'ordinary'): AskQuestionV1 
 interface FakeMailbox extends AskQuestionMailboxPortV1 {
   readonly sends: Array<{ readonly message_id: string; readonly body: string }>;
   readonly voids: Array<{ readonly message_id: string }>;
-  readonly acks: Array<{ readonly message_id: string }>;
   sendResult: ReturnType<AskQuestionMailboxPortV1['send']>;
   voidResult: ReturnType<AskQuestionMailboxPortV1['voidRequest']>;
   message: { readonly status: 'observed'; readonly state: MailboxMessageState } | { readonly status: 'absent' } | { readonly status: 'unknown' };
@@ -200,7 +199,6 @@ function fakeMailbox(): FakeMailbox {
   const state: FakeMailbox = {
     sends: [],
     voids: [],
-    acks: [],
     sendResult: { status: 'ok', message_state: 'queued' },
     voidResult: { status: 'ok', message_state: 'superseded' },
     message: { status: 'observed', state: 'queued' },
@@ -211,10 +209,6 @@ function fakeMailbox(): FakeMailbox {
     voidRequest(input) {
       state.voids.push({ message_id: input.message_id });
       return state.voidResult;
-    },
-    acknowledgeRequest(input) {
-      state.acks.push({ message_id: input.message_id });
-      return { status: 'ok', message_state: 'acknowledged' };
     },
     callerThread() {
       return { status: 'ok', repository_id: '42', thread_id: 'issue:9', role: 'worker' };
@@ -430,7 +424,7 @@ describe('durable ask question store', () => {
       message = error instanceof Error ? error.message : '';
     }
     expect(code).toBe('ask_card_out_of_scope');
-    expect(message).toContain('orchestrator pane');
+    expect(message).toContain('historical question again in the project PM');
     expect(() => answerAskQuestionFromCard({ question_id: 'q-release', choice_id: 'yes', env, mailbox: null }))
       .toThrow(AskQuestionError);
     const stored = readAskQuestionStore(env).store.questions[0];
@@ -439,20 +433,24 @@ describe('durable ask question store', () => {
     expect(stored?.answer).toBeNull();
     expect(mailbox.voids).toHaveLength(0);
 
-    const answered = answerAskQuestionInPane({
-      question_id: 'q-release',
-      answer: 'ship it',
-      seat_role: 'orchestrator',
-      thread_id: 'issue:9',
-      env,
-      mailbox,
-    });
-    expect(answered.outcome).toBe('answered');
-    expect(answered.question.answer?.value).toBe('ship it');
-    expect(mailbox.acks).toEqual([{ message_id: 'ask:q-release' }]);
-    mailbox.message = { status: 'observed', state: 'acknowledged' };
-    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
-    expect(mailbox.voids).toHaveLength(0);
+    for (const seat_role of ['worker','orchestrator'] as const) {
+      expect(() => answerAskQuestionInPane({question_id:'q-release',answer:'ship it',seat_role,thread_id:'issue:9',env,mailbox}))
+        .toThrow(AskQuestionError);
+    }
+    expect(readAskQuestionStore(env).store.questions[0]).toEqual(before);
+    expect(mailbox.voids).toEqual([]);
+  });
+
+  test('a retired native pane cannot settle an ordinary question; the actual asking worker still can', () => {
+    const env=tempEnv(),mailbox=fakeMailbox();
+    const question=openAskQuestion({question_id:'q-own',boundary:'ordinary',question:'Which path?',choices:CHOICES,repository_id:'42',env,mailbox});
+    const input={question_id:question.question_id,answer:'left',thread_id:'issue:9',env,mailbox};
+    expect(()=>answerAskQuestionInPane({...input,seat_role:'orchestrator'})).toThrow(AskQuestionError);
+    expect(readAskQuestionStore(env).store.questions[0]).toEqual(question);
+    expect(mailbox.voids).toEqual([]);
+    expect(answerAskQuestionInPane({...input,seat_role:'worker'}).outcome).toBe('answered');
+    expect(readAskQuestionStore(env).store.questions[0]?.answer?.value).toBe('left');
+    expect(mailbox.voids).toEqual([{message_id:'ask:q-own'}]);
   });
 
   test('card answer service accepts an ordinary choice and voids the mailbox request', () => {
@@ -1088,10 +1086,10 @@ describe('production mailbox port', () => {
     const workerAnswer = answerAskQuestionInPane({ ...answer, mailbox, question_id: 'lost', seat_role: 'worker' });
     expect(workerAnswer.voided).toBe(false);
     takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(orchestrator.key) });
-    const ownerAnswer = answerAskQuestionInPane({
+    expect(() => answerAskQuestionInPane({
       ...answer, mailbox: mailboxClientAskQuestionPort(env), question_id: 'conflict', seat_role: 'orchestrator',
-    });
-    expect(ownerAnswer.voided).toBe(false);
+    })).toThrow(AskQuestionError);
+    expect(readAskQuestionStore(env).store.questions.find(question => question.question_id === 'conflict')?.state).toBe('open');
     expect((await rpcOk(socketPath, String(orchestrator.key), { op: 'list_inbox' })).messages).toHaveLength(3);
   });
 

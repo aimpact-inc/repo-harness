@@ -347,7 +347,6 @@ test('actual ask command and logical service recover exact lost receipt without 
         } catch { return {status:'unknown'}; }
       },
       voidRequest(){ throw new Error('logical mail must not be voided'); },
-      acknowledgeRequest(){ throw new Error('logical mail must not be acknowledged'); },
     };
     let stdout='', stderr='';
     const ask=async(text:string,boundary='ordinary')=>{
@@ -415,7 +414,7 @@ test('one exact PM answer and separate restricted owner decision survive worker 
       callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
       send({question,message_id,body}) {const msg=sendPmMessage(store,{kind:'seat',seat:worker},
         {repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:msg.state};},
-      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');}
     };
     const ask=(question_id:string,boundary:'ordinary'|'release')=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',
       repository_id:'101',question:'Choose?',boundary,choices:[{id:'yes',label:'Yes'},{id:'no',label:'No'}]});
@@ -550,7 +549,7 @@ test('only canonical running ask admission sets immutable question identity; ord
         expect(()=>send({...fields,body:'different'})).toThrow('mail_pm_question_unverified');
         const result=send(fields);expect(result.question_id).toBe(question.question_id);return {status:'ok',message_state:result.state};
       },
-      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');}
     };
     const ask=(question_id:string)=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',repository_id:'101',question:'Choose?',boundary:'release',choices:[{id:'yes',label:'Yes'}]});
     const question=ask('actual'), exact=saved!;
