@@ -15,7 +15,7 @@ import { decodePmThreadView, decodePmInputReceipt } from '../../src/core/board/p
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { migrateOwnerRegistrations, registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 
 const signals = () => new AbortController().signal;
@@ -57,11 +57,18 @@ const expectCode = async (work: Promise<unknown>, code: PmConfigurationError['co
   catch (error) { expect((error as PmConfigurationError).code).toBe(code); }
 };
 
-test.skipIf(process.platform === 'win32')('explicit local-only PM config and durable typed conversation bind a real registered checkout without origin or gh login', async () => {
+for (const migrated of [false,true]) test.skipIf(process.platform === 'win32')(`explicit local-only PM config and durable typed conversation bind a real registered checkout without origin or gh login (existing owner migration=${migrated})`, async () => {
   const f = fixture();
   const store = new MailboxStore(':memory:');
   try {
     gitExecFileSync(['-C', f.path, 'remote', 'remove', 'origin'], { env: f.env });
+    if (migrated) {
+      // Present-day v1 registration created under the old implicit default.
+      // No new user permission, provider login, extra schema or legacy runtime.
+      expect(setRepoHarnessAccessMode(f.path, 'read_only', { env: f.env }).registered).toBe(true);
+      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([f.registration]);
+      expect(migrateOwnerRegistrations({ env: f.env })).toEqual([]);
+    }
     await expectCode(f.read(), 'project_unverified');
     expect(readFileSync(f.calls, 'utf8')).toBe('');
     const initial = await readProjectPmSettings(f.registration, f.env, signals(), true);

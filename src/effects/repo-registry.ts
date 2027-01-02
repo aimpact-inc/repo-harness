@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { retryWindowsSharingRace } from "./atomic-append";
 import { SHA256_PREFIXED_PATTERN } from "../core/evidence/sha256-pattern";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
 import { basename, dirname, join, resolve, sep } from "path";
 import {
   acquireExclusiveDirectoryLock,
@@ -90,12 +90,9 @@ export interface RepoHarnessRegistrySnapshot {
 }
 
 /**
- * The normal registry reader predates the fleet projection and intentionally
- * turns a malformed optional registry into an empty list for legacy callers.
- * Fleet enumeration is an authority boundary instead: silently treating bad
- * authorization bytes as zero repositories would make a successful board
- * indistinguishable from a lost registry.  Keep that stricter policy here,
- * beside the only registry parser, rather than teaching fleet a second parser.
+ * The canonical registry decoder is used by all writers and authoritative
+ * enumeration. Optional contextual lookups may report no match when the list
+ * cannot be read, but never synthesize an owner, timestamp, mode or identity.
  */
 export type RepoHarnessRegistryStrictErrorCode =
   | 'fleet_registry_unavailable'
@@ -233,56 +230,13 @@ export function repoHarnessCheckoutRejection(
   return { reason: "not_primary_checkout", message: linkedWorktreeMessage(repoRoot, commonDir, env) };
 }
 
-function normalizeSource(value: unknown): RepoHarnessRegistrySource {
-  return value === "adopt" || value === "init" || value === "mcp-setup" || value === "manual" || value === "discovery" // "adopt" persisted legacy source; see RepoHarnessRegistrySource
-    ? value
-    : "manual";
-}
-
-function normalizeAccessMode(value: unknown): RepoHarnessAccessMode {
-  return value === "read_write" ? "read_write" : "read_only";
-}
-
-function normalizeTimestamp(value: unknown, fallback: string): string {
-  return typeof value === "string" && value.trim().length > 0 ? value : fallback;
-}
-
+/** Every writer uses the one current registry decoder. Never repair unknown
+ * historical bytes into a newly-authorized Owner row during ordinary work. */
 function readRegistryFile(path: string): RepoHarnessRegistryFile {
-  if (!existsSync(path)) return { version: 1, authorizationRevision: 0, repos: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf-8")) as {
-      version?: unknown;
-      repos?: unknown;
-    };
-    if (parsed.version !== undefined && parsed.version !== 1) return { version: 1, authorizationRevision: 0, repos: [] };
-    if (!Array.isArray(parsed.repos)) return { version: 1, authorizationRevision: 0, repos: [] };
-    const now = new Date().toISOString();
-    const repos = parsed.repos
-      .filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry))
-      .map((entry): RepoHarnessRegisteredRepo | null => {
-        const rawPath = typeof entry.path === "string" ? entry.path.trim() : "";
-        if (!rawPath) return null;
-        const canonicalPath = canonicalRepoPath(rawPath);
-        return {
-          id: typeof entry.id === "string" && entry.id.trim() ? entry.id : repoHarnessRepoIdFor(canonicalPath),
-          path: canonicalPath,
-          accessMode: normalizeAccessMode(entry.accessMode),
-          source: normalizeSource(entry.source),
-          registeredAt: normalizeTimestamp(entry.registeredAt, now),
-          lastSeenAt: normalizeTimestamp(entry.lastSeenAt, now),
-          ...panePrefixOf(entry),
-        };
-      })
-      .filter((entry): entry is RepoHarnessRegisteredRepo => entry !== null);
-    const authorizationRevision = typeof (parsed as { authorizationRevision?: unknown }).authorizationRevision === 'number'
-      && Number.isInteger((parsed as { authorizationRevision: number }).authorizationRevision)
-      && (parsed as { authorizationRevision: number }).authorizationRevision >= 0
-      ? (parsed as { authorizationRevision: number }).authorizationRevision
-      : 0;
-    return { version: 1, authorizationRevision, repos };
-  } catch {
-    return { version: 1, authorizationRevision: 0, repos: [] };
-  }
+  const snapshot = readStrictRegistryFile(path, {
+    registryError, canonicalRepoPath, repoHarnessRepoIdFor, panePrefixOf,
+  });
+  return { version: 1, authorizationRevision: snapshot.authorizationRevision, repos: snapshot.repos };
 }
 
 function dedupeRepos(repos: readonly RepoHarnessRegisteredRepo[]): RepoHarnessRegisteredRepo[] {
@@ -400,7 +354,15 @@ export function readRepoHarnessRegistrySnapshot(opts: {
   readonly adoptedOnly?: boolean;
 } = {}): RepoHarnessRegistrySnapshot {
   const registryPath = repoHarnessRegisteredReposPath(opts.env);
-  const registry = readRegistryFile(registryPath);
+  // These are optional contextual lookups, not a successful registry listing.
+  // The desktop's authoritative listing uses the strict snapshot and exposes
+  // an unavailable state. A missing context must not prevent the app starting.
+  let registry: RepoHarnessRegistryFile;
+  try { registry = readRegistryFile(registryPath); }
+  catch (error) {
+    if (!(error instanceof RepoHarnessRegistryStrictError)) throw error;
+    return Object.freeze({ registryPath, authorizationRevision: 0, repos: Object.freeze([]) });
+  }
   const repos = dedupeRepos(registry.repos).filter((repo) => (
     opts.adoptedOnly !== true || isRepoHarnessAdoptedPath(repo.path)
   ));
@@ -426,7 +388,7 @@ export function registeredRootReadable(repo: RepoHarnessRegisteredRepo): boolean
 }
 
 /**
- * Read every authorized row once without the legacy empty-registry fallback.
+ * Read every authorized row once for a real authority listing.
  * This does not touch repository paths: a missing or unsafe individual root
  * is a repository-local fleet result, while malformed enumeration authority is
  * fatal before a collector can claim it saw all authorized repositories.
@@ -497,7 +459,7 @@ export function applyRepoHarnessRegistryBatch(
       const rejection = repoHarnessCheckoutRejection(entry.repoRoot, opts.env);
       if (rejection) throw new Error(rejection.message);
     }
-    const registry = opts.recordChanges ? readRepoHarnessRegistryStrictSnapshot({ env: opts.env }) : readRegistryFile(registryPath);
+    const registry = readRegistryFile(registryPath);
     const now = new Date().toISOString();
     let repos = dedupeRepos(registry.repos);
     let accessChanged = false;
@@ -564,7 +526,7 @@ export function registerRepoHarnessRepo(
 
   return withRegistryMutationLock(registryPath, () => {
     const now = new Date().toISOString();
-    const registry = ownerRegistration(source, opts.env) ? readRepoHarnessRegistryStrictSnapshot({ env: opts.env }) : readRegistryFile(registryPath);
+    const registry = readRegistryFile(registryPath);
     const existing = dedupeRepos(registry.repos);
     const previous = existing.find((repo) => repo.path === canonical);
     // A seat cannot establish a new Owner registration; do not leave a row that

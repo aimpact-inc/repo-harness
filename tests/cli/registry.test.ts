@@ -145,7 +145,7 @@ describe('repo registration persistence', () => {
     }
   });
 
-  test('registry writers replace a persisted non-derived id with the canonical derived id', () => {
+  test('registry writers do not synthesize ownership from malformed persisted identities', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-id-write-'));
     const home = join(fixtureRoot, 'home');
     const repo = join(fixtureRoot, 'repo');
@@ -167,12 +167,16 @@ describe('repo registration persistence', () => {
         }],
       })}\n`);
 
-      applyRepoHarnessRegistryBatch([{ repoRoot: repo, source: 'manual', accessMode: 'read_write' }], { env });
-      const persisted = JSON.parse(readFileSync(join(home, 'registered-repos.json'), 'utf-8')) as {
-        repos: Array<{ id: string; path: string }>;
-      };
-      expect(persisted.repos).toEqual([{ id: repoHarnessRepoIdFor(realpathSync(repo)), path: realpathSync(repo) }].map((expected) => expect.objectContaining(expected)));
-      expect(readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false }).repos[0].id).toBe(repoHarnessRepoIdFor(realpathSync(repo)));
+      const registryPath = join(home, 'registered-repos.json');
+      const before = readFileSync(registryPath);
+      expect(() => applyRepoHarnessRegistryBatch([{ repoRoot: repo, source: 'manual', accessMode: 'read_write' }], { env })).toThrow(RepoHarnessRegistryStrictError);
+      expect(() => registerRepoHarnessRepo(repo, 'manual', { env })).toThrow(RepoHarnessRegistryStrictError);
+      expect(() => setRepoHarnessPanePrefix(repo, 'rh', { env })).toThrow(RepoHarnessRegistryStrictError);
+      expect(readFileSync(registryPath)).toEqual(before);
+      // Optional consumers still work without a registry context, but no
+      // malformed row is exposed as registered, and authoritative read fails.
+      expect(readRegisteredRepoHarnessRepos({ env })).toEqual([]);
+      expect(() => readRepoHarnessRegistryStrictSnapshot({ env })).toThrow(RepoHarnessRegistryStrictError);
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
@@ -481,10 +485,10 @@ describe('repo registration persistence', () => {
     }
   }, 30_000);
 
-  test('reads legacy "adopt" source registry entries without error or data loss', () => {
+  test('keeps valid current registered projects with historical adopt provenance', () => {
     // The "adopt" CLI command is retired and no longer writes this source value, but
     // registries already on disk from before the rename still hold entries with it.
-    // normalizeSource() must keep accepting and round-tripping it read-only.
+    // The provenance is historical; the current authority row itself must remain valid.
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-legacy-source-'));
     const home = join(fixtureRoot, 'home');
     const env = { ...process.env, REPO_HARNESS_HOME: home };
@@ -498,8 +502,8 @@ describe('repo registration persistence', () => {
         authorizationRevision: 0,
         repos: [
           {
-            id: 'repo_legacy0000000',
-            path: legacyRepo,
+            id: repoHarnessRepoIdFor(realpathSync(legacyRepo)),
+            path: realpathSync(legacyRepo),
             accessMode: 'read_only',
             source: 'adopt',
             registeredAt: '2026-01-01T00:00:00.000Z',
