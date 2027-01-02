@@ -10,6 +10,7 @@ import { FEATURE_LABEL_PREFIX, findFeature } from "@rh/core/operator/feature-tre
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
 import type { OperatorWriteFailure } from "../../api/write-result";
+import { BrandMark } from "../../components/BrandMark";
 import { CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -86,12 +87,12 @@ function ResultItem(props: { readonly result: PmResult; readonly facts: WorkFact
   );
 }
 
-/** What the PM said, and what came of it on a line under it. */
+/** What the PM said, and what came of it on a line under it. The PM shows as the carrot, whose 9 × 12 cells take 2pt each. */
 function Answer(props: { readonly references: readonly string[]; readonly facts: WorkFacts; readonly children?: JSX.Element; readonly testID?: string }) {
   return (
     <ThreadItem
       testID={props.testID}
-      icon={<Icon name="bot" class="size-5 text-muted-foreground" />}
+      icon={<BrandMark class="h-6 w-4.5" />}
       results={pmResults(props.references)}
       resultKey={(result) => result.key}
       result={(result) => <ResultItem result={result()} facts={props.facts} />}
