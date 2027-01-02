@@ -37,10 +37,44 @@ export const OPERATOR_WHITEBOARD_GOAL_ROUTE = new RegExp(String.raw`${REPOSITORY
 export const pmChatPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/pm-chat`;
 export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/direction/goal`;
 
-export const PM_CHAT_TOOLS = [
-  'read_board', 'read_bbs', 'read_resources', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift', 'read_feature_tree', 'propose_feature_tree',
-  'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request',
-] as const;
+/** One ordered registry for the shared PM tools. Exposure is not a write
+ * grant: handlers still verify the running attempt, exact source and effect. */
+export const PM_CHAT_TOOL_REGISTRY = {
+  read_board:              { kind: 'read', scope: 'shared' },
+  read_bbs:                { kind: 'read', scope: 'shared' },
+  read_resources:          { kind: 'read', scope: 'continuation' },
+  change_board:            { kind: 'board', scope: 'board' },
+  read_issue:              { kind: 'read', scope: 'shared' },
+  search_issues:           { kind: 'read', scope: 'shared' },
+  list_documents:          { kind: 'read', scope: 'shared' },
+  read_document:           { kind: 'read', scope: 'shared' },
+  read_guide:              { kind: 'read', scope: 'shared' },
+  read_architecture:       { kind: 'read', scope: 'shared' },
+  read_architecture_drift: { kind: 'read', scope: 'shared' },
+  read_feature_tree:       { kind: 'read', scope: 'shared' },
+  propose_feature_tree:    { kind: 'proposal', scope: 'ordinary' },
+  create_issue:            { kind: 'dispatch', scope: 'ordinary' },
+  change_issue:            { kind: 'dispatch', scope: 'ordinary' },
+  dispatch_issue:          { kind: 'dispatch', scope: 'ordinary' },
+  stop_work:               { kind: 'dispatch', scope: 'ordinary' },
+  review_pull_request:     { kind: 'dispatch', scope: 'continuation' },
+} as const satisfies Record<string, { kind: 'read' | 'board' | 'proposal' | 'dispatch'; scope: 'shared' | 'board' | 'ordinary' | 'continuation' }>;
+
+export type PmChatToolName = keyof typeof PM_CHAT_TOOL_REGISTRY;
+export type PmDispatchToolName = { [Name in PmChatToolName]: typeof PM_CHAT_TOOL_REGISTRY[Name]['kind'] extends 'dispatch' ? Name : never }[PmChatToolName];
+export const PM_CHAT_TOOLS: readonly PmChatToolName[] = Object.freeze(Object.keys(PM_CHAT_TOOL_REGISTRY) as PmChatToolName[]);
+
+export type PmChatToolScope = 'ordinary' | 'goal' | 'recovery' | 'background' | 'continuation';
+export function pmChatToolAvailable(name: PmChatToolName, turn: PmChatToolScope): boolean {
+  const { scope } = PM_CHAT_TOOL_REGISTRY[name];
+  switch (turn) {
+    case 'ordinary': return true;
+    case 'goal': return scope === 'shared';
+    case 'recovery':
+    case 'background': return scope === 'shared' || scope === 'board';
+    case 'continuation': return scope === 'shared' || scope === 'board' || scope === 'continuation';
+  }
+}
 
 /** Progressive disclosure of existing packaged guidance, not a parallel guide or memory system. */
 export const PM_GUIDE_INDEX = {
