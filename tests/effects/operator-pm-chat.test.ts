@@ -323,7 +323,7 @@ test('explicit work_contract reads through 21 actual provider pages and reuses t
   });
   h.github.extra = argv => {
     const path = argv[3] ?? '';
-    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 2101, body: 'Goal.' };
+    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 2101, parent_url: null, body: 'Goal.' };
     if (!path.startsWith('repos/owner/repo/issues/7/comments')) return null;
     const page = Number(/page=(\d+)$/u.exec(path)?.[1]);
     expect(path).toContain('per_page=100');
@@ -348,12 +348,58 @@ test('work_contract reports a partial provider failure without inventing a brief
   const h = await start(async ({ call }) => { result=(await call('read_issue',{number:7,work_contract:true})).text; return 'done'; });
   h.github.extra = argv => {
     const path=argv[3]??'';
-    if(path==='repos/owner/repo/issues/7')return{number:7,comments:101,body:'Goal.'};
+    if(path==='repos/owner/repo/issues/7')return{number:7,comments:101,parent_url:null,body:'Goal.'};
     if(path.includes('per_page=100&page=2'))return[{url:'https://github.com/owner/repo/issues/7#issuecomment-101',created_at:'2026-12-31T06:00:00Z',author_association:'OWNER',body:'Evidence'}];
     return null;
   };
   await h.say('Read the actual contract.');
   expect(JSON.parse(result)).toMatchObject({observed_work_contract:{status:'partial',reason:'page_unavailable',instruction:null,work_intent:null}});
+});
+
+test('explicit PM work contract reads the verified parent and unclosed sibling scope, preserving the child confirmation', async () => {
+  let result = '';
+  const calls:string[]=[];
+  const h=await start(async({call})=>{ result=(await call('read_issue',{number:7,work_contract:true})).text; return 'done'; });
+  const parent_url='https://api.github.com/repos/owner/repo/issues/5';
+  const raw=(number:number,comments:number,parent:string|null,total:number,repository='owner/repo')=>({number,comments,parent_issue_url:parent,
+    repository_url:`https://api.github.com/repos/${repository}`,html_url:`https://github.com/${repository}/issues/${number}`,state:'open',title:'Issue '+number,body:'Goal.',labels:[],milestone:null,
+    issue_dependencies_summary:{total_blocked_by:0},sub_issues_summary:{total}});
+  const comment=(number:number,id:number,body:string)=>({url:`https://github.com/owner/repo/issues/${number}#issuecomment-${id}`,created_at:'2027-01-02T00:00:00Z',author_association:'OWNER',body});
+  const change=(intent:string,modules:string)=>`repo-harness scope change\nRe: coordinator decision\nChanged: target\nWork intent: ${intent}\nModules: ${modules}\nWhy: Owner decision\nAffects: #7`;
+  const parentScope=comment(5,20,change('performance','cap.parent'));
+  const siblingScope=comment(8,30,change('refactor','cap.current'));
+  const confirm=comment(7,31,`repo-harness scope change confirmed\nRe: ${siblingScope.url}`);
+  h.github.extra=argv=>{
+    const path=argv[3]??'';
+    if(path==='repos/owner/repo/issues/7')return{number:7,comments:2,parent_url,body:'Goal.'};
+    if(path==='repos/owner/repo/issues/5'){calls.push(path);return raw(5,1,null,2);}
+    if(path==='repos/owner/repo/issues/5/sub_issues?per_page=50&page=1'){calls.push(path);return[raw(7,2,parent_url,0),raw(8,2,parent_url,0)];}
+    if(path.includes('per_page=100')){
+      calls.push(path);
+      if(path.includes('/issues/7/comments'))return[comment(7,10,'**Instruction from the PM**\n\nWork intent: fix\nGoal: Original.'),confirm];
+      if(path.includes('/issues/5/comments'))return[parentScope];
+      if(path.includes('/issues/8/comments'))return[comment(8,21,'**Instruction from the PM**\n\nWork intent: feature\nGoal: Sibling, not ours.'),siblingScope];
+    }
+    return null;
+  };
+  await h.say('Read child and actual scope sources.');
+  expect(JSON.parse(result).observed_work_contract).toMatchObject({status:'complete',work_intent:'refactor',modules:['cap.current'],instruction:{url:'https://github.com/owner/repo/issues/7#issuecomment-10'},scope_changes:[parentScope,siblingScope],scope_confirmations:[{scope_url:siblingScope.url,comment:confirm}],scope_sources:{parent_binding:'observed',membership:'complete',threads:[{kind:'parent',issue:5,status:'complete'},{kind:'sibling',issue:8,status:'complete'}]}});
+  expect(calls).toHaveLength(5);
+});
+
+test('explicit PM work contract reports foreign parent scope unavailable without crawling it', async () => {
+  let result=''; let foreignReads=0;
+  const h=await start(async({call})=>{result=(await call('read_issue',{number:7,work_contract:true})).text;return 'done';});
+  h.github.extra=argv=>{
+    const path=argv[3]??'';
+    if(path.includes('someone/private'))foreignReads++;
+    if(path==='repos/owner/repo/issues/7')return{number:7,comments:1,parent_url:'https://api.github.com/repos/someone/private/issues/5',body:'Goal.'};
+    if(path.includes('/issues/7/comments?per_page=100'))return[{url:'https://github.com/owner/repo/issues/7#issuecomment-1',created_at:'2027-01-02T00:00:00Z',author_association:'OWNER',body:'**Instruction from the PM**\n\nWork intent: fix\nGoal: Original.'}];
+    return null;
+  };
+  await h.say('Read the contract.');
+  expect(JSON.parse(result).observed_work_contract).toMatchObject({status:'partial',reason:'scope_sources_incomplete',work_intent:'fix',scope_sources:{parent_binding:'foreign',membership:'unavailable',threads:[{kind:'parent',issue:5,status:'unavailable',reason:'foreign_repository'}]}});
+  expect(foreignReads).toBe(0);
 });
 
 test('read_issue does not claim a complete contract when the returned comment count disagrees', async () => {

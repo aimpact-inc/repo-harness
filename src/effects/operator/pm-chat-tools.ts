@@ -342,7 +342,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
       if (name === null) return refuse('github_unknown');
       if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return refuse('invalid_input');
       const path = `repos/${name}/issues/${number}`;
-      const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
+      const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, parent_url: .parent_issue_url, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
       if (!isRecord(issue)) return refuse('not_readable');
       const count = issue.comments;
       if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return refuse('not_readable');
@@ -350,13 +350,13 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
       const page = comments_page === undefined ? last : comments_page;
       if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 || page > last) return refuse('invalid_input');
       if (work_contract !== undefined && typeof work_contract !== 'boolean') return refuse('invalid_input');
-      const full = work_contract === true ? await readIssueWorkContract(get, name, number, count, signal) : null;
+      const full = work_contract === true ? await readIssueWorkContract(get, name, number, count, signal, issue.parent_url) : null;
       const recentCount = count === 0 ? 0 : count - (last - 1) * COMMENTS;
       const comments = count === 0 ? [] : full !== null && full.status !== 'unavailable' && page === last
         ? full.recent.slice(-recentCount) : await readIssueCommentPage(get, name, number, page, COMMENTS, signal);
       const complete = comments !== null && last === 1 && comments.length === count && (full === null || full.status === 'complete');
       const contract = full?.contract ?? (comments === null ? null : readPmWorkContract(comments, number));
-      const observed_work_contract = full !== null ? { status: full.status, reason: full.reason, ...full.contract }
+      const observed_work_contract = full !== null ? { status: full.status, reason: full.reason, ...full.contract, scope_sources: full.scope_sources }
         : contract === null ? { status: 'unavailable' } : { status: complete ? 'complete' : 'partial',
           instruction_url: contract.instruction?.url ?? null, scope_change_urls: contract.scope_changes.map(change => change.url), work_intent: contract.work_intent, modules: contract.modules };
       return readable(answer({ comment_window: { page, last, previous_page: page > 1 ? page - 1 : null, next_page: page < last ? page + 1 : null,
