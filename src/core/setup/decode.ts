@@ -28,7 +28,7 @@ import { SKILL_PROJECTION_STATES } from '../skill-surface/projection-state';
 export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV3 {
   return {
     projection_version: SETUP_PROJECTION, status: 'unavailable', reason, collected_at: null,
-    setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null, fleet: [],
+    huacnlee_cargo: null, setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null, fleet: [],
   };
 }
 
@@ -53,7 +53,7 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
   };
 
   const v = obj(value, ['projection_version', 'status', 'reason', 'collected_at', 'setup_status', 'summary', 'checks',
-    'hosts', 'skills', 'skill_roots', 'native_tools', 'install_selection', 'hooks', 'hook_usage', 'fleet'], 'snapshot');
+    'hosts', 'skills', 'skill_roots', 'huacnlee_cargo', 'native_tools', 'install_selection', 'hooks', 'hook_usage', 'fleet'], 'snapshot');
   if (v.projection_version !== SETUP_PROJECTION) fail('projection_version');
   const status = oneOf(v.status, SETUP_SNAPSHOT_STATUSES, 'status');
   const reason = nullable(v.reason, x => oneOf(x, SETUP_REASONS, 'reason'));
@@ -156,6 +156,17 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
       return names;
     });
   });
+  if (v.huacnlee_cargo !== null) {
+    if (!hasData) fail('cargo without setup data');
+    const raw = v.huacnlee_cargo;
+    if (typeof raw === 'object' && raw !== null && 'status' in raw && raw.status === 'present') {
+      const cargo = obj(raw, ['status', 'version', 'upgrade'], 'cargo');
+      if (typeof cargo.version !== 'string' || !/^\d+\.\d+\.\d+-\d+$/.test(cargo.version)) fail('cargo version');
+      bool(cargo.upgrade, 'cargo upgrade');
+    } else {
+      oneOf(obj(raw, ['status'], 'cargo').status, ['missing', 'other', 'unavailable'], 'cargo status');
+    }
+  }
   const nativeTools = decodeSetupNativeTools(v.native_tools);
   if (nativeTools === null || (!hasData && Object.values(nativeTools).some(rows=>rows!==null))) fail('native tools');
   nullable(v.install_selection, x => (x === 'all' ? x : array(x, 'install selection').map(plugin => packageScalar(plugin, 'install selection plugin'))));

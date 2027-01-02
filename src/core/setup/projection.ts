@@ -92,6 +92,7 @@ export interface SetupProjectionInput {
   readonly skill_catalog: ReadonlyMap<string, SetupRawCatalogPackage> | null;
   /** One root per SETUP_HOSTS entry, in that order. */
   readonly skill_roots: readonly SetupRawSkillRoot[];
+  readonly huacnlee_cargo?: SetupSnapshotV3['huacnlee_cargo'];
   readonly native_tools: SetupNativeTools;
   /** The install ledger selection; null when the ledger is missing or invalid. */
   readonly install_selection: 'all' | readonly string[] | null;
@@ -262,6 +263,7 @@ export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshot
     hosts: SETUP_HOSTS.map(host => hostFacts(host, input, checks)),
     skills: skills(input),
     skill_roots: skillRoots(input),
+    huacnlee_cargo: input.huacnlee_cargo ?? null,
     native_tools: input.native_tools,
     install_selection: input.install_selection === null || input.install_selection === 'all' ? input.install_selection : [...input.install_selection],
     hooks: hooks(input.routes),

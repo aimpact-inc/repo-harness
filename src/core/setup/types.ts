@@ -209,7 +209,12 @@ export interface SetupFleetRole {
   hosts: SetupPerHost<'installed' | 'missing' | null>;
 }
 
+export type SetupCargo =
+  | { status: 'missing' | 'other' | 'unavailable' }
+  | { status: 'present'; version: string; upgrade: boolean };
+
 export interface SetupSnapshotV3 {
+  huacnlee_cargo: SetupCargo | null;
   projection_version: typeof SETUP_PROJECTION;
   status: SetupSnapshotStatus;
   /** Null exactly when status is ready. */

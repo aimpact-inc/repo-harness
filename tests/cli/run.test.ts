@@ -30,6 +30,18 @@ function writeSourceHelper(tmp: string, fileName: string, content: string, inter
 }
 
 describe("run command", () => {
+  test("the Cargo installer rejects unverified upstream bytes before running them", () => {
+    const script = resolveHelper("install-huacnlee-cargo", ROOT, packageRuntimeEnv());
+    expect(script).not.toBeNull();
+    const child = spawnSync("bun", ["-e", `
+      globalThis.fetch = async () => new Response("exit 0");
+      const { installCargo } = await import(${JSON.stringify(script!.path)});
+      await installCargo();
+    `], { cwd: ROOT, encoding: "utf8" });
+    expect(child.status).toBe(1);
+    expect(child.stderr).toContain("installer checksum mismatch");
+  });
+
   test("retired bounded verifier helper fails closed without running the command", () => {
     const tmp = mkdtempSync(join(tmpdir(), "repo-harness-run-retired-bounded-"));
     try {

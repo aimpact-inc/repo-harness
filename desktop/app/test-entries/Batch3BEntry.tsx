@@ -126,6 +126,7 @@ const SAMPLE_SETUP: SetupSnapshotV3 = {
     { host: "pi", other_skills: [{ name: "shared-fixture", source: "host_directory" }] },
     { host: "antigravity", other_skills: null },
   ],
+  huacnlee_cargo: { status: "present", version: "0.103.0-5", upgrade: true },
   native_tools: { codex_plugin_declarations:[{id:"codex-user@market",enabled:true}], antigravity_plugins:[{id:"agy-user",version:"1.2.3"}], claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], claude_mcp: [{ id: "claude-user-docs", hostname: "claude.example.com" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",
   hooks: [

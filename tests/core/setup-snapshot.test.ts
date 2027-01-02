@@ -252,6 +252,13 @@ describe('setup snapshot decoder', () => {
     expect(() => decodeSetupSnapshot(snapshot)).toThrow('setup projection invalid');
   };
 
+  test('projects only the fork version and upgrade signal for an installed Cargo', () => {
+    const huacnlee_cargo = { status: 'present', version: '0.103.0-5', upgrade: true } as const;
+    expect(decodeSetupSnapshot(projectSetupSnapshot(input({ huacnlee_cargo }))).huacnlee_cargo).toEqual(huacnlee_cargo);
+    rejects(s => { s.huacnlee_cargo = { ...huacnlee_cargo, version: '/Users/alice/bin/cargo' }; });
+    rejects(s => { s.huacnlee_cargo = { ...huacnlee_cargo, status: 'missing' }; });
+  });
+
   test('accepts the pending, failed and stale shapes', () => {
     expect(decodeSetupSnapshot(unavailableSetupSnapshot())).toMatchObject({ status: 'unavailable', reason: 'collection_pending' });
     expect(decodeSetupSnapshot(unavailableSetupSnapshot('setup_check_timeout')).reason).toBe('setup_check_timeout');
