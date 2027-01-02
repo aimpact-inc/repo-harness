@@ -102,3 +102,35 @@ test.skipIf(process.platform==='win32')('links and their foreign data are not tr
     expect(readNativeSubagentDeclarations({},repo)).toEqual({claude:null,codex:null,parameters:{claude:null,codex:null}});
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('Codex config absent is optional, but an unobserved config makes the full inventory unknown',()=>{
+  const root=mkdtempSync(join(tmpdir(),'native-codex-config-'));
+  try{
+    const dir=join(root,'.codex'),config=join(dir,'config.toml');
+    mkdirSync(dir);
+    expect(readNativeSubagentDeclarations({HOME:root}).codex).toEqual([]);
+    for(const invalid of ['[agents', 'agents = "invalid"']){
+      writeFileSync(config,invalid);
+      expect(readNativeSubagentDeclarations({HOME:root}).codex).toBeNull();
+    }
+    rmSync(config);
+    mkdirSync(config); // existing metadata path is not a readable file
+    expect(readNativeSubagentDeclarations({HOME:root}).codex).toBeNull();
+    rmSync(config,{recursive:true});
+    descriptor(root,'known-file');
+    expect(readNativeSubagentDeclarations({HOME:root}).codex?.map(row=>row.id)).toEqual(['known-file']);
+    writeFileSync(config,'[agents');
+    const actual=readNativeSubagentDeclarations({HOME:root});
+    expect(actual.codex).toBeNull();
+    expect(actual.parameters.codex).toBeNull();
+    expect(actual.claude?.map(row=>row.id)).toEqual(['known-file']);
+    expect(decodeNativeSubagents(JSON.parse(readRoute({HOME:root},NATIVE_SUBAGENTS_GLOBAL_PATH).text)).codex).toBeNull();
+    writeFileSync(config,'[features]\nexample = true\n');
+    expect(readNativeSubagentDeclarations({HOME:root}).codex?.map(row=>row.id)).toEqual(['known-file']);
+    if(process.platform!=='win32'){
+      rmSync(config);
+      symlinkSync(join(root,'nonexistent.toml'),config);
+      expect(readNativeSubagentDeclarations({HOME:root}).codex).toBeNull();
+    }
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

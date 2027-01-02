@@ -481,13 +481,32 @@ function uniqueAgentRows(rows:NativeSubagent[]):readonly NativeSubagent[]|null {
   return rows.length<=MAX_NATIVE_TOOLS&&new Set(rows.map(row=>row.id)).size===rows.length
     ?rows.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0):null;
 }
+type CodexAgentConfig = { readonly state:'absent'|'unknown' } | { readonly state:'observed'; readonly agents:Record<string,unknown> };
+
+/** A missing optional source is empty; a failed observation is not. Never follow an unsafe parent. */
+function codexAgentConfig(root:DirectoryObservation):CodexAgentConfig {
+  const directoryPath=join(root.path,'.codex');
+  if(!directoryCurrent(root))return {state:'unknown'};
+  try{lstatSync(directoryPath);}
+  catch(error){return {state:(error as NodeJS.ErrnoException).code==='ENOENT'&&directoryCurrent(root)?'absent':'unknown'};}
+  const parents=observeProjectParents(root,['.codex']);
+  if(!parents)return {state:'unknown'};
+  try{lstatSync(join(directoryPath,'config.toml'));}
+  catch(error){return {state:(error as NodeJS.ErrnoException).code==='ENOENT'&&parents.every(directoryCurrent)?'absent':'unknown'};}
+  const text=readToolMetadata(root.path,['.codex','config.toml']);
+  if(text===null||!parents.every(directoryCurrent))return {state:'unknown'};
+  try{
+    const data=parseTomlText(text,null);
+    if(data.agents===undefined)return {state:'observed',agents:{}};
+    if(isRecord(data.agents))return {state:'observed',agents:data.agents};
+  }catch{/* Invalid configuration cannot prove a complete declaration inventory. */}
+  return {state:'unknown'};
+}
 function codexAgentDeclarations(root:DirectoryObservation):{rows:NativeSubagentDeclarations['codex'];parameters:NativeSubagentParameters['codex']} {
+  const config=codexAgentConfig(root);
+  if(config.state==='unknown')return {rows:null,parameters:null};
   const files=nativeAgentFiles(root,'.codex');
-  const text=currentRows(projectMetadata(root,['.codex','config.toml'],value=>value));
-  let agents:Record<string,unknown>|null=null;
-  if(text!==null){
-    try{const data=parseTomlText(text,null);if(data.agents===undefined)agents={};else if(isRecord(data.agents))agents=data.agents;}catch{/* Not a valid config declaration. */}
-  }
+  const agents=config.state==='observed'?config.agents:null;
   const count=(v:unknown):number|null=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:null;
   const parameters=agents?{
     enabled:typeof agents.enabled==='boolean'?agents.enabled:null,

@@ -7,7 +7,6 @@
 import { FileSyntaxError, parseJsonText } from "../../core/evidence/file-syntax";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { fenceAt, scanMarkdownFences } from "../../core/security/secret-markdown";
 import { sha256Prefixed } from "../../core/evidence/sha256";
 
 const SCHEMA = "repo-harness.released-managed-values.v1";
@@ -110,94 +109,9 @@ const has = (list: readonly string[] | undefined, value: string): boolean => lis
 const own = (record: Readonly<Record<string, readonly string[]>>, key: string): readonly string[] | undefined =>
   Object.hasOwn(record, key) ? record[key] : undefined;
 
-/** null removes a whole released copy. undefined leaves the file alone. */
-export function withoutReleasedRootRules(bytes: Buffer): string | null | undefined {
-  const rules = released().rootContext;
-  if (rules.files.includes(sha256Prefixed(bytes))) return null;
-  const text = bytes.toString("utf8");
-  if (!Buffer.from(text).equals(bytes)) return undefined;
-
-  // Match section text with LF, but splice the original bytes, including mixed
-  // line endings and the absence of a final newline. Keep extra blank lines.
-  const fences = scanMarkdownFences(text);
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const bare = lines.map(line => line.replace(/\r?\n$/, ""));
-  const remove = new Set<number>();
-  const mark = (start: number, end: number) => {
-    if (bare[end] === "") end++;
-    for (let i = start; i < end; i++) remove.add(i);
-  };
-  let section = -1;
-  const close = (end: number) => {
-    if (section < 0) return;
-    while (bare[end - 1] === "") end--;
-    const hashes = own(rules.legacySections, bare[section]!);
-    if (has(hashes, sha256Prefixed(bare.slice(section, end).join("\n")))) mark(section, end);
-    section = -1;
-  };
-  let offset = 0;
-  for (const [index, line] of bare.entries()) {
-    const fenced = fenceAt(fences, offset);
-    offset += lines[index]!.length;
-    if (fenced) continue;
-    if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) {
-      close(index);
-      if (Object.hasOwn(rules.legacySections, line)) section = index;
-    }
-    if (line && rules.preambleLines.includes(sha256Prefixed(line))) mark(index, index + 1);
-  }
-  close(lines.length);
-  return remove.size ? lines.filter((_, index) => !remove.has(index)).join("") : undefined;
-}
-
-export function isReleasedPackageScriptKey(key: string): boolean {
-  return Object.hasOwn(released().packageScripts, key);
-}
-
-/** A package.json `scripts` value that the init of some release wrote for this key. */
-export function isReleasedPackageScript(key: string, value: unknown): boolean {
-  return typeof value === "string" && has(own(released().packageScripts, key), value);
-}
-
-/**
- * A `docs/reference-configs/<docId>.md` file whose whole text a release wrote.
- * A Windows checkout converts LF to CRLF, so the comparison reads CRLF as LF.
- */
-export function isReleasedReferenceConfig(docId: string, content: string): boolean {
-  return has(own(released().referenceConfigs, docId), sha256Prefixed(content.replaceAll("\r\n", "\n")));
-}
-
-/**
- * `section` is the text between the base content and the rest of the block: empty,
- * or "\n\n" + header + one line per rule of a non-empty, in-order subset of `rules`.
- */
-export function isRetiredRuleSection(section: string, header: string, rules: readonly string[]): boolean {
-  if (section === "") return true;
-  if (!section.startsWith(`\n\n${header}\n`)) return false;
-  let next = 0;
-  for (const rule of section.slice(header.length + 3).split("\n")) {
-    const index = rules.indexOf(rule, next);
-    if (index === -1) return false;
-    next = index + 1;
-  }
-  return true;
-}
-
-/**
- * A released project `.gitignore` block, from its BEGIN line to its END line joined
- * by `\n`. A released renderer puts the retired-rule section directly before the END line.
- */
+/** A released project `.gitignore` block, from its BEGIN line to its END line joined by `\n`. */
 export function isReleasedProjectIgnoreBlock(block: string): boolean {
-  const values = released().projectGitignoreBlock;
-  if (has(values.blocks, sha256Prefixed(block))) return true;
-  const lines = block.split("\n");
-  const end = lines.pop()!;
-  const content = lines.join("\n");
-  return values.retiredSections.some((retired) => {
-    const at = content.lastIndexOf(`\n\n${retired.header}\n`);
-    return at !== -1 && isRetiredRuleSection(content.slice(at), retired.header, retired.rules)
-      && has(retired.bases, sha256Prefixed(`${content.slice(0, at)}\n${end}`));
-  });
+  return has(released().projectGitignoreBlock.blocks, sha256Prefixed(block));
 }
 
 /** A released user-level Git excludes block, from its BEGIN line to its END line joined by `\n`. */

@@ -62,9 +62,9 @@ function HarnessDeclarations(props: { readonly harness: "claude" | "codex"; read
       <Text class="text-sm font-semibold text-strong">{props.harness === "claude" ? "Claude Code" : "Codex"}</Text>
       <NativeParameters harness={props.harness} parameters={props.parameters}/>
       <If when={props.rows !== null} else={
-        <Text class="text-sm text-muted-foreground">{t("tools.subagents.unknown")}</Text>
+        <Text testID={`native-subagents-${props.harness}-declarations-status`} class="text-sm text-muted-foreground">{t("tools.subagents.unknown")}</Text>
       }>
-        <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-sm text-muted-foreground">{t("tools.subagents.empty")}</Text>}>
+        <If when={(props.rows?.length ?? 0) > 0} else={<Text testID={`native-subagents-${props.harness}-declarations-status`} class="text-sm text-muted-foreground">{t("tools.subagents.empty")}</Text>}>
           <Each of={props.rows ?? []} key={row => JSON.stringify([row.source, row.id])}>
             {row => <View testID={`native-subagent-${props.harness}-${row().id}`} class="gap-1">
               <View class="flex-row flex-wrap items-center justify-between gap-2">

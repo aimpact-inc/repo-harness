@@ -22,9 +22,9 @@ test("Sub-agents tab has a canonical route and inspects native declarations with
   expect(globalRow).toContain("sonnet");
   expect(globalRow).toContain(en("tools.subagents.source.agent_file"));
   expect(globalRow).toContain(en("tools.subagents.state.unknown"));
-  expect(app.texts("id:native-subagents-codex")).toContain(en("tools.subagents.unknown"));
-  expect(app.texts("id:native-subagents-parameters-claude")).toContain(en("tools.subagents.claude.noDeny"));
-  expect(app.texts("id:native-subagents-parameters-codex")).toContain(en("tools.subagents.parametersUnknown"));
+  expect(app.texts("id:native-subagents-codex-declarations-status")).toContain(en("tools.subagents.unknown"));
+  expect(app.texts("id:native-subagents-parameters-claude").join(" ")).toContain(en("tools.subagents.claude.noDeny"));
+  expect(app.texts("id:native-subagents-parameters-codex").join(" ")).toContain(en("tools.subagents.parametersUnknown"));
   expect(app.count("id:native-subagent-claude-global-reviewer >> role:button")).toBe(0);
   expect(app.texts()).toContain(en("tools.subagents.note"));
   expect(app.texts()).toContain(en("tools.subagents.other"));
@@ -38,22 +38,22 @@ test("Sub-agents tab has a canonical route and inspects native declarations with
   expect(tester).toContain(en("tools.subagents.modelUnknown"));
   expect(app.texts("id:native-subagent-codex-project-explorer").join(" ")).toContain(en("tools.subagents.source.config_declaration"));
   expect(app.texts("id:native-subagent-codex-project-explorer").join(" ")).toContain(en("tools.subagents.state.enabled"));
-  expect(app.texts("id:native-subagents-parameters-claude")).toContain("settings.local.json");
-  expect(app.texts("id:native-subagents-parameters-claude")).toContain(en("tools.subagents.claude.teams"));
-  expect(app.texts("id:native-subagents-parameters-claude")).toContain(en("tools.subagents.parameterOn"));
-  expect(app.texts("id:native-subagents-parameters-codex")).toContain("3");
-  expect(app.texts("id:native-subagents-parameters-codex")).toContain("gpt-5");
-  expect(app.texts("id:native-subagents-parameters-codex")).toContain("high");
-  expect(app.texts("id:native-subagents-parameters-codex")).toContain(en("tools.subagents.notConfigured"));
+  expect(app.texts("id:native-subagents-parameters-claude").join(" ")).toContain("settings.local.json");
+  expect(app.texts("id:native-subagents-parameters-claude").join(" ")).toContain(en("tools.subagents.claude.teams"));
+  expect(app.texts("id:native-subagents-parameters-claude").join(" ")).toContain(en("tools.subagents.parameterOn"));
+  expect(app.texts("id:native-subagents-parameters-codex").join(" ")).toContain("3");
+  expect(app.texts("id:native-subagents-parameters-codex").join(" ")).toContain("gpt-5");
+  expect(app.texts("id:native-subagents-parameters-codex").join(" ")).toContain("high");
+  expect(app.texts("id:native-subagents-parameters-codex").join(" ")).toContain(en("tools.subagents.notConfigured"));
 
   await app.press("id:native-subagents-select-other");
   await app.waitFor("id:native-subagents-status");
-  await app.waitUntil(()=>app.texts().includes(en("tools.subagents.unavailable")));
+  await app.waitUntil(()=>app.texts("id:native-subagents-status").includes(en("tools.subagents.unavailable")));
   expect(app.shows("id:native-subagent-claude-project-tester")).toBe(false);
   second={...project,repository_id:SECOND,claude:[],codex:[]};
   await app.press("id:native-subagents-refresh");
-  await app.waitUntil(()=>app.texts("id:native-subagents-claude").includes(en("tools.subagents.empty")));
-  expect(app.texts("id:native-subagents-codex")).toContain(en("tools.subagents.empty"));
+  await app.waitUntil(()=>app.texts("id:native-subagents-claude-declarations-status").includes(en("tools.subagents.empty")));
+  expect(app.texts("id:native-subagents-codex-declarations-status")).toContain(en("tools.subagents.empty"));
 
   await app.press("id:native-subagents-select-none");
   expect(app.texts()).toContain(en("tools.project.none"));

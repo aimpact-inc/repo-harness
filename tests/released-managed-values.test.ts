@@ -3,7 +3,7 @@ import { readFileSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import {
   isReleasedGlobalRulesBlock, isReleasedGlobalRulesSection, isReleasedProjectIgnoreBlock,
-  isReleasedReferenceConfig, isReleasedPackageScript, withoutReleasedRootRules, readReleasedManagedValues,
+  readReleasedManagedValues,
 } from "../src/effects/upgrade/released-values";
 import { RELEASED_PROJECT, releasedRulesBlock } from "./helpers/upgrade-fixtures";
 import { legacySections } from "./helpers/released-sections";
@@ -26,10 +26,7 @@ describe("fixed v0.46 cutover ownership proof", () => {
     expect(isReleasedGlobalRulesBlock(block.replace("Rule 0:", "My rule 0:"), null)).toBe(false);
   });
 
-  test("earlier release bytes do not authorize root, script, documentation or ignore cleanup", () => {
-    expect(withoutReleasedRootRules(Buffer.from(RELEASED_PROJECT["CLAUDE.md"]!))).toBeUndefined();
-    expect(isReleasedPackageScript("check:context-files", "rh run check-context-files")).toBe(false);
-    expect(isReleasedReferenceConfig("design-options", RELEASED_PROJECT["docs/reference-configs/design-options.md"]!)).toBe(false);
+  test("earlier release bytes do not authorize ignore cleanup", () => {
     expect(isReleasedProjectIgnoreBlock(RELEASED_PROJECT[".gitignore"]!.trimEnd())).toBe(false);
   });
 
