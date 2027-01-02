@@ -120,6 +120,8 @@ export function SectionHeading(props: {
 export interface CheckRepair {
   readonly onRepair: (check: SetupCheck) => void;
   readonly recheck: (checkId: string) => EnvironmentChatRecheckState | null;
+  readonly blocked?: (checkId:string)=>boolean;
+  readonly direct?: boolean;
   /** The recheck passed after the shown snapshot was collected, so the row's own status is out of date. */
   readonly fixed: (checkId: string) => boolean;
 }
@@ -134,7 +136,7 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
   const open = signal(false);
   const recheck = () => props.repair?.recheck(props.check.id) ?? null;
   const fixed = () => props.repair?.fixed(props.check.id) ?? false;
-  const askable = () => (props.check.status === "needs_agent" && !fixed() ? props.repair : undefined);
+  const askable = () => ((props.check.status === "needs_agent" || (props.repair?.direct && props.check.status === "fail")) && !fixed() ? props.repair : undefined);
   return (
     <Row class="py-2.5">
       <Collapsible
@@ -169,10 +171,11 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
                     testID={`check-repair-${props.check.id}`}
                     size="sm"
                     variant="outline"
+                    disabled={repair().blocked?.(props.check.id)??false}
                     onPress={() => repair().onRepair(props.check)}
                   >
                     <Icon name="bot" />
-                    {t("environment.chat.repair")}
+                    {t(repair().direct?"environment.chat.repairDirect":"environment.chat.repair")}
                   </Button>
                 )}
               </If>

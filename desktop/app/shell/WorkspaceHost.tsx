@@ -1,4 +1,8 @@
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { OperatorHost } from "repo-harness-native";
+import { postDecodedWrite } from "../api/write-result";
+import { SETUP_REPAIR_PATH, decodeSetupRepairResult, setupRepairPmMessage } from "@rh/core/setup/repair";
+import type { SetupCheck } from "@rh/core/setup/types";
 import { getJson, type OperatorStore } from "../api/client";
 import { decodeProjectTools, projectToolsPath, type ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import { createSnapshotLoader, PENDING_READ_MS } from "../api/observation";
@@ -128,6 +132,37 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     const handoff = driftHandoff();
     if (handoff && (handoff.origin !== props.origin || handoff.repositoryId !== selectedRepository()?.id)) driftHandoff.set(null);
   });
+  // One explicit Environment repair, pinned to the selected project and host.
+  const repairState=signal<{id:string;state:"running"|"passed"|"unavailable";collectedAt:string|null}|null>(null);
+  const repairHandoff=signal<{origin:string;repositoryId:string;hostEpoch:unknown;text:string}|null>(null);
+  const repairRequests=new Map<string,{origin:string;repositoryId:string|null;hostEpoch:unknown;checkId:string;requestId:string}>();
+  const repairScope=(scope:{origin:string;repositoryId:string|null;hostEpoch:unknown})=>props.origin===scope.origin&&
+    (selectedRepository()?.id??null)===scope.repositoryId&&props.store.registryObservation()?.hostEpoch===scope.hostEpoch;
+  effect(()=>{const waiting=repairHandoff();if(waiting&&!repairScope(waiting))repairHandoff.set(null);});
+  const repairCheck=async(check:SetupCheck):Promise<boolean>=>{
+    if(!props.origin)return false;
+    if(repairState()?.state==="running")return true;
+    const scope={origin:props.origin,repositoryId:selectedRepository()?.id??null,hostEpoch:props.store.registryObservation()?.hostEpoch};
+    const key=JSON.stringify([scope.origin,check.id]);
+    let own=repairRequests.get(key);
+    try{if(!own){own={...scope,checkId:check.id,requestId:OperatorHost.randomUuid()};repairRequests.set(key,own);}}catch{return false;}
+    repairState.set({id:check.id,state:"running",collectedAt:null});
+    const reply=await postDecodedWrite(SETUP_REPAIR_PATH,{check_id:check.id},raw=>decodeSetupRepairResult(raw,check.id),own.requestId);
+    if(reply.state!=="ok"){
+      // Transport or audit uncertainty retains the exact request ID. Never issue a new repair blindly.
+      repairState.set({id:check.id,state:"unavailable",collectedAt:null});return true;
+    }
+    repairRequests.delete(key);
+    if(!repairScope(own)){repairState.set(null);return true;}
+    const value=reply.value;
+    if(value.outcome==="verified"||value.outcome==="already_clear"){
+      repairState.set({id:check.id,state:"passed",collectedAt:value.collected_at});props.onRefresh();return true;
+    }
+    repairState.set({id:check.id,state:"unavailable",collectedAt:value.collected_at});
+    if(!own.repositoryId)return false; // Existing Environment bootstrap when no project PM exists.
+    repairHandoff.set({origin:own.origin,repositoryId:own.repositoryId,hostEpoch:own.hostEpoch,text:setupRepairPmMessage(check,value)});
+    props.store.openProjectPm(own.repositoryId);return true;
+  };
   const plan = () => (planned()?.repositoryId === props.store.selectedRepoId() ? planned()!.plan : null);
 
   const setupPending = computed(() => {
@@ -209,6 +244,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={origin() || null}
             refreshTick={props.store.refreshTick()}
             onOpenTools={() => props.store.navigate(toolsLocation("skills"))}
+            onRepairCheck={repairCheck} repairState={repairState()}
           />}
         </Each>
 
@@ -275,6 +311,15 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                 const handoff = matchedHandoff();
                 if (handoff && props.origin === pm.origin && selectedRepository()?.id === pm.repositoryId && pm.chat.offerDraft(handoff.text)) driftHandoff.set(null);
               };
+              effect(()=>{
+                const repair=repairHandoff();
+                if(!repair||repair.origin!==pm.origin||repair.repositoryId!==pm.repositoryId||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
+                const timer=setTimeout(()=>{
+                  if(repairHandoff()!==repair||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
+                  repairHandoff.set(null);void pm.chat.sendRepair(repair.text);
+                },0);
+                return ()=>clearTimeout(timer);
+              });
               // One attempted prefill after the explicit navigation. Existing drafts/quotes stay untouched.
               useHandoff();
               return <>
@@ -289,6 +334,12 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                             <Button onPress={useHandoff}>{t("architecture.steward.useDraft")}</Button>
                             <Button variant="outline" onPress={() => driftHandoff.set(null)}>{t("architecture.steward.dismissDraft")}</Button>
                           </View>
+                        </If>
+                        <If when={repairHandoff()?.repositoryId===pm.repositoryId}>
+                          <Card size="sm" class="gap-2" testID="pm-repair-waiting">
+                            <Text class="text-sm text-muted-foreground">{t("pm.repair.waiting")}</Text>
+                            <Button size="sm" variant="ghost" onPress={()=>repairHandoff.set(null)}>{t("pm.repair.cancel")}</Button>
+                          </Card>
                         </If>
                         <If when={guidedProject()===pm.repositoryId&&!pm.chat.unread()&&pm.chat.view()!==null}>
                           <Card size="sm" class="gap-2">

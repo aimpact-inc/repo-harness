@@ -1,3 +1,4 @@
+import { SETUP_REPAIR_PATH,decodeSetupRepairResult,setupRepairPmMessage } from '../../src/core/setup/repair';
 import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -751,6 +752,41 @@ async function errorCode(response: Response): Promise<[number, string]> {
 }
 
 const MESSAGES = '/api/v1/environment/chat/messages';
+
+describe('direct setup repair',()=>{
+  test('exact observed command runs once without opening any model; fresh verification and audit replay prove completion',async()=>{
+    let checks=[REPAIR];let reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{checks=[];return {ok:true,stdout:''};},
+    }));
+    const id=randomUUID();
+    expect((await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id,argv:['delete']})).status).toBe(400);
+    const first=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(first.status).toBe(200);
+    const result=decodeSetupRepairResult(await first.json(),REPAIR.id);
+    expect(result).toMatchObject({outcome:'verified',observation:null});
+    const replay=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(await replay.json()).toEqual(result);
+    expect(h.ran).toEqual([['install','--target','claude','--location','global']]);
+    expect(reads).toBe(2);expect(h.opened).toHaveLength(0);
+  });
+  test('complex and failed repair return fresh evidence for the current PM; arbitrary command is never executed',async()=>{
+    let checks=[INIT];
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),run_rh:async()=>({ok:false,stderr:'private failure'}),
+    }));
+    const complex=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:INIT.id})).json(),INIT.id);
+    expect(complex).toMatchObject({outcome:'not_deterministic',observation:INIT});
+    expect(h.ran).toEqual([]);
+    expect(setupRepairPmMessage(INIT,complex)).toContain('current machine');
+    checks=[REPAIR];
+    const failed=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id})).json(),REPAIR.id);
+    expect(failed).toMatchObject({outcome:'command_failed',observation:REPAIR});
+    expect(h.ran).toHaveLength(1);expect(h.opened).toHaveLength(0);
+    expect(setupRepairPmMessage(REPAIR,failed)).not.toContain('private failure');
+  });
+});
 
 describe('environment chat routes', () => {
   test('a typed message opens a restricted session, answers 202 and folds the turn into a redacted view', async () => {
