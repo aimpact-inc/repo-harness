@@ -85,18 +85,18 @@ mount(() => (
           }}
         />
       </View>
-      <View class="flex-row gap-2 p-2">
+      <View class="flex-row gap-1 p-2">
         <Text testID="fixture-chosen" class="text-xs text-muted-foreground">{chosen()}</Text>
         <Each of={names} key={(name) => name}>
           {(name) => (
-            <Button testID={`fixture-${name()}`} size="sm" variant="outline" onPress={() => { entry.set(null); shown.set(name()); }}>
+            <Button testID={`fixture-${name()}`} size="xs" variant="outline" onPress={() => { entry.set(null); shown.set(name()); }}>
               {name()}
             </Button>
           )}
         </Each>
-        <Button testID="fixture-pm-offline" size="sm" variant="outline" onPress={() => {pmAvailable = false;}}>Offline PM</Button>
-        <Button testID="fixture-pm-online" size="sm" variant="outline" onPress={() => {pmAvailable = true;}}>Online PM</Button>
-        <Button testID="fixture-zh" size="sm" variant="outline" onPress={() => setOperatorLocale("zh")}>zh</Button>
+        <Button testID="fixture-pm-offline" size="xs" variant="outline" onPress={() => {pmAvailable = false;}}>Offline PM</Button>
+        <Button testID="fixture-pm-online" size="xs" variant="outline" onPress={() => {pmAvailable = true;}}>Online PM</Button>
+        <Button testID="fixture-zh" size="xs" variant="outline" onPress={() => setOperatorLocale("zh")}>zh</Button>
       </View>
     </View>
   </Window>
