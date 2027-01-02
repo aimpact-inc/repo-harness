@@ -81,6 +81,7 @@ export interface RuntimeCapability {
 }
 
 export interface ToolingTool {
+  version?: string | null;
   path_copy?: { relation: 'managed' | 'unrelated'; fix_command: string | null; fix_note: string | null } | null;
   name?: string;
   required?: boolean;

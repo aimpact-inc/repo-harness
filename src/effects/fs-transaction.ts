@@ -442,6 +442,15 @@ export function readGitIndexEntry(repoRoot: string, path: string): GitIndexRead 
   return { kind: "entry", entry: { mode: match[1], objectId: match[2] } };
 }
 
+/** The generated seed proof is valid only while Git can restore that exact index entry. */
+function hasCommittedIndexProof(repoRoot: string, path: string, indexed: GitIndexRead): boolean {
+  if (indexed.kind !== "entry" || indexed.entry.mode !== "100644") return false;
+  const stat = lstatSync(join(repoRoot, path), { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1) return false;
+  const head = indexGit(["--no-replace-objects", "-C", repoRoot, "ls-tree", "HEAD", "--", path]);
+  return head.ok && head.stdout.trimEnd() === `${indexed.entry.mode} blob ${indexed.entry.objectId}\t${path}`;
+}
+
 function applyGitUntrackOperation(repoRoot: string, operation: GitUntrackOperation, dryRun: boolean): ApplyOperationResult {
   const target = resolveInsideRepo(repoRoot, operation.path);
   if (!target.ok || !target.path) return failure(operation, target.error ?? "invalid git untrack path");
@@ -451,6 +460,9 @@ function applyGitUntrackOperation(repoRoot: string, operation: GitUntrackOperati
   if (preconditionError) return failure(operation, preconditionError);
   // A target outside a Git work tree has no index entry to untrack.
   const indexed = readGitIndexEntry(repoRoot, operation.path);
+  if (operation.requiresCommittedProof && !hasCommittedIndexProof(repoRoot, operation.path, indexed)) {
+    return failure(operation, `committed seed changed during retirement: ${operation.path}`);
+  }
   if (indexed.kind === "git_failed" || indexed.kind === "absent") {
     return { id: operation.id, kind: operation.kind, path: operation.path, status: "skipped" };
   }
@@ -650,6 +662,10 @@ function stagedUserRetirements(plan: AdoptionPlan): ReadonlyMap<string, string> 
   const kept = new Map<string, string>();
   for (const untrack of plan.operations.filter((operation) => operation.kind === "gitUntrack")) {
     const indexed = readGitIndexEntry(plan.repoRoot, untrack.path!);
+    if (untrack.kind === "gitUntrack" && untrack.requiresCommittedProof && !hasCommittedIndexProof(plan.repoRoot, untrack.path, indexed)) {
+      kept.set(untrack.path, "the committed seed no longer has its exact Git HEAD/index proof; rh keeps the file");
+      continue;
+    }
     if (indexed.kind !== "entry") continue;
     const remove = plan.operations.find((operation) => operation.kind === "remove" && operation.path === untrack.path);
     const proved = remove?.kind === "remove" && checkExpectedFileState(plan.repoRoot, remove) === null

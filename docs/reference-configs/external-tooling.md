@@ -139,6 +139,36 @@ install, upgrade, or auto-delete third-party skill packages or rule files. If
 example, legacy Waza or Pi-ACP ledger entries), it fails closed before any
 mutation and reports the manual reconciliation steps; it preserves user files.
 
+### huacnlee Cargo
+
+[huacnlee/cargo](https://github.com/huacnlee/cargo) shares Rust build artifacts
+across worktrees. This optional CLI does not affect readiness. Desktop shows
+the last local check under **Tools → CLI**. Copy a command and run it in a terminal.
+
+1. Run `rh run check-agent-tooling --json`. Read `tools.huacnlee_cargo`.
+   The probe disables fork updates for the child process and reads the fork
+   version from `cargo -V`. Stock Cargo has no fork version.
+2. Run `rh run install-huacnlee-cargo` to install the recommended version.
+   RH checks the upstream installer against the SHA-256 in
+   `src/core/tools/huacnlee-cargo.json`. The installer verifies the archive,
+   replaces Cargo in the user Cargo bin directory and saves the original proxy
+   as `cargo.rustup` (`.exe` on Windows). The upstream installer disables
+   automatic rustup self-update and can add Cranelift to nightly; on macOS and
+   Linux it also configures a user guard. It does not replace individual toolchain
+   binaries. Windows releases support x86_64 only. The verified local installer
+   runs under a single PowerShell process with `RemoteSigned`; Group Policy
+   retains precedence. RH does not change permanent script policy or bypass
+   Group Policy. If policy denies execution, request an approved install path
+   rather than changing machine or user policy.
+3. Repeat the check. If the active Cargo is different, put the user Cargo bin
+   directory first on PATH. Use the upstream uninstall instructions to restore
+   a saved proxy.
+4. Run `rh run check-agent-tooling --check-updates` to query GitHub with curl.
+   The offline check compares the installed build with the RH recommendation.
+   The online check can also suggest `cargo self-update` for a newer upstream
+   release. A failed lookup reports unavailable. The fork has its own automatic
+   updater. Set `CARGO_FORK_AUTO_UPDATE=0` to disable it.
+
 ### Runtime Ownership Boundary
 
 `rh setup check --target <host> --check-updates --json` reports the

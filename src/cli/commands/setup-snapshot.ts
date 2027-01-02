@@ -187,7 +187,12 @@ export function projectSetupBuild(build: SetupCheckBuild, options: {
   const piVersion = doctorCheck('pi-cli-version')?.version;
   const agyVersion = doctorCheck('agy-cli-version')?.version;
   const antigravityOptedIn = build.report.checks.some(check => check.id === 'status.adapter.antigravity' && (check.status === 'ok' || check.status === 'warn'));
+  const cargo = build.tooling?.tools?.huacnlee_cargo;
   return projectSetupSnapshot({
+    huacnlee_cargo: cargo?.status === 'present' && cargo.version
+      ? { status: 'present', version: cargo.version, upgrade: cargo.update_status === 'update-available' }
+      : cargo?.status === 'other' || cargo?.status === 'missing' || cargo?.status === 'unavailable'
+        ? { status: cargo.status } : null,
     collected_at: options.collected_at,
     setup_status: build.report.status,
     summary: build.report.summary,
