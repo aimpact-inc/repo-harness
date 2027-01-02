@@ -989,7 +989,6 @@ export class MailboxStore {
     const mailHeads=this.db.query<Pick<PmInputScope,'repository_id'|'repo_key'>,[]>(`SELECT i.repository_id,i.repo_key FROM pm_inboxes i
       WHERE EXISTS (SELECT 1 FROM messages m WHERE m.recipient_kind='pm_inbox' AND m.recipient_repository_id=i.repository_id
         AND m.state='queued' AND m.pm_input_request_id IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.repository_id=i.repository_id AND a.role='orchestrator' AND a.status='active')
       ORDER BY i.repository_id`).all().filter(row=>this.firstUnsettledPmInput(row.repository_id)===null);
     return inputHeads.concat(mailHeads);
   }
