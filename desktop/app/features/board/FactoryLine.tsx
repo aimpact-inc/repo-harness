@@ -120,7 +120,7 @@ function LineCardView(props: {
   const who = () => {
     const { name, reviews } = cast();
     if (name === null) return props.card.stage === "merged" ? "" : t("line.agent.unknown");
-    return reviews ? t("line.agent.review", { name }) : t("line.agent.maker", { name });
+    return reviews ? t("line.agent.review", { name }) : name;
   };
   const age = () => ageWords(props.card.since, Math.max(props.now, Date.parse(props.card.since)));
   return (
