@@ -76,6 +76,9 @@ export const en = {
   'desktop.copyDiagnostics': 'Copy Diagnostics',
   'desktop.copied': 'Copied',
   'desktop.retry': 'Retry',
+  'desktop.repairInstallation': 'Repair automatically',
+  'desktop.repairBody': 'An older Repo Harness installation is no longer supported. Repair reinstalls its supported setup without removing your project files.',
+  'desktop.repairFailed': 'The repair did not complete. Unknown files have not been assumed safe to remove. Try repair again.',
 
   'ui.close': 'Close',
   'ui.loading': 'Loading',
@@ -161,6 +164,9 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'desktop.copyDiagnostics': '复制诊断信息',
   'desktop.copied': '已复制',
   'desktop.retry': '重试',
+  'desktop.repairInstallation': '自动修复',
+  'desktop.repairBody': '旧版 Repo Harness 已不受支持。自动修复会重新安装当前版本的配置，不会删除你的项目文件。',
+  'desktop.repairFailed': '修复没有完成。不会擅自删除无法确认归属的文件，请再次尝试修复。',
 
   'ui.close': '关闭',
   'ui.loading': '加载中',

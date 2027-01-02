@@ -4,6 +4,7 @@ import { campusLayout } from "./campus-layout";
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
 import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
+import { recordedActivitySummary } from "./FactoryLine";
 
 const DAY = "http://127.0.0.1:43123/api/v1/repositories/repo_0123456789abcdef/board/day?date=2027-01-01";
 const HEAD = "a".repeat(40);
@@ -30,7 +31,25 @@ const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) =>
   return { app, asked };
 };
 
-describe("the Line on Progress", () => {
+const replay = async (app: Awaited<ReturnType<typeof open>>, campus = false) => {
+  await app.press("id:fixture-home");
+  await app.press("id:home-open-replay");
+  await app.waitFor("id:board-replay-page");
+  if (campus) await app.press("id:board-view-campus");
+};
+
+describe("recorded replay from Home", () => {
+  test("share text covers only the recorded day and keeps missing source facts without private details", () => {
+    const snapshot = day(at(12));
+    const summary = recordedActivitySummary(snapshot, true, "Project");
+    expect(summary).toContain("Project · 2027-01-01");
+    expect(summary).toContain(translate("en", "factory.replay.stale"));
+    expect(summary).toContain(translate("en", "factory.replay.coverage.day_not_finished"));
+    expect(summary).toContain("#2");
+    expect(summary).toContain(translate("en", "line.event.merged"));
+    expect(summary).not.toContain("Required / CI");
+    expect(summary).not.toContain(HEAD);
+  });
   test("the campus keeps the factory blocks clear of busy agent platforms, the test center and launch pad", () => {
     for (const count of [1, 3, 4, 5, 8, 12, 25, 52]) {
       const layout = campusLayout(count, new Map([["claude", 8], ["other", 8]]));
@@ -63,9 +82,15 @@ describe("the Line on Progress", () => {
     expect(app.shows("id:factory-live-seats")).toBe(true);
     expect(app.texts("id:factory-live-terminal").join(" ")).toContain("Codex");
     expect(asked.count).toBe(0);
-    await app.press("id:factory-mode-replay");
+    expect(app.shows("id:factory-mode-replay")).toBe(false);
+    await replay(app);
+    expect(app.shows("id:factory-live")).toBe(false);
     await app.waitFor("id:line-card-1");
     expect(asked.count).toBe(1);
+    expect(app.shows("id:line-copy-summary")).toBe(true);
+    expect(app.texts("id:line-day")).toEqual([translate("en", "line.day.today")]);
+    await app.press("id:replay-home");
+    await app.waitFor("id:home-open-replay");
   });
 
   test("live canvas fits all 25 registered projects, refreshes facts and opens a building without reading replay", async () => {
@@ -110,8 +135,7 @@ describe("the Line on Progress", () => {
         [DAY.replace("repo_0123456789abcdef", offline)]: () => refused("day_read_failed"),
       },
     });
-    await app.press("id:board-view-campus");
-    await app.press("id:factory-mode-replay");
+    await replay(app, true);
     await app.waitFor("id:line-play");
     await app.wait(100);
     expect(app.layout("id:campus-map")!.height).toBeGreaterThan(0);
@@ -155,8 +179,7 @@ describe("the Line on Progress", () => {
     const { app, asked } = await openLine(() => ok(day(at(12))));
     expect(app.shows("id:board-parents-filter")).toBe(true);
     expect(asked.count).toBe(0);
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     expect(app.shows("id:board-parents-filter")).toBe(false);
     const card = app.texts("id:line-card-1").join("\n");
@@ -172,8 +195,7 @@ describe("the Line on Progress", () => {
 
   test("play starts before the first event, moves the cards and stops at the end", async () => {
     const { app } = await openLine(() => ok(day(at(12))));
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     await app.press("id:line-play");
     await app.wait(200);
@@ -203,8 +225,7 @@ describe("the Line on Progress", () => {
       { ...launch, kind: "worker", receipt: "build", at: at(9), pull_request: 3 },
       { ...launch, kind: "review", receipt: "review", at: at(10), pull_request: 4 },
     ])));
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-3");
     expect(app.shows("id:line-art-3-claude")).toBe(true);
     expect(app.shows("id:line-art-4-claudeReview")).toBe(true);
@@ -218,8 +239,7 @@ describe("the Line on Progress", () => {
       { ...worker, receipt: "grok", pull_request: 3, runtime: "grok" },
       { ...worker, receipt: "model", pull_request: 4, kind: "review", runtime: null, model: "deepseek-v4.1-flash" },
     ])));
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     expect(app.shows("id:line-art-1-pi")).toBe(true);
     expect(app.shows("id:line-art-2-dsh")).toBe(true);
@@ -231,8 +251,7 @@ describe("the Line on Progress", () => {
   test("a new read moves the latest time forward and leaves a chosen time alone", async () => {
     let now = at(12);
     const { app } = await openLine(() => ok(day(now)));
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     now = at(13);
     await app.wait(31_000);
@@ -252,8 +271,7 @@ describe("the Line on Progress", () => {
   test("same-scope stale is explicit and a pending new scope clears old cards", async () => {
     let reply = ok(day(at(12)));
     const { app } = await openLine(() => reply);
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     reply = { body: { state: "stale", day: day(at(12)) }, headers: { etag: '"stale"' } };
     await app.wait(31_000);
@@ -269,8 +287,7 @@ describe("the Line on Progress", () => {
 
   test("one followed card keeps only its own events in the log, and Escape shows all again", async () => {
     const { app } = await openLine(() => ok(day(at(12))));
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor("id:line-card-1");
     const log = () => app.texts("id:line-log").join("");
     expect(log()).toContain("#1");
@@ -286,8 +303,7 @@ describe("the Line on Progress", () => {
   test("a first read in progress, a failed read and a cut read are said in words", async () => {
     let reply = refused("day_pending");
     const { app } = await openLine(() => reply);
-    await app.press("id:board-view-line");
-    await app.press("id:factory-mode-replay");
+    await replay(app);
     await app.waitFor(`text:${translate("en", "line.loading")}`);
     reply = refused("day_read_failed");
     await app.waitFor(`text:${translate("en", "line.reason.day_read_failed")}`);

@@ -3,6 +3,8 @@ import { cleanup, mount, signal, Text, View } from "nsh";
 import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
 import { BoardPage } from "./BoardPage";
+import { HomePage } from "../home/HomePage";
+import type { WorkspaceLocation } from "../../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { HomeView } from "../home/home-view";
 import type { BoardSeatsRead } from "./board-api";
@@ -11,6 +13,8 @@ import { fetchQuestions } from "../questions/questions-api";
 
 const shown = signal(true);
 const many=signal(false),missing=signal(false),opened=signal<string|null>(null);
+const onHome = signal(false);
+const navigate = (next: WorkspaceLocation) => { onHome.set(next.workspace === "home"); opened.set(next.item); };
 const registered:readonly OperatorRepositoryV1[]=[
   { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
   { repository_id: "repo_fedcba9876543210", display_name: "Mobile", access_mode: "read_write" },
@@ -46,9 +50,9 @@ mount(() => {
   return (
   <View class="flex-1 bg-background">
     <If when={shown()}>
-      <View class="flex-row gap-2"><Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button><Button size="sm" testID="factory-many" onPress={()=>many.set(true)}>25 projects</Button><Button size="sm" testID="factory-source-off" onPress={()=>missing.set(true)}>Source unavailable</Button><Text testID="factory-opened" class="text-foreground">{opened()??""}</Text></View>
+      <View class="flex-row gap-2"><Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button><Button size="sm" testID="fixture-home" onPress={()=>onHome.set(true)}>Home</Button><Button size="sm" testID="factory-many" onPress={()=>many.set(true)}>25 projects</Button><Button size="sm" testID="factory-source-off" onPress={()=>missing.set(true)}>Source unavailable</Button><Text testID="factory-opened" class="text-foreground">{opened()??""}</Text></View>
     </If>
-    <BoardPage
+    <If when={onHome()} else={<BoardPage
       locationItem={opened()}
       repositories={many()?[...registered,...more]:registered}
       selectedRepoId={null}
@@ -57,8 +61,10 @@ mount(() => {
       home={{...home,factory:factory(missing())}}
       initialSeats={seats}
       questions={{scope:()=>scope,rows:()=>snapshot().rows,reload:feed.reload}}
-      onOpen={next=>opened.set(next.item)}
-    />
+      onOpen={navigate}
+    />}>
+      <HomePage view={home} repositories={registered} onNavigate={navigate} onOpenChat={()=>undefined} />
+    </If>
   </View>
   );
 });

@@ -8,7 +8,7 @@ import { readRecordedInstallState } from '../../effects/host-config/install-stat
 import { assertLedgerFloor, hostConfigPaths, readLedger, repositoryLedgers } from '../../effects/host-config/store';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt } from './configuration-ownership';
-import { recoverRetiredAgentFleet } from './install-profile';
+import { recoverRetiredAgentFleet, retireHistoricalCreatedRules } from './install-profile';
 
 /** The ownership stores that releases before the host-config ledger wrote; an update to the bridge release moves and removes them. */
 function retiredOwnershipRecords(env: NodeJS.ProcessEnv): string | null {
@@ -55,4 +55,14 @@ export function withHostStateLock<T>(env: NodeJS.ProcessEnv, run: (lock: Runtime
 export function prepareHostState(env: NodeJS.ProcessEnv, parentTransaction?: string): void {
   assertDirectUpgrade(env);
   recoverRetiredAgentFleet(env, parentTransaction);
+  // A parent owns an existing snapshot. Only the direct, lock-held lifecycle
+  // may commit independent historical retirement before its new snapshot.
+  if (parentTransaction === undefined) {
+    const retired = retireHistoricalCreatedRules(env);
+    if (retired.length) {
+      const kept = retired.filter(entry => entry.action === 'kept_edited');
+      console.error(`[setup] retired ${retired.length} former RH rule ownership record(s).` +
+        (kept.length ? ` Preserved ${kept.length} customized or unproved file(s): no manual deletion needed.` : ''));
+    }
+  }
 }

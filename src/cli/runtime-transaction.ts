@@ -120,11 +120,11 @@ export function runTransactionalSelectionProjection(
 ): { result: GlobalRuntimeResult; state: InstallState | null } {
   const plugins = selected.run;
   const transactionEnv = runtimeHostTransactionEnv(options.env);
-  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
+  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update', true);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withHostStateLock(transactionEnv, (lock) => {
-    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
+    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update', true);
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
@@ -221,11 +221,11 @@ export function runTransactionalRuntimeRefresh(
   preflight?: (env: NodeJS.ProcessEnv, plugins: readonly PluginId[]) => void,
 ): GlobalRuntimeResult {
   const transactionEnv = runtimeHostTransactionEnv(options.env);
-  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
+  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update', true);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withHostStateLock(transactionEnv, (lock) => {
-    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
+    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update', true);
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.

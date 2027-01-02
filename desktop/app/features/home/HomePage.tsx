@@ -1,6 +1,6 @@
 import { Scroll } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
-import { boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
+import { BOARD_REPLAY_LOCATION, boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
 import { registeredLabel } from "../../api/reads";
 import { t } from "../../i18n";
 import { openOrchestrator } from "../conversation/conversation-api";
@@ -34,6 +34,7 @@ export function HomePage(props: HomePageProps) {
       <HomeOverview
         view={props.view}
         onOpenChat={props.onOpenChat}
+        onOpenReplay={props.repositories.length ? () => props.onNavigate(BOARD_REPLAY_LOCATION) : undefined}
         onOpenRepository={board}
         onOpenSeats={() => props.onNavigate({ workspace: "board", module: null, item: null })}
         onOpenWait={wait => board(wait.repository)}

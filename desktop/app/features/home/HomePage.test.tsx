@@ -23,6 +23,12 @@ const openHome = (post: Post, options: OpenOptions = {}): Promise<App> => open("
 const said = (app: App) => app.texts().join("\n");
 
 describe("Home on live reads", () => {
+  test("Home opens the distinct recorded replay route without changing project", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.press("id:home-open-replay");
+    await app.waitFor("text:#board/replay");
+  });
+
   test("a local schedule switches from date plus clock to clock only at New Year", () => {
     const next = new Date(2027, 0, 1, 8, 30).getTime();
     expect(localTimeWords(next, new Date(2026, 11, 31, 23, 59).getTime())).toBe("2027-01-01 08:30");
@@ -103,7 +109,7 @@ describe("Home on live reads", () => {
     await app.press("id:zh");
     const ringed = (id: string) => app.viewStyle(`id:${id}`)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0) === true;
     for (const id of [
-      "home-open-chat", "home-stat-waits", "home-stat-seats", "home-stat-merged",
+      "home-open-chat", "home-open-replay", "home-stat-waits", "home-stat-seats", "home-stat-merged",
       `home-wait-pane-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
     ]) {
       await app.keyboard.press("tab");
