@@ -45,16 +45,19 @@ const command = path.basename(process.argv[1]);
 if (command === 'git' && argv[0] === '-C') process.chdir(argv.splice(0, 2)[1]);
 fs.appendFileSync(process.env.CATCH_UP_ARGV_LOG, JSON.stringify({ command, argv, cwd: process.cwd() }) + '\\n');
 const config = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'fixture.json'), 'utf8'));
+// Independent fixture checkouts default to distinct GitHub repositories.
+// Explicit clones of one repository must have the same upstream PR facts.
+const repository = 'acme/' + (config.repository || path.basename(process.cwd()));
 if (command === 'git') {
   if (config.gitFail) process.exit(1);
-  if (argv[1] === 'remote') console.log('origin https://github.com/acme/widgets.git (fetch)');
+  if (argv[1] === 'remote') console.log('origin https://github.com/' + repository + '.git (fetch)');
   else if (argv[1] === 'symbolic-ref') console.log('origin/main');
   else if (argv[1] === 'worktree') console.log('worktree ' + process.cwd() + '\\nHEAD ' + 'a'.repeat(40) + '\\nbranch refs/heads/feat/local\\n');
   else if (argv[1] === 'status') console.log('# branch.head feat/local\\n# branch.ab +1 -0\\n' + (config.dirty ? '? dirty.txt' : ''));
   else process.exit(2);
 } else {
   if (config.ghFail) { console.error('authentication failed: private details'); process.exit(1); }
-  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: 'acme/widgets', url: 'https://github.com/acme/widgets', defaultBranchRef: { name: 'main' } }));
+  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: repository, url: 'https://github.com/' + repository, defaultBranchRef: { name: 'main' } }));
   else if (argv[0] === 'pr') console.log(JSON.stringify(argv[argv.indexOf('--state') + 1] === 'open' ? config.pullRequests : []));
   else process.exit(2);
 }
@@ -68,11 +71,11 @@ if (command === 'git') {
   return { root, repos, registry, env, log };
 }
 
-function pullRequest(number = 7, branch = 'feat/local') {
+function pullRequest(number = 7, branch = 'feat/local', repo = 'alpha') {
   const at = new Date().toISOString();
   return {
     number, title: 'Add widgets', state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main',
-    url: `https://github.com/acme/widgets/pull/${number}`, createdAt: at, updatedAt: at, mergedAt: null, closedAt: null,
+    url: `https://github.com/acme/${repo}/pull/${number}`, createdAt: at, updatedAt: at, mergedAt: null, closedAt: null,
     mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
     statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
   };
@@ -117,6 +120,22 @@ describe('catch-up CLI', () => {
     const calls = readFileSync(f.log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { command: string; argv: string[] });
     expect(calls.some(call => call.command === 'git' && call.argv.includes('--no-optional-locks'))).toBe(true);
     expect(calls.filter(call => call.command === 'gh' && call.argv[0] === 'pr').every(call => call.argv.includes('@me'))).toBe(true);
+  });
+
+  test('observes shared upstream PR facts once while retaining independent registered checkout identities', () => {
+    const f = fixture(['alpha', 'beta']);
+    const upstream = [pullRequest(7, 'feat/local', 'widgets')];
+    for (const path of f.repos) writeFileSync(join(path, 'fixture.json'),
+      JSON.stringify({ repository: 'widgets', dirty: path === f.repos[0], pullRequests: upstream }));
+    const result = run(['--json'], f.env);
+    expect(result.status).toBe(0);
+    const snapshot = decodeDevActivitySnapshot(JSON.parse(result.stdout));
+    expect(snapshot.repositories.map(repo => repo.repository_id).sort()).toEqual(f.repos.map(repoHarnessRepoIdFor).sort());
+    expect(snapshot.items).toHaveLength(2);
+    expect(snapshot.items.every(item => item.pull_request?.number === 7)).toBe(true);
+    const calls = readFileSync(f.log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { command: string; argv: string[] });
+    expect(calls.filter(call => call.command === 'gh' && call.argv[0] === 'repo')).toHaveLength(2);
+    expect(calls.filter(call => call.command === 'gh' && call.argv[0] === 'pr')).toHaveLength(3);
   });
 
   test('prints the default text brief and applies the cap only to item lines', () => {
