@@ -248,7 +248,7 @@ describe('the operator source of the factory day', () => {
     };
     // A project that never had a pull request has no merge to miss.
     expect([health('unavailable'), health('not_configured')]).toEqual([[false, null], [true, null]]);
-    expect(count('2027-01-01')).toEqual([true, null]);
+    expect(count('2027-01-01')).toEqual([false, null]);
     // A remote that is gone does not prove what happened to the recorded work.
     current = snapshot(at(11, 30), [pull(1)], repository);
     count();

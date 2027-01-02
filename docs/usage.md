@@ -665,8 +665,10 @@ reviews are recorded from the first run of this version on. Merges of the last
 7 days come with the first snapshot. `previous` names the last earlier day with a
 record. `merges_complete` is true when an answer of GitHub proves that the day holds each
 merge of the owner's own pull requests: for a finished day an answer from after
-its end, for today one from the last 90 minutes. Today is counted up to that
-answer, and `merges_read_at` names its time. It proves nothing about checks,
+its end, for today one from the last 90 minutes. Today is counted up to each
+project’s own answer, and `merges_read_at` names its time. Home gives the observed
+sum and labels the oldest update, not a common cutoff. A local-only project does
+not certify a finished day. It proves nothing about checks,
 reviews, worker starts or other authors. A worker start that names only an issue
 has no end, because no record proves one.
 

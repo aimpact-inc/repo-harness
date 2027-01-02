@@ -122,7 +122,7 @@ export function daySentence(day: FactoryDayV1, now: number): string {
   const moved = projects.reduce((sum, project) => sum + project.moved, 0);
   const complete = projects.every(project => project.complete);
   const name = dayName(day.date, now).words;
-  if (merged > 0) return t(complete ? "home.day.merged" : "home.day.mergedAtLeast", { day: name, count: merged });
+  if (merged > 0) return t(complete ? (dayReadAt(day) === null ? "home.day.merged" : "home.day.mergedObserved") : "home.day.mergedAtLeast", { day: name, count: merged });
   if (moved > 0) return t("home.day.moved", { day: name, count: moved });
   return t("home.day.quiet", { day: name });
 }

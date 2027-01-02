@@ -136,8 +136,8 @@ export function createFactoryDay(options: {
         const observed = github?.status === 'ok' && github.observed_at !== null ? Date.parse(github.observed_at) : null;
         const collected = activity.collected_at === null ? null : Date.parse(activity.collected_at);
         const answered = observed !== null && observed >= needed && collected !== null && collected - DEV_ACTIVITY_SHIPPED_WINDOW_MS <= from.getTime();
-        // A project that has no GitHub repository, and no pull request in the record, has no merge to miss.
-        const local = github?.status === 'not_configured' && !Object.keys(current.repositories[repo.id]?.pulls ?? {}).length;
+        // A local-only project with no PR record has no current GitHub source. It does not certify any completed day.
+        const local = !finished && github?.status === 'not_configured' && !Object.keys(current.repositories[repo.id]?.pulls ?? {}).length;
         return {
           repository_id: repo.id, merges_complete: answered || local, launches: starts.get(repo.id) ?? [],
           merges_read_at: !finished && observed !== null ? new Date(observed).toISOString() : null,

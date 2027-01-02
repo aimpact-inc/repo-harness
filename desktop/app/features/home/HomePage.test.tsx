@@ -323,7 +323,7 @@ describe("the day of the factory on Home", () => {
   test("one sentence says what merged and what waits, and the page rests on the present", async () => {
     const app = await openDay("usual", null);
     await app.waitFor("id:home-factory");
-    expect(said(app)).toContain("Today: 3 of yours merged. Nothing waits for you.");
+    expect(said(app)).toContain("Today: 3 of your merges observed. Nothing waits for you.");
     expect(app.texts()).toContain("Now");
     // At rest, the line of words is the newest record.
     expect(app.texts("id:home-factory-caption").join(" ")).toContain("15:10");
@@ -389,9 +389,19 @@ describe("the day of the factory on Home", () => {
   });
 
   test("today says how old its oldest answer of GitHub is, and an earlier day does not", async () => {
-    const app = await openDay("usual", YESTERDAY);
+    const current = sampleDay("usual", TODAY, localInstant(TODAY, 18), YESTERDAY, PROJECTS);
+    // A newer answer (17:55) includes a merge after the oldest answer (17:50).
+    const first = current.repositories[0]!;
+    const pr = 999;
+    const event = { id: "later-merge", at: localInstant(TODAY, 17, 53), kind: "merged" as const, pull_request: pr, head_sha: null, source_ref: "pull_request", commit_time: null, detail: null, timed: true };
+    const body = { ...current, repositories: [{ ...first, events: [...first.events, event], pull_requests: [...first.pull_requests, { number: pr, title: "Later merge", issues: [] }] }, ...current.repositories.slice(1)] };
+    const app = await openDay("usual", YESTERDAY, { network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: { body },
+      [`${ORIGIN}/api/v1/factory/day?date=${YESTERDAY}`]: { body: sampleDay("usual", YESTERDAY, localInstant(YESTERDAY, 23, 59), null, PROJECTS) },
+    } });
     await app.waitFor("id:home-day-read");
-    expect(app.texts("id:home-day-read")).toEqual(["Updated 17:50"]);
+    expect(app.texts("id:home-day-read")).toEqual(["Oldest update 17:50"]);
+    await sees(app, "Today: 4 of your merges observed.");
     await app.press("id:home-day-earlier");
     await sees(app, "Yesterday: 3 of yours merged.");
     expect(app.shows("id:home-day-read")).toBe(false);
