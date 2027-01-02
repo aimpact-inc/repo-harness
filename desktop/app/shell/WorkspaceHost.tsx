@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { postDecodedWrite } from "../api/write-result";
+import { decodePmConfigurationView,pmConfigurationPath } from "@rh/core/operator/pm-configuration";
 import { SETUP_REPAIR_PATH, decodeSetupRepairResult, setupRepairPmMessage } from "@rh/core/setup/repair";
 import type { SetupCheck } from "@rh/core/setup/types";
 import { getJson, type OperatorStore } from "../api/client";
@@ -134,12 +135,21 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   });
   // One explicit Environment repair, pinned to the selected project and host.
   const repairState=signal<{id:string;state:"running"|"passed"|"unavailable";collectedAt:string|null}|null>(null);
-  const repairHandoff=signal<{origin:string;repositoryId:string;hostEpoch:unknown;text:string}|null>(null);
+  const repairHandoff=signal<{origin:string;repositoryId:string;hostEpoch:unknown;text:string;state:"queued"|"submitting"|"refused"}|null>(null);
   const repairRequests=new Map<string,{origin:string;repositoryId:string|null;hostEpoch:unknown;checkId:string;requestId:string}>();
   const repairScope=(scope:{origin:string;repositoryId:string|null;hostEpoch:unknown})=>props.origin===scope.origin&&
     (selectedRepository()?.id??null)===scope.repositoryId&&props.store.registryObservation()?.hostEpoch===scope.hostEpoch;
   effect(()=>{const waiting=repairHandoff();if(waiting&&!repairScope(waiting))repairHandoff.set(null);});
-  const repairCheck=async(check:SetupCheck):Promise<boolean>=>{
+  const configuredPm=async(repositoryId:string):Promise<boolean>=>{
+    // No discovery, no new PM creation. A local-only setup read also works before GitHub login.
+    for(const fields of [{},{local_only:true}]){
+      try{const response=await OperatorHost.postWrite(`${pmConfigurationPath(repositoryId)}/read`,JSON.stringify(fields));
+        if(response.status===200)return decodePmConfigurationView(JSON.parse(response.body),repositoryId).pm!==null;
+      }catch{/* Preserve the existing bootstrap repair channel if the PM cannot be verified. */}
+    }
+    return false;
+  };
+  const repairCheck=async(check:SetupCheck):Promise<boolean|{text:string;inspectOnly:boolean}>=>{
     if(!props.origin)return false;
     if(repairState()?.state==="running")return true;
     const scope={origin:props.origin,repositoryId:selectedRepository()?.id??null,hostEpoch:props.store.registryObservation()?.hostEpoch};
@@ -158,9 +168,12 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     if(value.outcome==="verified"||value.outcome==="already_clear"){
       repairState.set({id:check.id,state:"passed",collectedAt:value.collected_at});props.onRefresh();return true;
     }
+    const configured=own.repositoryId!==null&&await configuredPm(own.repositoryId);
+    if(!repairScope(own)){repairState.set(null);return true;}
     repairState.set({id:check.id,state:"unavailable",collectedAt:value.collected_at});
-    if(!own.repositoryId)return false; // Existing Environment bootstrap when no project PM exists.
-    repairHandoff.set({origin:own.origin,repositoryId:own.repositoryId,hostEpoch:own.hostEpoch,text:setupRepairPmMessage(check,value)});
+    const text=setupRepairPmMessage(check,value);
+    if(!own.repositoryId||!configured)return {text,inspectOnly:value.outcome==="prior_unknown"||value.outcome==="readback_unavailable"};
+    repairHandoff.set({origin:own.origin,repositoryId:own.repositoryId,hostEpoch:own.hostEpoch,text,state:"queued"});
     props.store.openProjectPm(own.repositoryId);return true;
   };
   const plan = () => (planned()?.repositoryId === props.store.selectedRepoId() ? planned()!.plan : null);
@@ -313,12 +326,19 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
               };
               effect(()=>{
                 const repair=repairHandoff();
-                if(!repair||repair.origin!==pm.origin||repair.repositoryId!==pm.repositoryId||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
-                const timer=setTimeout(()=>{
-                  if(repairHandoff()!==repair||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
-                  repairHandoff.set(null);void pm.chat.sendRepair(repair.text);
-                },0);
-                return ()=>clearTimeout(timer);
+                if(!repair||repair.state!=="queued"||repair.origin!==pm.origin||repair.repositoryId!==pm.repositoryId||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
+                let cancelled=false;
+                void Promise.resolve().then(()=>{
+                  if(cancelled||repairHandoff()!==repair||!repairScope(repair)||workspace()!=="pm"||pm.chat.unread()||pm.chat.view()===null||pm.chat.busy()||pm.chat.pending()!==null)return;
+                  const submitting={...repair,state:"submitting" as const};
+                  repairHandoff.set(submitting);
+                  void pm.chat.sendRepair(repair.text).then(sent=>{
+                    if(repairHandoff()!==submitting||!repairScope(submitting))return;
+                    if(sent||pm.chat.pending()!==null)repairHandoff.set(null);
+                    else repairHandoff.set({...submitting,state:"refused"});
+                  });
+                });
+                return ()=>{cancelled=true;};
               });
               // One attempted prefill after the explicit navigation. Existing drafts/quotes stay untouched.
               useHandoff();
@@ -337,8 +357,11 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                         </If>
                         <If when={repairHandoff()?.repositoryId===pm.repositoryId}>
                           <Card size="sm" class="gap-2" testID="pm-repair-waiting">
-                            <Text class="text-sm text-muted-foreground">{t("pm.repair.waiting")}</Text>
-                            <Button size="sm" variant="ghost" onPress={()=>repairHandoff.set(null)}>{t("pm.repair.cancel")}</Button>
+                            <Text class="text-sm text-muted-foreground">{t(repairHandoff()?.state==="refused"?"pm.repair.refused":"pm.repair.waiting")}</Text>
+                            <If when={repairHandoff()?.state==="refused"}>
+                              <Button testID="pm-repair-retry" size="sm" onPress={()=>{const current=repairHandoff();if(current?.state==="refused")repairHandoff.set({...current,state:"queued"});}}>{t("pm.repair.retry")}</Button>
+                            </If>
+                            <Button size="sm" variant="ghost" disabled={repairHandoff()?.state==="submitting"} onPress={()=>repairHandoff.set(null)}>{t("pm.repair.cancel")}</Button>
                           </Card>
                         </If>
                         <If when={guidedProject()===pm.repositoryId&&!pm.chat.unread()&&pm.chat.view()!==null}>

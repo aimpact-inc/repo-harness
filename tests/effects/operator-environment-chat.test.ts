@@ -803,6 +803,32 @@ describe('direct setup repair',()=>{
     const audit=readOperatorAuditRecords(operatorAuditPath(env));
     expect(audit.filter(row=>row.request_id===old).map(row=>row.phase)).toEqual(['intent']);
   });
+  test('retry of the same unresolved repair UUID performs a fresh read-only reconciliation and keeps unknown results from being replayed',async()=>{
+    let checks=[REPAIR],launches=0,reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+    }));
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const input={check_id:REPAIR.id},lost=randomUUID();
+    const first=await runOperatorWrite(lost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    expect(first.status).toBe(409);
+    const reconciled=await send(h,SETUP_REPAIR_PATH,input,lost);
+    expect(reconciled.status).toBe(200);
+    const result=decodeSetupRepairResult(await reconciled.json(),REPAIR.id);
+    expect(result.outcome).toBe('prior_unknown');expect(launches).toBe(0);expect(reads).toBe(1);
+    expect(await (await send(h,SETUP_REPAIR_PATH,input,lost)).json()).toEqual(result);
+    expect(reads).toBe(1);
+    const still=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(still.outcome).toBe('prior_unknown');expect(launches).toBe(0);
+    // A lost request whose fresh check is now clear can itself reconcile without a second CLI launch.
+    checks=[];const laterLost=randomUUID();
+    await runOperatorWrite(laterLost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input,laterLost)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    checks=[REPAIR];const fresh=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(fresh.outcome).toBe('verified');expect(launches).toBe(1);
+  });
   test('complex and failed repair return fresh evidence for the current PM; arbitrary command is never executed',async()=>{
     let checks=[INIT];
     const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({

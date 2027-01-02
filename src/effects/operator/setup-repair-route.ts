@@ -42,6 +42,11 @@ export function setupRepairWriteRoute(ports:EnvironmentChatToolPorts, refresh:()
       const result=await repairSetupCheck(id,ports,AbortSignal.timeout(6*60_000),priorUnknown);
       refresh();
       return {status:200,body:result as unknown as JsonValue};
+    },reconcile:async()=>{
+      // Exact unresolved UUID: observe the check only, never replay its CLI command.
+      // A still-present check records prior_unknown, not original action success.
+      const result=await repairSetupCheck(id,ports,AbortSignal.timeout(90_000),true);
+      refresh();return {status:200,body:result as unknown as JsonValue};
     }};
   }};
 }

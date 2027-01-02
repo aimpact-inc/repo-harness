@@ -251,11 +251,12 @@ export function priorSqliteSetupRepairUnknown(path:string,binding:string,request
     if(!parseOperatorRequestId(requestId)||!/^[0-9a-f]{64}$/u.test(binding))unavailable();
     const row=db.query<Row,[string,string]>(`SELECT ${FIELDS} FROM audit_request
       WHERE project IS NULL AND operation='setup_repair' AND target='setup_repair' AND binding=? AND request_id<>?
-      AND (result IS NULL OR (json_extract(result,'$.status')=200 AND json_extract(result,'$.body.outcome') IN ('already_clear','verified')))
+      AND (result IS NULL OR (json_extract(result,'$.status')=200 AND json_extract(result,'$.body.outcome') IN ('already_clear','verified','prior_unknown')))
       ORDER BY rowid DESC LIMIT 1`).get(binding,requestId);
     if(!row)return false;
     const state=decodeRow(row);
-    return state.result===null;
+    const body=state.result?.body;
+    return state.result===null||Boolean(body&&typeof body==='object'&&'outcome' in body&&body.outcome==='prior_unknown');
   });
 }
 

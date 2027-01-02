@@ -87,7 +87,7 @@ export interface EnvironmentPageProps {
   readonly initialProjectProfile?: ProjectProfileState;
   /** The environment chat; tests inject one with fixed ports. */
   readonly chat?: EnvironmentChatController;
-  readonly onRepairCheck?: (check:SetupCheck)=>Promise<boolean>;
+  readonly onRepairCheck?: (check:SetupCheck)=>Promise<boolean|{readonly text:string;readonly inspectOnly:boolean}>;
   readonly repairState?: { readonly id:string; readonly state:"running"|"passed"|"unavailable"; readonly collectedAt:string|null } | null;
 }
 
@@ -201,7 +201,11 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   const repair: CheckRepair = {
     direct:props.onRepairCheck!==undefined,
     onRepair: (check: SetupCheck) => {void (async()=>{
-      if(props.onRepairCheck && await props.onRepairCheck(check))return;
+      const result=props.onRepairCheck?await props.onRepairCheck(check):false;
+      if(result===true)return;
+      if(typeof result==="object"){
+        chat.prefill(result.text,result.inspectOnly?null:{action_id:check.id,title:checkWords(check.id)});return;
+      }
       chat.prefill(
         environmentRepairPrefill(check, {
           issue: t("environment.chat.prefill.issue"),
