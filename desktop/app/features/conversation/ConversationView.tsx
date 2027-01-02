@@ -18,6 +18,7 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupTextarea,
+  QuotedAbove,
   ResizablePanel,
   ResizablePanelGroup,
   Spinner,
@@ -158,44 +159,46 @@ function ComposerBox(props: ConversationViewProps) {
   return (
     <View class="gap-2 border-t border-border pt-3">
       <ComposerNote {...props} />
-      <If when={props.composer.quote}>
-        {(quote) => (
-          <View testID="conversation-quote" class="flex-row items-center gap-2 border-l-2 border-primary pl-2">
-            <Text class="min-w-0 flex-1 text-xs text-muted-foreground line-clamp-1">
-              {t("conversation.quote", { who: quote().who, text: opening(quote().text, QUOTE_BAR_CHARS) })}
-            </Text>
-            <Button
-              testID="conversation-quote-clear"
-              size="icon-sm"
-              variant="ghost"
-              accessibilityLabel={t("conversation.quote.clear")}
-              disabled={held()}
-              onPress={props.onClearQuote}
-            >
-              <Icon name="x" />
+      <View>
+        <If when={props.composer.quote}>
+          {(quote) => (
+            <QuotedAbove testID="conversation-quote">
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground line-clamp-1">
+                {t("conversation.quote", { who: quote().who, text: opening(quote().text, QUOTE_BAR_CHARS) })}
+              </Text>
+              <Button
+                testID="conversation-quote-clear"
+                size="icon-sm"
+                variant="ghost"
+                accessibilityLabel={t("conversation.quote.clear")}
+                disabled={held()}
+                onPress={props.onClearQuote}
+              >
+                <Icon name="x" />
+              </Button>
+            </QuotedAbove>
+          )}
+        </If>
+        <InputGroup invalid={invalid() !== null} disabled={held()}>
+          <InputGroupTextarea
+            testID="conversation-input"
+            autoCorrect={platform.os !== "windows"}
+            value={props.composer.text}
+            placeholder={t("conversation.field")}
+            accessibilityLabel={t("conversation.field")}
+            accessibilityHint={t("conversation.field.hint")}
+            disabled={held()}
+            invalid={invalid() !== null}
+            class="min-h-10 max-h-40"
+            onChange={(event) => props.onDraft(event.value)}
+          />
+          <InputGroupAddon align="block-end" class="justify-end">
+            <Button testID="conversation-send" size="sm" loading={running()} disabled={!props.canSend} onPress={props.onSend}>
+              {t(running() ? "conversation.sending" : "conversation.send")}
             </Button>
-          </View>
-        )}
-      </If>
-      <InputGroup invalid={invalid() !== null} disabled={held()}>
-        <InputGroupTextarea
-          testID="conversation-input"
-          autoCorrect={platform.os !== "windows"}
-          value={props.composer.text}
-          placeholder={t("conversation.field")}
-          accessibilityLabel={t("conversation.field")}
-          accessibilityHint={t("conversation.field.hint")}
-          disabled={held()}
-          invalid={invalid() !== null}
-          class="min-h-10 max-h-40"
-          onChange={(event) => props.onDraft(event.value)}
-        />
-        <InputGroupAddon align="block-end" class="justify-end">
-          <Button testID="conversation-send" size="sm" loading={running()} disabled={!props.canSend} onPress={props.onSend}>
-            {t(running() ? "conversation.sending" : "conversation.send")}
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
+          </InputGroupAddon>
+        </InputGroup>
+      </View>
       <If
         when={invalid()}
         else={<Text class="text-xs text-muted-foreground">{t("conversation.field.hint")}</Text>}

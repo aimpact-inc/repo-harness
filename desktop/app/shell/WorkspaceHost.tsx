@@ -23,6 +23,7 @@ import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { configuredPm } from "../features/direction/pm-configured";
 import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
+import { projectWorkFacts, type WorkFacts } from "../features/direction/pm-results";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
 import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
@@ -111,6 +112,14 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     return id !== null && repositories.some((repo) => repo.repository_id === id)
       ? { id, label: registeredLabel(repositories, id) }
       : null;
+  });
+  /** The titles of the selected project's work, from reads that the app makes anyway. */
+  const workFacts = computed((): WorkFacts => {
+    const id = selectedRepository()?.id;
+    const activity = props.store.devActivity();
+    const pulls = (activity?.items ?? []).flatMap(({ repository_id, pull_request: pull }) =>
+      repository_id === id && pull !== null ? [pull] : []);
+    return projectWorkFacts(props.threads.issueEvidence ?? [], pulls);
   });
 
   const projectToolsLoader = createSnapshotLoader(async (sig) => {
@@ -367,7 +376,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                             <Button variant="ghost" size="sm" onPress={()=>{clearPmOnboardingCheckpoint();guidedProject.set(null);}}>{t("pm.onboard.later")}</Button>
                           </Card>
                         </If>
-                        <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                        <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} facts={workFacts()}/>
                       </ResizablePanel>
                       <ResizablePanel minSize={280} class="min-h-0 pl-4">
                         <If when={props.store.code() === null}>
@@ -393,6 +402,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                         planned.set({repositoryId:pm.repositoryId,plan:next});
                         props.store.navigate({workspace:"architecture",module:null,item:null});
                       }}}
+                      facts={workFacts()}
                     />
                   </View>
                 </If>
