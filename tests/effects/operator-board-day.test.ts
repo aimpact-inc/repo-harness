@@ -16,7 +16,7 @@ const pull = (number: number, fields: Partial<DayPullRequestV1> = {}): DayPullRe
   comments: { truncated: false, comments: [] }, truncated: [], ...fields,
 });
 const day = (pulls: DayPullRequestV1[]): BoardDayV1 => projectBoardDay({
-  repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls, pulls_truncated: false, launches: [], merged: null, day_finished: false,
+  repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls, pulls_truncated: false, launches: [], writer_source: 'observed', merged: null, day_finished: false,
 });
 const line = (value: BoardDayV1, when: string) => dayLine(value, eventsUntil(value, Date.parse(when)));
 
@@ -32,7 +32,7 @@ describe('the Line of one day', () => {
 
   test('a card that fails its check keeps the name of the check while a review runs, and shows the reviewer', () => {
     const value = projectBoardDay({
-      repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls_truncated: false, merged: null, day_finished: false,
+      repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls_truncated: false, writer_source: 'observed', merged: null, day_finished: false,
       launches: [{ kind: 'review', receipt: 'r1', runtime: 'claude', at: at(12), seat: 'worker-1', model: null, pull_request: 1, issues: [] }],
       pulls: [pull(1, { commits: [{ oid: A, authored_at: at(9), observed_at: at(9), checks: [
         { id: '1', name: 'Required / CI', started_at: at(10), completed_at: at(11), result: 'failed' },
