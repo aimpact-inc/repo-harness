@@ -99,9 +99,8 @@ function validateInputs(value: unknown, context: string): VerificationCheckInput
 function isForbiddenEvidenceProducerCommand(command: string): boolean {
   if (command.includes("benchmark:harness") || command.includes("run-harness-profile-benchmark")) return true;
   if (/(^|\s)codex\s+exec(?:\s|$)/.test(command) || /(^|\s)claude\s+-p(?:\s|$)/.test(command)) return true;
-  if (!command.includes("--dry-run")
-    && /(^|\s)(?:repo-harness|(?:\S*\/)?index\.ts)\s+init(?:\s|$)/.test(command)) return true;
-  return !command.includes("--dry-run") && /(^|\s)install(?:\s|$)/.test(command);
+  return !command.includes("--dry-run")
+    && /(^|\s)(?:repo-harness|rh|(?:\S*\/)?(?:src\/cli\/)?index\.ts)\s+(?:init|install)(?:\s|$)/.test(command);
 }
 
 function validateBaseline(value: unknown, context: string): VerificationBaselineReference {
