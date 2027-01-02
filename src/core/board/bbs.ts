@@ -1,5 +1,5 @@
 import { decodeFactoryLive } from './bbs/factory';
-export type { FactoryLiveV1, FactoryRepositoryV1, FactoryWorkerV1, FactoryPmV1 } from './bbs/factory';
+export type { FactoryLiveV2, FactoryRepositoryV1, FactoryWorkerV1, FactoryPmV1 } from './bbs/factory';
 import {
   BbsError, bounded, count, d, freshness, invalid, list, MAX_MERGES, MAX_REPOSITORIES, MAX_SUGGESTIONS, MAX_TAGS,
   MAX_WAITS, operatorId, positive, readCounts, readParents, readRow, repository, rowKey, timestamp,

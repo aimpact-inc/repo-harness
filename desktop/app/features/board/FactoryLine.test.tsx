@@ -2,7 +2,7 @@ import { liveCampusHits } from "./campus-live-draw";
 import type { FactoryLiveRow } from "./factory-live";
 import { campusLayout } from "./campus-layout";
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
-import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
+import { projectBoardDay, type BoardDayV2, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
 import { recordedActivitySummary } from "./FactoryLine";
 import { localInstant, sampleDay } from "../home/home-day.fixture";
@@ -20,10 +20,10 @@ const FAILED = pull(1, { commits: [{ oid: HEAD, authored_at: at(8), observed_at:
   { id: "1", name: "Required / CI", started_at: at(9), completed_at: at(10), result: "failed" },
 ] }] });
 const MERGED = pull(2, { merged_at: at(11), closed_at: at(11) });
-const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED], launches: readonly DayLaunchV1[] = []): BoardDayV1 => projectBoardDay({
+const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED], launches: readonly DayLaunchV1[] = []): BoardDayV2 => projectBoardDay({
   repository: "o/r", from: at(0), to: until, observed_at: until, pulls, pulls_truncated: false, launches, merged: null, day_finished: false,
 });
-const ok = (value: BoardDayV1): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: { state: "ready", day: value } });
+const ok = (value: BoardDayV2): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: { state: "ready", day: value } });
 const refused = (code: string): StubResponse => ({ status: 503, body: { error: { code, message: "private detail", next_action: "private" } } });
 const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) => {
   const asked = { count: 0 };

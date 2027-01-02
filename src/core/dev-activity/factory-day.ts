@@ -1,4 +1,4 @@
-import { DAY_EVENT_KINDS, type BoardDayV1, type DayEventKind, type DayEventV1 } from '../board/day';
+import { DAY_EVENT_KINDS, DAY_ROLES, launchRole, type BoardDayEventV2, type BoardDayV2, type DayEventKind, type DayEventV1 } from '../board/day';
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from './types';
 import { decodeReaders } from '../evidence/decode-readers';
 
@@ -7,9 +7,15 @@ import { decodeReaders } from '../evidence/decode-readers';
  * operator already has, so a page can ask for it at any time without a read of GitHub.
  */
 export const FACTORY_DAY_KIND = 'repo-harness.factory-day';
+export const FACTORY_DAY_PROTOCOL = 2 as const;
 
-export interface FactoryDayEventV1 extends DayEventV1 {
+/** Stored event metadata is deliberately unchanged (FactoryRecord protocol 1). */
+interface FactoryRecordedEvent extends Omit<DayEventV1, 'role' | 'model'> {
   /** False when only the state is known: the change happened before this machine looked, at an unknown time. */
+  readonly timed: boolean;
+}
+
+export interface FactoryDayEventV2 extends BoardDayEventV2 {
   readonly timed: boolean;
 }
 
@@ -31,14 +37,14 @@ export interface FactoryDayRepositoryV1 {
   readonly merges_complete: boolean;
   /** While the day still runs: the time of the answer of GitHub that the merges rest on. Null for a finished day and without an answer. */
   readonly merges_read_at: string | null;
-  readonly pull_requests: BoardDayV1['pull_requests'];
-  readonly events: readonly FactoryDayEventV1[];
+  readonly pull_requests: BoardDayV2['pull_requests'];
+  readonly events: readonly FactoryDayEventV2[];
   readonly workers: readonly FactoryDayWorkerV1[];
 }
 
-export interface FactoryDayV1 {
+export interface FactoryDayV2 {
   readonly kind: typeof FACTORY_DAY_KIND;
-  readonly protocol: 1;
+  readonly protocol: typeof FACTORY_DAY_PROTOCOL;
   /** The local calendar day, `YYYY-MM-DD`. */
   readonly date: string;
   readonly from: string;
@@ -63,7 +69,7 @@ export interface FactoryRecord {
   /** By registry id, then by pull request number. */
   readonly repositories: Readonly<Record<string, {
     readonly pulls: Readonly<Record<string, FactoryPullSeen>>;
-    readonly events: readonly FactoryDayEventV1[];
+    readonly events: readonly FactoryRecordedEvent[];
   }>>;
 }
 
@@ -77,11 +83,11 @@ const CHECK_KIND = { success: 'check_passed', failure: 'check_failed', pending: 
 const REVIEW_KIND = { approved: 'review_passed', changes_requested: 'review_returned', review_required: null, none: null } as const;
 
 /** The changes between the last observation of one pull request and this one. */
-function pullEvents(pr: DevActivityPullRequest, created: string | null, before: FactoryPullSeen | undefined, observed: string): FactoryDayEventV1[] {
-  const event = (kind: DayEventKind, at: string, timed: boolean, ref: string): FactoryDayEventV1 => ({
+function pullEvents(pr: DevActivityPullRequest, created: string | null, before: FactoryPullSeen | undefined, observed: string): FactoryRecordedEvent[] {
+  const event = (kind: DayEventKind, at: string, timed: boolean, ref: string): FactoryRecordedEvent => ({
     id: `${pr.number}:${kind}:${ref}`, at, kind, pull_request: pr.number, head_sha: pr.head_sha, source_ref: ref, commit_time: null, detail: null, timed,
   });
-  const events: FactoryDayEventV1[] = [];
+  const events: FactoryRecordedEvent[] = [];
   if (before === undefined && created !== null) events.push(event('opened', created, true, 'pull_request'));
   if (pr.state === 'open') {
     // GitHub names the time of a check. It counts when it is after all that the record already holds of this pull request.
@@ -120,7 +126,7 @@ export function recordFactoryObservation(record: FactoryRecord, activity: DevAct
     const observed = sources.find(source => source.kind === 'github')?.observed_at ?? null;
     if (observed === null) { repositories[id] = before; continue; }
     const pulls: Record<string, FactoryPullSeen> = { ...before.pulls };
-    const added: FactoryDayEventV1[] = [];
+    const added: FactoryRecordedEvent[] = [];
     for (const item of activity.items) {
       const pr = item.pull_request;
       if (item.repository_id !== id || pr === null) continue;
@@ -163,6 +169,8 @@ export interface FactoryLaunch {
   readonly at: string;
   readonly seat: string;
   readonly agent: string | null;
+  /** Explicit model from lifecycle evidence, not inferred from the seat. */
+  readonly model: string | null;
   readonly issue: number | null;
   readonly pull_request: number | null;
   /** When the pull request of an issue start became known. */
@@ -180,10 +188,10 @@ export function projectFactoryDay(input: {
   readonly record: FactoryRecord;
   /** The registered projects, in the order of the registry. */
   readonly repositories: readonly (Pick<FactoryDayRepositoryV1, 'repository_id' | 'merges_complete' | 'merges_read_at'> & { readonly launches: readonly FactoryLaunch[] })[];
-}): FactoryDayV1 {
+}): FactoryDayV2 {
   const from = time(input.from), to = time(input.to);
   return {
-    kind: FACTORY_DAY_KIND, protocol: 1, date: input.date, from: input.from, to: input.to, previous: input.previous,
+    kind: FACTORY_DAY_KIND, protocol: FACTORY_DAY_PROTOCOL, date: input.date, from: input.from, to: input.to, previous: input.previous,
     repositories: input.repositories.map(({ repository_id, merges_complete, merges_read_at, launches: recorded }) => {
       const own = input.record.repositories[repository_id] ?? { pulls: {}, events: [] };
       // A link that came after the merge, or to an unknown pull request, proves the work on the issue only.
@@ -201,11 +209,12 @@ export function projectFactoryDay(input: {
         if ((event.kind === 'merged' || event.kind === 'closed') && time(event.at) < from) ended.add(event.pull_request);
         else ended.delete(event.pull_request);
       }
-      const starts = launches.flatMap((launch): FactoryDayEventV1[] => launch.pull_request === null || own.pulls[launch.pull_request] === undefined ? [] : [{
+      const starts = launches.flatMap((launch): FactoryDayEventV2[] => launch.pull_request === null || own.pulls[launch.pull_request] === undefined ? [] : [{
         id: `${launch.pull_request}:${launch.kind}:${launch.id}`, at: launch.at, kind: launch.kind, pull_request: launch.pull_request,
         source_ref: launch.id, head_sha: null, commit_time: null, detail: launch.agent, timed: true,
+        role: launchRole({ kind: launch.kind === 'work_started' ? 'worker' : 'review', seat: launch.seat }), model: launch.model,
       }]);
-      const events = [...own.events, ...starts].filter(event => time(event.at) <= to && !ended.has(event.pull_request)).sort(order);
+      const events: FactoryDayEventV2[] = [...own.events.map(event => ({ ...event, role: null, model: null })), ...starts].filter(event => time(event.at) <= to && !ended.has(event.pull_request)).sort(order);
       const numbers = [...new Set(events.map(event => event.pull_request))].sort((a, b) => a - b);
       return {
         repository_id, merges_complete, merges_read_at, events,
@@ -221,8 +230,8 @@ const text = (value: unknown): string => d.match(value, /^/u, 'text');
 const instant = (value: unknown): string => d.match(value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u, 'time');
 const day = (value: unknown): string => d.match(value, /^\d{4}-\d{2}-\d{2}$/u, 'date');
 
-function decodeEvent(value: unknown): FactoryDayEventV1 {
-  const v = d.obj(value, ['id', 'at', 'kind', 'pull_request', 'source_ref', 'head_sha', 'commit_time', 'detail', 'timed'], 'event');
+const EVENT_FIELDS = ['id', 'at', 'kind', 'pull_request', 'source_ref', 'head_sha', 'commit_time', 'detail', 'timed'] as const;
+function eventFields(v: Record<string, unknown>): FactoryRecordedEvent {
   return {
     id: text(v.id), at: instant(v.at), kind: d.oneOf(v.kind, DAY_EVENT_KINDS, 'event kind'), pull_request: d.count(v.pull_request, 'number'),
     source_ref: text(v.source_ref), head_sha: d.nullable(v.head_sha, text), commit_time: d.nullable(v.commit_time, instant),
@@ -230,11 +239,20 @@ function decodeEvent(value: unknown): FactoryDayEventV1 {
   };
 }
 
-export function decodeFactoryDay(value: unknown): FactoryDayV1 {
+function decodeRecordedEvent(value: unknown): FactoryRecordedEvent {
+  return eventFields(d.obj(value, EVENT_FIELDS, 'record event'));
+}
+
+function decodeEvent(value: unknown): FactoryDayEventV2 {
+  const v = d.obj(value, [...EVENT_FIELDS, 'role', 'model'], 'event');
+  return { ...eventFields(v), role: d.nullable(v.role, x => d.oneOf(x, DAY_ROLES, 'role')), model: d.nullable(v.model, text) };
+}
+
+export function decodeFactoryDay(value: unknown): FactoryDayV2 {
   const v = d.obj(value, ['kind', 'protocol', 'date', 'from', 'to', 'previous', 'repositories'], 'document');
-  if (v.kind !== FACTORY_DAY_KIND || v.protocol !== 1) throw new Error('factory day invalid: protocol');
+  if (v.kind !== FACTORY_DAY_KIND || v.protocol !== FACTORY_DAY_PROTOCOL) throw new Error('factory day invalid: protocol');
   return {
-    kind: FACTORY_DAY_KIND, protocol: 1, date: day(v.date), from: instant(v.from), to: instant(v.to), previous: d.nullable(v.previous, day),
+    kind: FACTORY_DAY_KIND, protocol: FACTORY_DAY_PROTOCOL, date: day(v.date), from: instant(v.from), to: instant(v.to), previous: d.nullable(v.previous, day),
     repositories: d.array(v.repositories, 'repositories').map((entry) => {
       const repo = d.obj(entry, ['repository_id', 'merges_complete', 'merges_read_at', 'pull_requests', 'events', 'workers'], 'repository');
       return {
@@ -265,7 +283,7 @@ export function decodeFactoryRecord(value: unknown): FactoryRecord {
     repositories: Object.fromEntries(entries(root.repositories, 'repositories').map(([id, raw]) => {
       const repo = d.obj(raw, ['pulls', 'events'], 'repository');
       return [id, {
-        events: d.array(repo.events, 'events').map(decodeEvent),
+        events: d.array(repo.events, 'events').map(decodeRecordedEvent),
         pulls: Object.fromEntries(entries(repo.pulls, 'pulls').map(([number, entry]) => {
           const pull = d.obj(entry, ['title', 'state', 'head', 'ci', 'review', 'at'], 'pull');
           return [d.match(number, /^[1-9]\d*$/u, 'number'), {

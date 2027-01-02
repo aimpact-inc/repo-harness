@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import type { BoardDayV1 } from '../../core/board/day';
+import type { BoardDayV2 } from '../../core/board/day';
 import { githubRemoteRepository } from '../../core/board/source';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { BoardDayReadFailure, BoardDayView } from '../../core/operator/board-day';
@@ -50,7 +50,7 @@ export interface BoardDayCacheOptions {
   readonly scope?: (id: string, signal: AbortSignal) => Promise<ScopeResult>;
   /** Null means the shared observation is unavailable. */
   readonly changed: (id: string) => string | null;
-  readonly read?: (input: { readonly repo_root: string; readonly expected_repository: string; readonly date: string; readonly now: Date; readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal }) => Promise<BoardDayV1>;
+  readonly read?: (input: { readonly repo_root: string; readonly expected_repository: string; readonly date: string; readonly now: Date; readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal }) => Promise<BoardDayV2>;
   readonly now?: () => Date;
 }
 
@@ -64,7 +64,7 @@ interface Entry {
   running: boolean;
 }
 
-function observed(state: 'ready' | 'stale', day: BoardDayV1): BoardDayCache {
+function observed(state: 'ready' | 'stale', day: BoardDayV2): BoardDayCache {
   const value: BoardDayView = { state, day };
   return { state, value, etag: `"${sha256Hex(JSON.stringify(value))}"` };
 }

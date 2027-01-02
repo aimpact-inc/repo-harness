@@ -1,4 +1,4 @@
-import { BOARD_DAY_KIND, DAY_EVENT_KINDS, DAY_ROLES, type BoardDayV1 } from '../board/day';
+import { BOARD_DAY_KIND, BOARD_DAY_PROTOCOL, DAY_EVENT_KINDS, DAY_ROLES, type BoardDayV2 } from '../board/day';
 import { decodeReaders } from '../evidence/decode-readers';
 
 /** Every refusal code of `GET /api/v1/repositories/<id>/board/day?date=<day>`. */
@@ -17,7 +17,7 @@ const text = (value: unknown): string => d.match(value, /^/u, 'text');
 const instant = (value: unknown): string => d.match(value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u, 'time');
 const STAGES = ['build', 'test', 'review', 'merged', 'closed'] as const;
 
-function coverage(value: unknown): BoardDayV1['coverage'] {
+function coverage(value: unknown): BoardDayV2['coverage'] {
   if (value !== null && typeof value === 'object' && (value as { status?: unknown }).status === 'unmeasurable') {
     const v = d.obj(value, ['status', 'reason'], 'coverage');
     return { status: 'unmeasurable', reason: d.oneOf(v.reason, ['day_not_finished', 'truncated', 'no_merges'], 'coverage reason') };
@@ -33,11 +33,11 @@ function coverage(value: unknown): BoardDayV1['coverage'] {
 }
 
 /** The one decoder of the day document that the operator serves. */
-export function decodeBoardDay(value: unknown): BoardDayV1 {
+export function decodeBoardDay(value: unknown): BoardDayV2 {
   const v = d.obj(value, ['kind', 'protocol', 'repository', 'from', 'to', 'observed_at', 'pull_requests', 'events', 'cards', 'coverage', 'missing'], 'document');
-  if (v.kind !== BOARD_DAY_KIND || v.protocol !== 1) throw new Error('board day invalid: protocol');
+  if (v.kind !== BOARD_DAY_KIND || v.protocol !== BOARD_DAY_PROTOCOL) throw new Error('board day invalid: protocol');
   return {
-    kind: BOARD_DAY_KIND, protocol: 1, repository: text(v.repository), from: instant(v.from), to: instant(v.to), observed_at: instant(v.observed_at),
+    kind: BOARD_DAY_KIND, protocol: BOARD_DAY_PROTOCOL, repository: text(v.repository), from: instant(v.from), to: instant(v.to), observed_at: instant(v.observed_at),
     pull_requests: d.array(v.pull_requests, 'pull requests').map((entry) => {
       const pr = d.obj(entry, ['number', 'title', 'issues'], 'pull request');
       return { number: d.count(pr.number, 'number'), title: text(pr.title), issues: d.array(pr.issues, 'issues').map(issue => d.count(issue, 'issue')) };
@@ -73,7 +73,7 @@ export function decodeBoardDay(value: unknown): BoardDayV1 {
 /** The operator view, distinct from the CLI day document. A stale value is a last successful same-scope read. */
 export interface BoardDayView {
   readonly state: 'ready' | 'stale';
-  readonly day: BoardDayV1;
+  readonly day: BoardDayV2;
 }
 
 export function decodeBoardDayView(value: unknown): BoardDayView {

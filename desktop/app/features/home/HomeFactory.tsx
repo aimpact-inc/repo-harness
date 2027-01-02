@@ -1,6 +1,6 @@
 import { Canvas, computed, effect, pixelRatio, reduceMotion, signal, Text, untracked, View } from "nsh";
 import { eventsUntil } from "@rh/core/board/day-line";
-import type { FactoryDayV1 } from "@rh/core/dev-activity/factory-day";
+import type { FactoryDayV2 } from "@rh/core/dev-activity/factory-day";
 import { localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { campus as colors } from "../../theme/campus";
@@ -51,7 +51,7 @@ interface Mark { readonly place: number; readonly moments: readonly HomeMoment[]
  * recorded fact at its recorded time.
  */
 export function HomeFactory(props: {
-  readonly day: FactoryDayV1;
+  readonly day: FactoryDayV2;
   readonly projects: readonly FactoryProject[];
   /** What the end of the time line is: the present, the last time that the service answered today, or the end of a day. */
   readonly end: "now" | "stopped" | "day";
@@ -70,7 +70,7 @@ export function HomeFactory(props: {
   const from = computed(() => Date.parse(props.day.from));
   const to = computed(() => Date.parse(props.day.to));
   const shown = computed(() => new Set(props.projects.map(row => row.id)));
-  const visible = computed((): FactoryDayV1 => ({ ...props.day, repositories: props.day.repositories.filter(repo => shown().has(repo.repository_id)) }));
+  const visible = computed((): FactoryDayV2 => ({ ...props.day, repositories: props.day.repositories.filter(repo => shown().has(repo.repository_id)) }));
   const reel = computed(() => dayReel(from(), to(), visible().repositories.flatMap(repo => [
     ...repo.events.filter(event => Date.parse(event.at) >= from()).map(event => Date.parse(event.at)), ...repo.workers.map(worker => Date.parse(worker.at)),
   ])));

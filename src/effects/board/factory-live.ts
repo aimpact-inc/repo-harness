@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { BbsHomeV1, FactoryLiveV1, FactoryPmV1, FactoryRepositoryV1, FactoryWorkerV1 } from '../../core/board/bbs';
+import type { BbsHomeV1, FactoryLiveV2, FactoryPmV1, FactoryRepositoryV1, FactoryWorkerV1 } from '../../core/board/bbs';
+import { FACTORY_LIVE_PROTOCOL } from '../../core/board/bbs/factory';
 import { MAX_REPOSITORIES } from '../../core/board/bbs/contract';
 import { githubRemoteRepository } from '../../core/board/source';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -196,7 +197,7 @@ function resolveRepositoryPm(
 }
 
 export function projectFactoryHome(store: MailboxStore, home: BbsHomeV1, source: FactoryTerminalObservation | null,
-  env: NodeJS.ProcessEnv, proof: FactoryPmCheckouts, observed_at = new Date().toISOString()): FactoryLiveV1 {
+  env: NodeJS.ProcessEnv, proof: FactoryPmCheckouts, observed_at = new Date().toISOString()): FactoryLiveV2 {
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
   const revisionMatches = registry.authorizationRevision === proof.authorizationRevision;
   const entries = new Map(registry.repos.map(entry => [entry.id, entry]));
@@ -234,5 +235,5 @@ export function projectFactoryHome(store: MailboxStore, home: BbsHomeV1, source:
       workers_observed_at: source?.observed_at ?? null,
     };
   });
-  return { observed_at, repositories };
+  return { protocol: FACTORY_LIVE_PROTOCOL, observed_at, repositories };
 }

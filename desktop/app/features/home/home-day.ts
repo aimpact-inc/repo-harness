@@ -1,4 +1,4 @@
-import type { FactoryDayEventV1, FactoryDayRepositoryV1, FactoryDayV1, FactoryDayWorkerV1 } from "@rh/core/dev-activity/factory-day";
+import type { FactoryDayEventV2, FactoryDayRepositoryV1, FactoryDayV2, FactoryDayWorkerV1 } from "@rh/core/dev-activity/factory-day";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { localDay } from "../board/day-api";
 import { agentOf, platformName, AGENTS } from "../board/factory-agents";
@@ -6,7 +6,7 @@ import { agentOf, platformName, AGENTS } from "../board/factory-agents";
 export type HomeDayRead =
   | { readonly state: "pending" }
   /** `stopped` is true when the service does not answer now: the day is its last answer, and not the present. */
-  | { readonly state: "ok"; readonly day: FactoryDayV1; readonly stopped: boolean }
+  | { readonly state: "ok"; readonly day: FactoryDayV2; readonly stopped: boolean }
   | { readonly state: "unavailable" };
 
 /** What a project did on the shown day. */
@@ -29,15 +29,15 @@ export interface HomeMoment {
   readonly title: string;
 }
 
-const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged: "merged", check_failed: "failed" };
+const MOMENT: Partial<Record<FactoryDayEventV2["kind"], MomentKind>> = { merged: "merged", check_failed: "failed" };
 
 /** The records with a time of their own on this day. */
-export const dayEvents = (day: FactoryDayV1, repo: FactoryDayRepositoryV1): readonly FactoryDayEventV1[] =>
+export const dayEvents = (day: FactoryDayV2, repo: FactoryDayRepositoryV1): readonly FactoryDayEventV2[] =>
   repo.events.filter(event => event.timed && Date.parse(event.at) >= Date.parse(day.from));
 
-export const hasRecords = (day: FactoryDayV1): boolean => day.repositories.some(repo => repo.workers.length > 0 || repo.events.some(event => Date.parse(event.at) >= Date.parse(day.from)));
+export const hasRecords = (day: FactoryDayV2): boolean => day.repositories.some(repo => repo.workers.length > 0 || repo.events.some(event => Date.parse(event.at) >= Date.parse(day.from)));
 
-export function dayProjects(day: FactoryDayV1): readonly HomeDayProject[] {
+export function dayProjects(day: FactoryDayV2): readonly HomeDayProject[] {
   return day.repositories.map((repo) => {
     const events = repo.events.filter(event => Date.parse(event.at) >= Date.parse(day.from));
     const merged = new Set(events.filter(event => event.kind === "merged").map(event => event.pull_request));
@@ -46,7 +46,7 @@ export function dayProjects(day: FactoryDayV1): readonly HomeDayProject[] {
   });
 }
 
-export function dayMoments(day: FactoryDayV1): readonly HomeMoment[] {
+export function dayMoments(day: FactoryDayV2): readonly HomeMoment[] {
   return day.repositories.flatMap((repo) => {
     const titles = new Map(repo.pull_requests.map(pull => [pull.number, pull.title]));
     return dayEvents(day, repo).flatMap((event): HomeMoment[] => {
@@ -75,9 +75,9 @@ export interface HomeCaption {
   readonly title: string;
 }
 
-const PLAIN: ReadonlySet<FactoryDayEventV1["kind"]> = new Set(["opened", "check_passed", "review_started"]);
+const PLAIN: ReadonlySet<FactoryDayEventV2["kind"]> = new Set(["opened", "check_passed", "review_started"]);
 
-export function dayCaptions(day: FactoryDayV1, name: (id: string) => string): readonly HomeCaption[] {
+export function dayCaptions(day: FactoryDayV2, name: (id: string) => string): readonly HomeCaption[] {
   return day.repositories.flatMap((repo) => {
     const project = name(repo.repository_id);
     const titles = new Map(repo.pull_requests.map(pull => [pull.number, pull.title]));
@@ -110,13 +110,13 @@ export function dayName(date: string, now: number): { readonly key: "today" | "y
 }
 
 /** The oldest answer of GitHub that the count of a running day rests on. */
-export const dayReadAt = (day: FactoryDayV1): number | null => {
+export const dayReadAt = (day: FactoryDayV2): number | null => {
   const times = day.repositories.flatMap(repo => (repo.merges_read_at === null ? [] : [Date.parse(repo.merges_read_at)]));
   return times.length ? Math.min(...times) : null;
 };
 
 /** What the day came to, in one sentence: what this app saw of the owner's own work. Without each merge, the count is a lower bound. */
-export function daySentence(day: FactoryDayV1, now: number): string {
+export function daySentence(day: FactoryDayV2, now: number): string {
   const projects = dayProjects(day);
   const merged = projects.reduce((sum, project) => sum + project.merged, 0);
   const moved = projects.reduce((sum, project) => sum + project.moved, 0);

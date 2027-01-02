@@ -34,7 +34,7 @@ describe("Factory live projection", () => {
     };
     const withFactory: HomeView = {
       ...home, repositories: [], gap: { kind: "problem", title: "0/25 reported", body: "No BBS watch", command: null },
-      factory: { observed_at: at, repositories: [fact] },
+      factory: { protocol: 2, observed_at: at, repositories: [fact] },
     };
     const rows = factoryLiveRows(projects, withFactory);
     expect(rows[0]!.observation).toBe(null);

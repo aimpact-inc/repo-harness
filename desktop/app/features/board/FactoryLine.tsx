@@ -1,5 +1,5 @@
 import { Canvas, Clipboard, computed, effect, lifecycle, List, reduceMotion, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
-import type { BoardDayV1, DayEventKind, DayEventV1, DayRole } from "@rh/core/board/day";
+import type { BoardDayV2, DayEventKind, DayEventV1, DayRole } from "@rh/core/board/day";
 import { dayLine, eventsUntil, LINE_STAGES, lineMoves, type LineCard, type LineMove, type LineStage } from "@rh/core/board/day-line";
 import { PageHeader } from "../../components/PageHeader";
 import { ageWords, localTimeWords } from "../../api/reads";
@@ -49,7 +49,7 @@ function actorWords(role: DayRole | null | undefined, detail: string | null, mod
 }
 
 /** Share the recorded interval, not the playback cursor or claims of complete activity. */
-export function recordedActivitySummary(day: BoardDayV1, stale: boolean, label: string): string {
+export function recordedActivitySummary(day: BoardDayV2, stale: boolean, label: string): string {
   const lines = day.events.filter(event => Date.parse(event.at) >= Date.parse(day.from) && Date.parse(event.at) <= Date.parse(day.to))
     .map(event => {
       const actor = event.kind === "check_failed" ? null : actorWords(event.role, event.detail, event.model);
@@ -347,7 +347,7 @@ export function FactoryLine(props: {
   };
   const project = () => props.repositories.find((r) => r.id === current())?.label ?? "";
   const copied = signal<"copied" | "failed" | null>(null);
-  const copy = async (snapshot: BoardDayV1): Promise<void> => {
+  const copy = async (snapshot: BoardDayV2): Promise<void> => {
     const done = await Clipboard.writeText(recordedActivitySummary(snapshot, read().state === "stale", project())).catch(() => "failed" as const);
     copied.set(done === "failed" ? "failed" : "copied");
     setTimeout(() => copied.set(null), 1800);

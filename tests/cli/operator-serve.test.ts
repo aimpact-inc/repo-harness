@@ -2011,7 +2011,7 @@ describe('home board route', () => {
     const { calls, service, server, post } = await fixture();
     const factoryHome = {
       status: '0 repositories, 0 owner waits', repositories: [], owner_waits: [], recent_merges: [], next_check_at: null,
-      factory: { observed_at: '2027-01-01T00:00:00.000Z', repositories: [{
+      factory: { protocol: 2, observed_at: '2027-01-01T00:00:00.000Z', repositories: [{
         repository_id: '501', operator_repository_id: 'repo_0123456789abcdef',
         pm: { state: 'idle', observed_at: '2027-01-01T00:00:00.000Z' }, workers: [], workers_observed_at: null,
       }] },

@@ -49,10 +49,13 @@ test('Factory reads the actual SQLite PM claim and worker assignment separately 
       { id: 'wrong-label', state: 'unobserved', status: null },
     ]);
     expect(projectFactoryWorkers(bindings, null).find(row => row.id === 'bound')).toMatchObject({ state: 'unobserved', status: null });
-    const factory = { observed_at: at, repositories: [{ repository_id: '101', operator_repository_id: 'repo_0123456789abcdef',
+    const factory = { protocol: 2, observed_at: at, repositories: [{ repository_id: '101', operator_repository_id: 'repo_0123456789abcdef',
       pm: { state: 'unknown', observed_at: at }, workers, workers_observed_at: at }] };
     expect(JSON.stringify(factory)).not.toMatch(/private|session-two|foreign|request-1/u);
     expect(decodeFactoryLive(factory)).toEqual(factory as ReturnType<typeof decodeFactoryLive>);
+    const { protocol, ...unversioned } = factory;
+    expect(() => decodeFactoryLive(unversioned)).toThrow('bbs_invalid');
+    expect(() => decodeFactoryLive({ ...factory, protocol: 1 })).toThrow('bbs_invalid');
     expect(() => decodeFactoryLive({ ...factory, repositories: [{ ...factory.repositories[0], workers_observed_at: null }] })).toThrow('bbs_invalid');
     add('ambiguous', 5, 't2', 'session-five');
     expect(projectFactoryWorkers(store.listFactoryWorkerBindings('101'), source).find(row => row.id === 'bound')?.status).toBeNull();
@@ -247,7 +250,7 @@ test.skipIf(process.platform === 'win32')('Factory projects all registered GitHu
       workers: [], workers_observed_at: null,
     });
     expect(() => decodeFactoryLive({
-      observed_at: at,
+      protocol: 2, observed_at: at,
       repositories: [{ repository_id: null, operator_repository_id: plain.id, pm: { state: 'idle', observed_at: at }, workers: [], workers_observed_at: null }],
     })).toThrow('bbs_invalid');
     // Modifying .git/config after checkout proof invalidates PM observation.

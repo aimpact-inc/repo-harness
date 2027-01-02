@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
-import { projectBoardDay, type BoardDayEventV1, type BoardDayV1, type DayPullRequestV1, type DayEventV1 } from '../../src/core/board/day';
+import { projectBoardDay, type BoardDayEventV2, type BoardDayV2, type DayPullRequestV1, type DayEventV1 } from '../../src/core/board/day';
 import { dayLine, eventsUntil, lineMoves } from '../../src/core/board/day-line';
 import { decodeBoardDay, decodeBoardDayView } from '../../src/core/operator/board-day';
 import { BOARD_DAY_REREAD_MS, createBoardDayCache } from '../../src/effects/operator/board-day-cache';
@@ -15,10 +15,10 @@ const pull = (number: number, fields: Partial<DayPullRequestV1> = {}): DayPullRe
   number, title: `PR ${number}`, issues: [7], created_at: at(9), merged_at: null, closed_at: null, commits: [], reviews: [],
   comments: { truncated: false, comments: [] }, truncated: [], ...fields,
 });
-const day = (pulls: DayPullRequestV1[]): BoardDayV1 => projectBoardDay({
+const day = (pulls: DayPullRequestV1[]): BoardDayV2 => projectBoardDay({
   repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls, pulls_truncated: false, launches: [], merged: null, day_finished: false,
 });
-const line = (value: BoardDayV1, when: string) => dayLine(value, eventsUntil(value, Date.parse(when)));
+const line = (value: BoardDayV2, when: string) => dayLine(value, eventsUntil(value, Date.parse(when)));
 
 describe('the Line of one day', () => {
   test('a failed check names itself on the card and stays in Test', () => {
@@ -52,7 +52,7 @@ describe('the Line of one day', () => {
 
   test('reviewer is only the latest accepted current-head evidence, including unknown', () => {
     const B = 'b'.repeat(40);
-    const event = (id: string, hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null): BoardDayEventV1 => ({
+    const event = (id: string, hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null): BoardDayEventV2 => ({
       id, at: at(hour), kind, pull_request: 1, source_ref: id, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const events = [
@@ -71,7 +71,7 @@ describe('the Line of one day', () => {
 
   test('late events of a replaced head cannot end or restart current activity or replace its maker', () => {
     const B = 'b'.repeat(40);
-    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null = null): BoardDayEventV1 => ({
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null = null): BoardDayEventV2 => ({
       id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const value = { ...day([pull(1)]), events: [
@@ -90,7 +90,7 @@ describe('the Line of one day', () => {
   });
 
   test('the worker stays with the card, and an activity ends with the next record of its kind', () => {
-    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): BoardDayEventV1 => ({
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): BoardDayEventV2 => ({
       id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail, role: null, model: null,
     });
     const B = 'b'.repeat(40);
@@ -124,6 +124,8 @@ describe('the Line of one day', () => {
       pulls: [pull(1, { merged_at: at(12), closed_at: at(12) })],
     });
     expect(decodeBoardDay(JSON.parse(JSON.stringify(value)))).toEqual(value);
+    expect(value.protocol).toBe(2);
+    expect(() => decodeBoardDay({ ...value, protocol: 1 })).toThrow('board day invalid: protocol');
     expect(line(value, at(11, 30))).toMatchObject([{
       stage: 'review', role: 'gatekeeper', agent: 'claude', model: 'opus',
       maker: 'codex', maker_role: 'worker', maker_model: 'gpt-5',

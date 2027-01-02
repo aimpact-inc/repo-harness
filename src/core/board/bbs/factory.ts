@@ -24,7 +24,9 @@ export interface FactoryRepositoryV1 {
   /** A successful, scoped local Herdr observation; not a claim about other devices. */
   readonly workers_observed_at: string | null;
 }
-export interface FactoryLiveV1 {
+export const FACTORY_LIVE_PROTOCOL = 2 as const;
+export interface FactoryLiveV2 {
+  readonly protocol: typeof FACTORY_LIVE_PROTOCOL;
   readonly observed_at: string;
   readonly repositories: readonly FactoryRepositoryV1[];
 }
@@ -33,8 +35,9 @@ const identifier = (value: unknown) => d.match(value, /^[a-zA-Z0-9_.:-]{1,128}$/
 const label = (value: unknown) => d.match(value, /^[a-zA-Z0-9_.:-]{1,128}$/u, 'factory label');
 const time = (value: unknown) => timestamp(value) ?? invalid();
 
-export function decodeFactoryLive(value: unknown): FactoryLiveV1 {
-  const root = d.obj(value, ['observed_at', 'repositories'], 'factory');
+export function decodeFactoryLive(value: unknown): FactoryLiveV2 {
+  const root = d.obj(value, ['protocol', 'observed_at', 'repositories'], 'factory');
+  if (root.protocol !== FACTORY_LIVE_PROTOCOL) invalid();
   const ids = new Set<string>();
   const operators = new Set<string>();
   const repositories = list(root.repositories, MAX_REPOSITORIES).map(raw => {
@@ -66,5 +69,5 @@ export function decodeFactoryLive(value: unknown): FactoryLiveV1 {
     if (repo === null && (pm.state !== 'unobserved' || workers.length > 0 || workers_observed_at !== null)) invalid();
     return { repository_id: repo, operator_repository_id, pm, workers, workers_observed_at };
   });
-  return { observed_at: time(root.observed_at), repositories };
+  return { protocol: FACTORY_LIVE_PROTOCOL, observed_at: time(root.observed_at), repositories };
 }

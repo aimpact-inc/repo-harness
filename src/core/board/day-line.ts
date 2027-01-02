@@ -1,4 +1,4 @@
-import { dayCardsWithAgent, type BoardDayV1, type DayCardV1, type DayEventV1, type DayRole } from './day';
+import { dayCardsWithAgent, type BoardDayV2, type DayCardV1, type DayEventV1, type DayRole } from './day';
 
 export const LINE_STAGES = ['build', 'test', 'review', 'merged'] as const;
 export type LineStage = (typeof LINE_STAGES)[number];
@@ -42,7 +42,7 @@ export function eventsUntil(day: { readonly events: readonly DayEventV1[] }, at:
 }
 
 /** The cards of the Line after the first `count` events: blocked cards first, then the newest change. A pull request that merged before the day or closed without a merge has no card. */
-export function dayLine(day: { readonly events: readonly DayEventV1[]; readonly pull_requests: BoardDayV1['pull_requests'] }, count: number): readonly LineCard[] {
+export function dayLine(day: { readonly events: readonly DayEventV1[]; readonly pull_requests: BoardDayV2['pull_requests'] }, count: number): readonly LineCard[] {
   const events = day.events.slice(0, count);
   const last = events.at(-1);
   if (last === undefined) return [];
@@ -76,7 +76,7 @@ export interface LineMove {
 }
 
 /** Every change of station of the day, by the same rule as the cards. */
-export function lineMoves(day: BoardDayV1): readonly LineMove[] {
+export function lineMoves(day: BoardDayV2): readonly LineMove[] {
   return day.pull_requests.flatMap((pr): LineMove[] => {
     const own = day.events.filter(event => event.pull_request === pr.number);
     const moves: LineMove[] = [];

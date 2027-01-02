@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { dayCards, type BoardDayV1, type DayEventV1 } from '../src/core/board/day';
+import { dayCards, type BoardDayV2, type DayEventV1 } from '../src/core/board/day';
 import { dayWindow, readBoardDay } from '../src/effects/board/day-read';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
@@ -32,7 +32,7 @@ const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: '
 };
 
 /** `merged` is the separate search: its count and the pull requests that it returned. */
-async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean; mergedPages?: readonly { issueCount: number; numbers: readonly number[]; more: boolean; cursor: string | null }[]; onMergedQuery?: (args: readonly string[]) => void; lifecycleText?: string } = {}): Promise<BoardDayV1> {
+async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean; mergedPages?: readonly { issueCount: number; numbers: readonly number[]; more: boolean; cursor: string | null }[]; onMergedQuery?: (args: readonly string[]) => void; lifecycleText?: string } = {}): Promise<BoardDayV2> {
   const home = mkdtempSync(join(tmpdir(), 'rh-board-day-'));
   homes.push(home);
   mkdirSync(join(home, 'lifecycle'));
@@ -55,7 +55,7 @@ async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: 
     },
   });
 }
-const card = (day: BoardDayV1, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
+const card = (day: BoardDayV2, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
 
 describe('rh board day', () => {
   test('stale still-open work remains visible and searches deduplicate', async () => {
