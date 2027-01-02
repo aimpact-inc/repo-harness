@@ -60,8 +60,7 @@ export type BoardGatekeeperReviewV1 = 'pass' | 'fail' | 'none' | 'unknown';
 /**
  * The comment time of the newest acceptance record with a row of each review seat, any subject SHA; null when no record has one.
  * `head` marks the seats with a row for the current PR head.
- * A row belongs to a seat only when GitHub facts on the record, its cited claim, or an unambiguous start marker establish `gatekeeper`
- * or `reviewer` (`acceptanceRowSeat`). Unestablished legacy rows without `Seat:` belong to no seat (`null`).
+ * Only an explicit `gatekeeper` or `reviewer` seat in the acceptance record attributes review completion. Start markers and model family are not completion evidence.
  * `unknown`: an older comment outside the read, or a record without a table row, can hold a row of any seat.
  */
 export type BoardReviewRecordsV1 =
@@ -187,7 +186,7 @@ export interface BoardPullRequestV1 {
   readonly dual_review: boolean;
   /**
    * `pending`: an open dual-review pull request whose head does not meet the dual acceptance rule and has no acceptance row
-   * from the reviewer seat (`acceptanceRowSeat(row) === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a dual head that meets the rule without such a row.
+   * from the reviewer seat (`row.seat === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a dual head that meets the rule without such a row.
    */
   readonly second_review: BoardSecondReviewV1;
   /** `gatekeeperReview`: the verdict of the rows of the head that belong to the gatekeeper, which opens the relay of the second review. */

@@ -18,7 +18,7 @@ import { receiptSkeleton, validateReviewPublishReceipt } from '../src/core/revie
 import { prepareChangeAssessment } from '../src/effects/review/change-assessment';
 import { applyReviewerDisagreement, assessChange, buildReviewSelectionPacket } from '../src/core/review/change-assessment';
 import { executeAdmittedVerification, evaluateAdmittedVerification, materializeVerificationExecutionReport } from '../src/effects/evidence/verification-execution';
-import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceReceiptRecordPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
+import { acceptanceContext, acceptanceReceiptPath, acceptanceReceiptRecordPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
 import { reviewResultPath } from '../src/effects/review/acceptance-receipt-store';
 import { assertionThenPassedEvidence, productFailureEvidence } from './helpers/required-check-evidence-fixture';
 import { installFakeGh, passingScenario, POLICY_COVERAGE, PR, REPOSITORY, REPOSITORY_ID } from './helpers/publication-merge-fake-gh';

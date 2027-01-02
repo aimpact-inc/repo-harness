@@ -5,7 +5,7 @@ import { join } from 'path';
 import { spawnSync } from 'child_process';
 
 import { seedReviewAdmissionFixture } from '../helpers/review-admission-fixture';
-import { parseVerificationPlanFromContractText } from '../../src/core/evidence/verification-plan';
+import { verificationPlanFromFixtureText } from "../helpers/verification-plan-fixture";
 
 const ROOT = join(import.meta.dir, '..', '..');
 const temporaryRoots: string[] = [];
@@ -118,7 +118,7 @@ function runVerifier(root: string, contract: string): VerificationResult {
   }
   const reportPath = join(root, 'report.json');
   const approval = seedReviewAdmissionFixture(root, workspace('package-runner-authority'), {
-    plan: parseVerificationPlanFromContractText(readFileSync(contract, 'utf8')),
+    plan: verificationPlanFromFixtureText(readFileSync(contract, 'utf8')),
   });
   const args = ['execute', '--repo', root,
     '--repository-id', approval.source.repository_id, '--issue-id', approval.source.issue_id,
