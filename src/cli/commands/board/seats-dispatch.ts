@@ -78,20 +78,21 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
       const json = command.optsWithGlobals<BoardOptions>().json === true;
       // Only `--repository` leaves the current directory, and then no other read may use it.
       let repoRoot = process.cwd();
+      const env = options.repository === undefined ? process.env : { ...process.env, GH_REPO: options.repository.toLowerCase() };
       let remoteExecutionEntered=false;
       try {
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
         if (options.asMachine !== undefined && process.platform === 'win32') throw new DispatchError('rh starts no seat on Windows for another machine yet');
-        if (options.repository !== undefined) repoRoot = registeredCheckout(options.repository);
+        if (options.repository !== undefined) repoRoot = registeredCheckout(options.repository, env);
         const bundle = options.issues === undefined ? null : bundleIssues(options.issues);
         const dispatch = (dry_run: boolean) => runDispatch({
-          repo_root: repoRoot, parent, host, dry_run, bundle, machine: options.asMachine === undefined ? null : { name: options.asMachine, space: options.space ?? null },
+          repo_root: repoRoot, parent, host, dry_run, bundle, env, machine: options.asMachine === undefined ? null : { name: options.asMachine, space: options.space ?? null, repository: options.repository!.toLowerCase() },
           ...(options.asMachine===undefined?{}:{
-            authorizeRemoteWrite:()=>{if(registeredCheckout(options.repository!)!==repoRoot)throw new DispatchError('The registered remote checkout changed; nothing was started.');},
+            authorizeRemoteWrite:()=>{if(registeredCheckout(options.repository!, env)!==repoRoot)throw new DispatchError('The registered remote checkout changed; nothing was started.');},
             onExecute:()=>{remoteExecutionEntered=true;},
           }),
           ...(options.seat === undefined ? {} : { choice: seatChoice(options.seat, options.reason!) }), earlyStart: options.earlyStart,
-          launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
+          launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, env, cwd, undefined, preflight),
         });
         if (options.machine !== undefined) {
           const other = await dispatchOnMachine({
@@ -124,11 +125,11 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
               ready: result.plan.decisions.filter(decision => decision.action === 'dispatch').map(decision => decision.issue),
               ...(options.dryRun === true ? { checkout: repoRoot } : {}) } : {}) }) + '\n');
         } else process.stdout.write(display);
-        if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), dispatchEvents(result), process.env);
+        if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot, env }), dispatchEvents(result), env);
       } catch (error) {
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError
           || options.machine !== undefined && error instanceof HerdrCoreError)) throw error;
-        if (options.asMachine === undefined || remoteExecutionEntered) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
+        if (options.asMachine === undefined || remoteExecutionEntered) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot, env }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], env);
         process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message,
           ...(options.asMachine!==undefined&&!remoteExecutionEntered?{kind:'repo-harness.dispatch-refusal',disposition:'not_started'}:{}) })}\n`);
         process.exitCode = 1;

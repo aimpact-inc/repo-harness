@@ -94,7 +94,7 @@ export interface DispatchInput {
   readonly choice?: DispatchSeatChoiceV1;
   readonly earlyStart?: boolean;
   /** `--as-machine`: the machine of the project PM asked for this start and knows this machine by this name. Its Herdr.app shows the seat in `space`. */
-  readonly machine?: { readonly name: string; readonly space: string | null } | null;
+  readonly machine?: { readonly name: string; readonly space: string | null; readonly repository: string } | null;
   /** Recheck the target registry/checkout at the actual remote write boundaries. */
   readonly authorizeRemoteWrite?: () => void;
   /** A remote caller may report a definite no-start only before it enters executeDispatch. */
@@ -229,23 +229,24 @@ export function discoverWorktreeModuleAdrPaths(worktreePath: string, modules: re
 }
 
 /** How the worker reports. The mailbox is on the machine of the project PM, so a worker on another machine writes on its issue. */
-function reportRule(issue: number, repositoryId: string, machine: string | null, claimUrls: readonly string[]): string {
-  if (machine !== null) {
-    return `report to the project PM when done or blocked with a comment: \`gh issue comment ${issue} --body '<message>'\`, with the first line \`repo-harness worker report\` and \`Claim: ${claimUrls[0]}\`. Include the actual completion or blocker evidence; this is a GitHub report, not an acceptance receipt. The project PM is on another machine than yours, so this replaces the \`rh mail send-pm\` command of your brief, which cannot reach it. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command.`;
+function reportRule(issue: number, repositoryId: string, remoteRepository: string | null, claimUrls: readonly string[]): string {
+  if (remoteRepository !== null) {
+    return `report to the project PM when done or blocked with a comment: \`gh issue comment ${issue} --repo ${remoteRepository} --body '<message>'\`, with the first line \`repo-harness worker report\` and \`Claim: ${claimUrls[0]}\`. Include the actual completion or blocker evidence; this is a GitHub report, not an acceptance receipt. The project PM is on another machine than yours, so this replaces the \`rh mail send-pm\` command of your brief, which cannot reach it. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command.`;
   }
   return `report to the project PM with \`${seatReportCommand('report', repositoryId)}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`;
 }
 
-function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[], repositoryId: string, machine: string | null): string {
+function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[], repositoryId: string, remoteRepository: string | null): string {
   const lead = unit[0]!;
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
-  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and ${reportRule(lead.issue, repositoryId, machine, claimUrls)} Authority: ${WORKER_AUTHORITY}`;
+  const repoFlag = remoteRepository === null ? '' : ` --repo ${remoteRepository}`;
+  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and ${reportRule(lead.issue, repositoryId, remoteRepository, claimUrls)} Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
-    return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
+    return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue}${repoFlag} --comments). ${authority}\n${modeLine}`;
   }
   // `Closes #a, #b` closes only #a (parseClosingReferences), so the packet asks for one closing line per issue.
-  const fallback = unit.map(decision => `gh issue view ${decision.issue} --comments`).join('; ');
+  const fallback = unit.map(decision => `gh issue view ${decision.issue}${repoFlag} --comments`).join('; ');
   return `Task: one pull request for the bundle ${unit.map(decision => `#${decision.issue} (${decision.title})`).join(', ')}. Worktree: ${worktree}. Claims: ${claimUrls.join(' ')}. `
     + `Read ${inputPath} first (online fallback: ${fallback}). `
     + `The pull request body has one line for each issue: ${unit.map(decision => `Closes #${decision.issue}`).join(' / ')}. ${authority}\n${modeLine}`;
@@ -279,7 +280,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   readonly next?: (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>, startedSeats: readonly WorkerSeatId[]) => WorkerRouteV1;
   readonly parent_comments?: BoardCommentPageV1 | null;
   /** The name of this machine on the machine of the project PM, when that one asked for the start; null on the PM's own machine. */
-  readonly machine?: string | null;
+  readonly machine?: { readonly name: string; readonly repository: string } | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
   if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
@@ -325,7 +326,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!, context.machine ?? null)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!, context.machine?.name ?? null)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
@@ -376,7 +377,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
         releaseClaims(ports, claims);
         throw error;
       }
-      const task = packet(unit, worktree.path, claims.map(claim => claim.url), context.repositoryId, context.machine ?? null);
+      const task = packet(unit, worktree.path, claims.map(claim => claim.url), context.repositoryId, context.machine?.repository ?? null);
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
@@ -470,6 +471,9 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const machine = input.machine ?? null;
   if (machine !== null && !input.dry_run && input.authorizeRemoteWrite === undefined) throw new DispatchError('Remote dispatch has no write authorization; nothing was started.');
   const { parent, bodies } = await readParent(input);
+  if (machine !== null && parent.repository.name_with_owner.toLowerCase() !== machine.repository) {
+    throw new DispatchError('The remote GitHub board does not match the requested repository; nothing was started.');
+  }
   const repositoryId = String(readRepositoryId(input));
   const terminals = dispatchTerminals(input, repositoryId);
   // Nobody works in this checkout, so its base can be old; `worktrees start` takes the base as it is here.
@@ -517,7 +521,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     model: seat => effectiveSeatConfig(seat, seats, quota)?.model ?? null,
     next,
     parent_comments: parent.parent.comments,
-    machine: machine?.name ?? null,
+    machine,
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
