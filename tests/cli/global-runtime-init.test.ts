@@ -3312,6 +3312,13 @@ describe('Global Working Rules refresh during install and update', () => {
       candidate: { root: '/tmp/c', version: '9.9.9', package_digest: 'sha256:00' },
       target: 'codex', sync_skill: false, host_adapters: false, external_skills: false,
     } as const;
+    // Exact outgoing field shapes of the two supported published parents.
+    const released046 = { ...request, obsidian_skills: false, codegraph: false };
+    const released047 = { ...request, obsidian_skills: false };
+    expect(parseCandidateRequest(encodeCandidateRequest(released046), '9.9.9')).toEqual(released046);
+    expect(parseCandidateRequest(encodeCandidateRequest(released047), '9.9.9')).toEqual(released047);
+    expect(parseCandidateRequest(encodeCandidateRequest(request), '9.9.9')).toEqual(request);
+    expect(() => parseCandidateRequest(encodeCandidateRequest({ ...request, obsidian_skills: 'yes' as unknown as boolean }), '9.9.9')).toThrow('invalid shape');
     expect(parseCandidateRequest(encodeCandidateRequest(request), '9.9.9').codegraph).toBeUndefined();
     expect(parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: true }), '9.9.9').codegraph).toBe(true);
     expect(parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: false }), '9.9.9').codegraph).toBe(false);

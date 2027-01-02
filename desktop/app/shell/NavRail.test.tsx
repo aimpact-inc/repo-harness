@@ -111,6 +111,42 @@ describe("Open repository", () => {
     await app.press("id:repository-open-folder");
   };
 
+  test("ordinary New project from Bot and Code creates a real local repo and opens its persistent PM", async () => {
+    for (const mode of ["bot", "code"] as const) {
+      let picks=0;
+      const created={repository_id:"repo_00000000000000ab",display_name:"fresh-app"};
+      const writes: unknown[] = [];
+      const app = await openShell(HOME_BOARD, {
+        repositories: () => writes.length ? [...REPOSITORIES, created] : REPOSITORIES,
+        chosen: () => { picks++; return {ok:true,cancelled:false,value:"/work"}; },
+        nativeWrite: (to, body) => {
+          if (to !== "/api/v1/repositories/create") return null;
+          writes.push(JSON.parse(body));
+          return {status:200,body:JSON.stringify({repository_id:created.repository_id,path:"/work/fresh-app"})};
+        },
+      });
+      if(mode==="code") {
+        await app.press("id:mode-code");
+        await app.waitFor("id:rail-new-project");
+        await app.press("id:rail-new-project");
+      } else {
+        await openSwitch(app);
+        await app.press("id:repository-new-project");
+      }
+      await app.waitFor("id:new-project-create-local");
+      expect(app.shows("id:new-project-plans")).toBe(false);
+      expect(app.texts().some(text=>text.startsWith("rh run init-project"))).toBe(false);
+      await app.clear("id:new-project-name");
+      await app.type("id:new-project-name", "fresh-app");
+      await app.press("id:new-project-create-local");
+      await app.waitFor("id:project-pm-page");
+      await app.waitUntil(()=>breadcrumb(app)[0]===created.display_name);
+      expect(picks).toBe(1);
+      expect(writes).toEqual([{request_id:"request",parent:"/work",name:"fresh-app"}]);
+      expect(app.shows("id:rail-project-"+created.repository_id+"-pm")).toBe(true);
+    }
+  });
+
   test("registers the chosen folder and opens it; a cancel writes nothing", async () => {
     const writes: unknown[] = [];
     let picks = 0;
@@ -185,7 +221,7 @@ describe("Sidebar", () => {
     await app.waitUntil(() => height() === normal);
   });
 
-  test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
+  test("lists each repository with one short state, the waiting one first, and counts the waits on Home and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
     await openSwitch(app);
@@ -193,13 +229,13 @@ describe("Sidebar", () => {
     expect(says(app, `repository-option-${SECOND}`, zh("console.repo.stale"))).toBe(true);
     expect(app.layout(`id:repository-option-${FIRST}`)!.y).toBeLessThan(app.layout(`id:repository-option-${SECOND}`)!.y);
     // The second repository did not report its count, so the two known waits are not the total.
-    expect(says(app, "nav-item-chat", "2+")).toBe(true);
+    expect(says(app, "nav-item-home", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
     expect(dock.at(-1)).toBe("2+");
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:repository-list"));
     await app.press("id:nav-item-home");
-    await app.waitFor(`text:${zh("home.known", { count: 2 })}`);
+    await app.waitFor(`text:${zh("home.waits.known", { count: 2 })}`);
 
     // A registered repository without a card in the reply has an unknown count too.
     const partial = await openShell({
@@ -208,7 +244,7 @@ describe("Sidebar", () => {
     });
     await openSwitch(partial);
     await partial.waitFor(`id:repository-option-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
-    expect(says(partial, "nav-item-chat", "1+")).toBe(true);
+    expect(says(partial, "nav-item-home", "1+")).toBe(true);
   });
 
   test("a stopped service shows its repair on Home, and no repository or badge reads zero", async () => {
@@ -217,9 +253,8 @@ describe("Sidebar", () => {
     await app.waitUntil(() => dock.length > 0);
     for (const text of ["0", zh("console.repo.idle"), "private"]) expect(app.texts()).not.toContain(text);
     expect([...new Set(dock)]).toEqual(["?"]);
-    expect(app.shows("id:home-page")).toBe(false);
-    await app.press("id:nav-item-home");
     await app.waitFor("text:rh board supervisor");
+    expect(app.shows("id:home-page")).toBe(true);
   });
 
   test("the background read brings late pull requests, and Environment has the hc repair of lost terminals", async () => {
@@ -325,9 +360,10 @@ describe("Sidebar", () => {
     const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
     const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
     const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
-    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    // Progress also renders answer cards; it must consume the same app-owned read.
+    await app.press("id:nav-item-board");
     await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
-    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    await app.press("id:nav-item-home");await app.press("id:home-waits-more");await app.waitFor("text:Shared observed question");
     expect(reads()).toBe(1);
     await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
   });
@@ -445,9 +481,10 @@ describe("Sidebar", () => {
     board = complete;
     await app.press("id:header-refresh");
     await app.waitUntil(() => dock.at(-1) === "4");
-    expect(says(app, "nav-item-chat", "4")).toBe(true);
+    expect(says(app, "nav-item-home", "4")).toBe(true);
     await app.press("id:nav-item-home");
-    expect(says(app, "home-stat-waits", "4")).toBe(true);
+    await app.waitFor(`text:${zh("home.waits.some", { count: 4 })}`);
+    await app.press("id:home-waits-more");
     // The board names a question before its text arrives. The notification waits for the text.
     await app.waitFor("text:Which server first?");
     expect(bodies()).toEqual([...announced, ["Repo Harness", "Which server first?\nrepo-harness-page · #215"]]);
@@ -508,9 +545,14 @@ describe("Sidebar", () => {
   test("the title bar switches the repository while the sidebar is collapsed", async () => {
     const app = await openShell(HOME_BOARD);
     await app.press("id:nav-item-architecture");
-    expect(app.shows("id:rail-chats")).toBe(false);
     await chooseRepository(app, FIRST);
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
+    // The narrow rail keeps one entry for each project, and names the one that is open.
+    expect(app.texts(`id:rail-project-${FIRST}-pm`)).toEqual(["RH"]);
+    expect(app.texts(`id:rail-project-${SECOND}-pm`)).toEqual(["RHP"]);
+    await app.press(`id:rail-project-${SECOND}-pm`);
+    await app.waitFor("id:project-pm-page");
+    expect(breadcrumb(app)).toEqual(["repo-harness-page", zh("nav.pm")]);
   });
 
   test("the Bot rail lists flat project entries and the right edge opens the selected PM directly", async () => {

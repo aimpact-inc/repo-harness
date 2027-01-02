@@ -749,13 +749,33 @@ needs:
           - "在实时工厂切换历史回放；访问其他开发者的本地执行域或把其 GitHub 活动当本机进程事实"
       - id: software-factory-replay
         name: "从首页回放并分享当天的真实工作证据"
-        story: "负责人从首页独立的今日工厂回放入口看一天内项目和 PR 的实际事件，选择时间或单个工作，并按需复制可分享的摘要。"
+        story: "负责人打开首页就看到当天所有项目的工厂，按一下播放这一天；需要细看时进入独立的回放页，选择时间或单个工作，并按需复制可分享的摘要。"
         scenarios:
+          - id: home-day
+            name: "在首页播放当天的工厂"
+            given: "几个项目今天有本机记录到的开工、检查、审查或合并"
+            when: "负责人打开首页，按一下播放，或者点时间轴上的一次合并或失败"
+            then: "画面先停在此刻，按下后在半分钟内放完这一天，可随时暂停、继续和回到现在；每个动作都来自当时的记录，没有时间的状态不画成动作；首页不因此读取 GitHub"
+          - id: home-day-empty
+            name: "还没有动静的早晨"
+            given: "今天还没有任何记录，昨天有"
+            when: "负责人打开首页"
+            then: "显示最近有记录的一天并写明是哪一天，今天一按就到；数量只算自己工厂里看到的合并，没读全时写成至少；没读到的项目不画成空闲，也不说成没有动静"
           - id: home-replay
-            name: "从首页进入历史，不打扰实时工厂"
+            name: "从首页进入每件工作的经过，不打扰实时工厂"
             given: "实时工厂已展示本机项目，今天有可读取的历史事件"
-            when: "负责人点击首页今日工厂回放"
+            when: "负责人在首页点击每件工作的经过"
             then: "打开当天独立的回放页面，可查看单项目 Line 或历史 Campus，在时间轴暂停、定位和跟随 PR，不改变实时工厂状态"
+          - id: home-to-line
+            name: "从首页的某一刻走进一个项目的产线"
+            given: "首页正在回放这一天，停在某一刻"
+            when: "负责人点一座厂房，看完再返回首页"
+            then: "打开这个项目当天的产线并停在同一刻；返回首页时，首页停在产线上的那一刻。首页没在回放时，点厂房仍打开这个项目的 PM 对话"
+          - id: agents-on-line
+            name: "看见是谁在产线上做什么"
+            given: "一个项目当天有记录到的开工、检查、审查或合并"
+            when: "负责人在产线上播放这一天，或打开停在某一刻的链接"
+            then: "每张卡片上是当时记录里的那个 agent 在干活、测试、审查或卡住，没有记录是谁时只画零件；窗口看不见或要求减少动态时不动，动画不增加任何读取"
           - id: exact-pr-events
             name: "每件工作的事件按真实证据推进"
             given: "同一 issue 有两个 PR，其中一项检查失败后在同一提交重跑，后来才有新的实际工作与合并"
@@ -826,6 +846,20 @@ needs:
             record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
             record_path: docs/evidence/20270102-environment-code.md
             kind: automated-test
+          - scenario: scenario-1
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: scenario-3
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
         excludes:
           - "另写一套管理终端的后台，终端仍由 herdr-core 管"
           - "代码编辑器"
@@ -883,6 +917,18 @@ needs:
       - id: home-inbox
         name: "首页列出等我处理的事"
         package: repo-harness-desktop
+        story: "负责人打开应用就在首页，看到今天做成了什么、有什么在等自己，并当场回答。"
+        scenarios:
+          - id: answer-in-place
+            name: "不离开首页就能回答"
+            given: "两个项目各有一个普通问题在等，窗口不大"
+            when: "负责人打开首页"
+            then: "等得最久的问题和它的选项不用滚动就能看到，按一下就答；还有几件写明数量，一按全部展开"
+          - id: unknown-is-not-zero
+            name: "不知道有没有，就说不知道"
+            given: "消息服务没有运行，或者有项目还没报上来"
+            when: "负责人打开首页"
+            then: "说明看不到等待事项和修复的一步，不写成没有事等你"
       - id: daily-digest
         name: "早晚各发一次汇总"
       - id: urgent-push

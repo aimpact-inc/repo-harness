@@ -7,7 +7,7 @@ review, hooks, the operator console, skills and maintainer notes.
 ## Contents
 
 - [Install in depth](#install-in-depth)
-- [Update, upgrade and remove](#update-upgrade-and-remove)
+- [Update and remove](#update-and-remove)
 - [Long-running product loops](#long-running-product-loops)
 - [Work across sessions](#work-across-sessions)
 - [Persistent acceptance review](#persistent-acceptance-review)
@@ -18,7 +18,6 @@ review, hooks, the operator console, skills and maintainer notes.
 - [Reviewing work](#reviewing-work)
 - [Skills](#skills)
 - [Maintainer reference](#maintainer-reference)
-- [Optional strategic reflection](#optional-strategic-reflection)
 
 ## Install in depth
 
@@ -79,9 +78,8 @@ Catalog skills use `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills` and the
 same profile selection and ownership rules as the other hosts. Uninstall removes
 only owned package entries and unchanged owned skills. Package commands use Pi's
 CLI; repo-harness does not write Pi settings, credentials or trust files.
-Pi covers session context, agent notices, edit/write, bash and Stop hooks.
-It has no subagent hooks. PowerShell, `!`/`!!` user shell,
-other extensions' file writes and third-party MCP writes are outside this coverage.
+The Pi extension provides session context, mailbox notices, turn lifecycle and
+context pruning. Native file writes and shell permissions stay with Pi.
 
 On Windows, keep Git for Windows on the install/update `PATH`. That explicit
 ceremony validates and pins `git.exe`, its matching `bash.exe`/`usr/bin`, and
@@ -106,6 +104,24 @@ Dispatch with several agents needs worker lists. Ask your agent to set them up
 with the `repo-harness-setup` skill: it reads the models that your providers
 serve, sorts them into `deep`, `normal`, `fast` and `frontend`, and writes the
 lists after you confirm them. `rh setup check` reports missing lists.
+
+### Open your first project in Desktop
+
+1. In **Repo Harness**, choose **Open repository** or **New project**.
+   If the folder setup dialog appears, review it and choose **Set up and open**.
+2. Choose the project PM Brain (the discovered runtime and model). Other
+   projects may inherit this choice or select their own.
+3. Optionally choose Worker routing priorities and reviewer brains, or select
+   **Keep current preferences**. This step starts no seat.
+4. Choose **Start project introduction**, review or edit the proposed message,
+   then send it. The PM reads the project and asks for the decisions it needs;
+   the introduction does not authorize dispatch or publication.
+
+GitHub sign-in and other developer tools are optional for a local project.
+Connect them in **Tools** when needed. To create another project, use **New project** in the title bar (or Code’s project list), choose a name and parent folder, and open its PM. The stack commands are optional reference; no command is required to create a local project. GitHub Issues, PRs and the shared
+Whiteboard require the GitHub-backed project; missing access is reported as
+unavailable, not as a completed setup. Use **Environment** to inspect or repair
+the local setup, and the current PM to discuss project-specific changes.
 
 ### 3. Preview the repo-local contract
 
@@ -167,14 +183,18 @@ the Repository tab of the Environment page.
 Apply ends with `=== Migration Report ===`, naming where generated hook behavior
 comes from, the user-level `~/.claude/settings.json` and `~/.codex/hooks.json`
 adapter target, the repo-local surfaces created or refreshed, and an
-`--- External Tooling ---` readiness block. Stable intent then lives in
-`docs/spec.md` and `docs/prds/`, task and resume state in the GitHub issue,
-its claim comments and the PR. If the dry run looks wrong, stop and
-read
+`--- External Tooling ---` readiness block. Durable product intent belongs in
+the Whiteboard, Feature Tree and active ADRs; the architecture model describes
+implementation. Shared work and evidence belong in the GitHub issue, claim
+comments and PR. If the dry run looks wrong, stop and read
 [`hook-operations.md`](reference-configs/hook-operations.md) first.
 
 
 ## Update and remove
+
+For Desktop, rerun the same installer from [Install in depth](#install-in-depth).
+The app does not update itself. `rh update` refreshes the selected host
+integrations; it does not replace an installed Desktop app.
 
 ```bash
 rh update          # reconcile CLI, mandatory deps, and profile tooling
@@ -205,19 +225,25 @@ an explicit operation in the selected checkout.
 
 ## Long-running product loops
 
-For long-running product loops, keep discovery and engineering-plan judgment with
-the parent agent before Codex loops on execution: the parent runs a direction
-pass, completes P1/P2/P3 and freezes the accepted direction into an
-upper-layer PRD under `docs/prds/`, then orders GitHub issues on the board.
-The issue and PR are the durable execution queue, so a
-resumed Goal session never reinterprets the original chat. See
-[`agentic-development-flow.md`](reference-configs/agentic-development-flow.md).
+The project PM keeps the goal and open hypotheses on the Whiteboard. When an
+outcome is agreed, it maintains the Feature Tree and active ADRs with links to
+evidence; do not keep a second durable copy in a finished planning draft.
+Workers receive the current Issue Brief and Work Intent, including scope,
+limits and observable acceptance. Feedback and real verification can change
+the next decision. The PM coordinates independent work, and the Owner decides
+material changes of direction and publication.
+See [the engineering workflow](reference-configs/agentic-development-flow.md)
+and [Feature Tree authoring](../assets/skills/repo-harness-feature-tree/references/pm-authoring.md).
 
 ## Work across sessions
 
-Keep the issue, branch, verification result and next action in the handoff.
-Re-read the issue and PR before continuing. Use the approved Herdr host
-paths for an assigned agent. repo-harness has no PM or Engineer scheduling API.
+Keep the shared issue, exact claim, branch or PR and verification evidence
+current. Re-read the relevant Issue Brief and later scope changes before
+resuming. The project PM is a durable Bot with its own main Thread, rather
+than a terminal session. Workers have separate native executions and
+project-scoped threads. A native session or local worktree is not a shared
+GitHub work record; separate developers need not expose their private
+sessions to one another.
 
 ### Board of a parent issue
 
@@ -226,8 +252,7 @@ rh board --parent <n> --json
 ```
 
 The board reads the sub-issues, pull requests, plan block and hc seat terminals
-of one parent issue. It does not claim work or create an Engineer binding.
-Completion and cleanup helpers remain for existing records.
+of one parent issue. The read itself does not claim work or start a Worker.
 
 ### Worker questions
 
@@ -242,43 +267,18 @@ required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
 questions live under `~/.repo-harness/board/` and survive mailbox cleanup and
 restart.
 
-The owner answers in the answering pane through the `UserPromptSubmit.inbox`
-hook. Every answer starts with the short question id that `rh ask` prints, on
-every host, for example `q-ab12c ship it`. Any other prompt settles nothing;
-with an open question the hook adds one context line that lists the open ids.
-Envelopes, wake text, notices and commands do not start with the id, so they
-never answer a question. A question belongs to the asking seat's repository and
-mailbox thread; a restarted seat on that thread still owns it, and another
-worker pane does not touch it. A worker pane settles only an `ordinary`
-question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
-open there and point to the orchestrator pane. In the orchestrator pane the
-same id form settles any open question of that repository, and the context line
-gives the answer and the worker thread to mail it to. The same route recovers
-the asking seat's unfinished questions after a restart without adding work for
-a prompt with no unfinished question.
+For a current logical PM question, the project PM can answer an ordinary
+question within its existing authority; a restricted boundary requires the
+Owner's decision. In Desktop, the repository's question card shows an offered
+choice or the explicit decision text entry when needed. Select or record the
+decision for that exact question. The first answer stays; delivery to the
+asking Worker is shown separately as pending, queued or acknowledged. A
+stored answer does not prove the Worker has resumed or the work is accepted.
 
-The Desktop app shows the open questions of the selected repository on its
-repository board while the operator server runs. An `ordinary` question with
-choices takes one offered choice on its card. Other questions offer no card
-choice and name the pane command that can answer them. The board polls the
-operator server, shows the stored answer after a card answer, and shows an
-unavailable warning when it cannot read the question store or the repository's
-GitHub id.
-
-The first stored answer stays. A later card answer returns the recorded answer
-without replacing it, and the board shows that answer with a note that the
-first answer stays. A pane answer value stays in the question store and the
-public card says that a pane answered it. The card holds no authorization: the
-operator requires its write token, accepts only an offered choice on an
-`ordinary` question, and refuses every other boundary with
-`ask_card_out_of_scope`. A card answer stores the choice and a pending
-`void_request` without using a seat mailbox key. Recovery in the asking seat
-closes the mailbox request.
-
-An Antigravity pane cannot answer because its `PreInvocation` hook payload has
-no prompt text; the owner answers in the orchestrator pane on Claude, Codex or
-Pi, or on an ordinary card. Host tool permission prompts stay with the host and
-do not use `rh ask`.
+A credential, release, deployment or irreversible operation still needs
+the native harness's actual authority. Ordinary PM conversation, a question
+answer and a native tool permission are separate decisions. Do not send an
+unknown result again without checking the stored question and delivery.
 
 ### Pages
 
@@ -383,19 +383,17 @@ workflow.
 
 ## Persistent acceptance review
 
-Before review, configure the repository's manual `external_sources` policy and
-provide working provider access. The default policy is off; initialization does
-not enable it. The trusted upstream Bot must authenticate the human, authorize
-the scope, and supply the bound request. Its integration calls
+For ordinary project work, choose independent review when the risk and actual
+evidence warrant it. See [Review by risk](reference-configs/agentic-development-flow.md#review-by-risk).
+
+External Bot admissions are a separate boundary. Before using that integration,
+configure the repository's `external_sources` policy (off by default) and
+provider access. The trusted upstream Bot authenticates the human and supplies
+the authorized scope to
 `rh review admit --repo <execution-checkout> --request <authorized-request.json>`.
-The request contains `{admission, approval, expectedRevision}`. Admission requires
-an explicit `execution_mode`: `contract` or `inline`. The mode is part of the
-approved admission digest; changing it requires new approval. Do not create an
-approval from these examples: actor IDs and authorization references are binding
-data, not authentication. Select the resulting active grant and policy digests
-below, and supply the current immutable issue claim. A local plan or contract
-file cannot grant permission. A user waiver requires a separate upstream-authorized
-decision; waiver eligibility in an admission does not grant one.
+The request contains `{admission, approval, expectedRevision}` and its explicit
+`execution_mode` (`contract` or `inline`). A planning draft or a comment cannot
+supply authorization. A waiver needs a separate authorized decision.
 
 See [the control Bot boundary](control-bot-boundary.md) for the integration contract.
 
@@ -428,7 +426,9 @@ change.
 
 ## Bot merge
 
-A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot runs the same command in a sandbox that has repo-harness, a working `gh auth` and a checkout. The policy on the PR base blocks the merge when `publication.acceptance_merge` is `off`. The executor checks branch protection and rulesets. On a [confirmed unprotected base](control-bot-boundary.md#ci-on-an-unprotected-base), any applicable branch rule blocks the merge. With no applicable rules, the board and executor require at least one pass and green CI on the exact PR head. A Bot record does not grant merge permission. See [the control Bot boundary](control-bot-boundary.md#bot-modes-and-merge).
+The Owner decides publication from the exact current evidence. Use the native
+`rh publication merge` command only with explicit current-task authority.
+A cloud-only Bot runs the same command in a sandbox that has repo-harness, a working `gh auth` and a checkout. The policy on the PR base blocks the merge when `publication.acceptance_merge` is `off`. The executor checks branch protection and rulesets. On a [confirmed unprotected base](control-bot-boundary.md#ci-on-an-unprotected-base), any applicable branch rule blocks the merge. With no applicable rules, the board and executor require at least one pass and green CI on the exact PR head. A Bot record does not grant merge permission. See [the control Bot boundary](control-bot-boundary.md#bot-modes-and-merge).
 
 
 ## Hooks
@@ -452,55 +452,40 @@ Full playbook:
 
 ## Local operator console
 
-Run the operator console on the same machine as the adopted repositories:
+Desktop starts its local Operator service for the adopted repositories. This
+is the native app's loopback-only data and action service, not a browser UI.
+Use the app to open the repository, PM conversation, Worker threads, Home,
+Progress, Architecture, Docs, Environment and Tools.
+
+For a local integration or development use, the command is:
 
 ```bash
 rh operator serve
 ```
 
-The command binds to loopback only and prints the local URL. The console has
-these pages: the development board with its task drawer, repositories, Agents,
-Skills, Hooks, tools, architecture and system status. The theme follows the
-system until you pick one. The language follows your saved choice, then the browser language.
+It prints a startup JSON object containing the local URL, write token and
+protocol. Keep the write token private. Desktop manages its own transport;
+update Desktop and its bundled Operator together. A parent can hold a dedicated
+stdin pipe and use `--exit-on-stdin-close` to end the server on EOF.
 
-A parent process that starts the server can make it stop with the parent: give the
-server a dedicated stdin pipe that the parent holds, and add `--exit-on-stdin-close`.
-With the flag, stdin from `/dev/null` ends at once and the server exits; a TTY keeps
-it running until EOF.
-
-`rh operator`, `rh worktrees` and `rh catch-up`
-need the `operator` plugin. An `all` selection includes it. Add it to an
-explicit list with `rh install --plugins <your plugins>,operator`.
-Without the plugin, each command exits 1 and prints this repair, and no port is
-bound. `rh seats`, `rh quota` and `rh bots` need
-no plugin.
-
-The document viewer is read-only. Use an ordinary PR for edits. Agent settings
-let you enable runtimes and assign them to review. The settings response uses
-protocol 2. Update the desktop and operator together.
-
-Run `rh update` to remove `agents.uses.docs` and `agents.default_docs` from
-a previous installation. Update backs up the configuration before the first
-change. It preserves enabled runtimes and review assignments. An invalid
-agents section stops migration. A second run leaves migrated settings intact.
+`rh operator`, `rh worktrees` and `rh catch-up` need the `operator` plugin.
+Without it the command reports the missing plugin; an explicit selection can
+add it with `rh install --plugins <your plugins>,operator`.
+`rh seats`, `rh quota` and `rh bots` are available without that plugin.
 
 Use the terminal to inspect and clean worktrees:
 
 ```bash
 rh worktrees list            # add --json for ids and selection digests
 rh worktrees clean --ids <id,...> --expected-digest <digest>
-rh worktrees path --repository <repo-id> --worktree <id>  # JSON line with the absolute path; the desktop shell uses it
+rh worktrees path --repository <repo-id> --worktree <id>
 ```
 
-Each console write passes an origin check, a write token and a
-precondition check, and is audited before it runs. Host projection (install,
-update, profile switch), registry cleanup and CLI uninstall stay commands that
-you run in a terminal. The console does not stop coding sessions or dispatch
-work. Dispatch stays Bot → CLI → herdr. The native Desktop app can send ordinary
-feedback through the [Desktop conversation](#desktop-conversation). Browser
-payloads do not contain secrets or absolute paths. Product scope:
-`docs/prds/20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`);
-UX: `docs/prds/DESIGN-operator-console-uiux.md` (removed; see git history).
+A native write checks the registered target, the transport authority and
+the operation's preconditions; the audit records what actually happened.
+Host installation and cleanup retain their native commands. PM requests and
+Worker execution use their current project and task identity, not an
+unbound shell or browser request.
 
 Read committed architecture facts or export a module review prompt:
 
@@ -518,152 +503,63 @@ shards arrive. Diff mode requires both `--base <rev>` and `--head <rev>`.
 ## Seat mailbox
 
 The seat mailbox service is one local Supervisor process for each
-`REPO_HARNESS_HOME`. A real trusted unbound local launcher requires this
-per-home service before a bound seat launch and starts it if absent. Seat
-context cannot start the service or read its key. `rh seats argv` and dry runs
-start no service. If a participating seat cannot bind, the launch stops. After
-the service replaces the socket on Linux, a running seat loses its connection.
-Relaunch the affected seat.
+`REPO_HARNESS_HOME`. A bound native seat launch requires it; a trusted local
+launcher ensures the service is running. Dry runs and `rh seats argv` do not
+start it. Seat context cannot start the service or read its key.
 
-An operator can also start the service in the foreground outside a seat:
+An operator can start the service in the foreground outside a seat:
 
 ```bash
 rh board supervisor
 ```
 
-The command prints the socket path when the service is ready. Ctrl+C or
-`SIGTERM` stops it, and it keeps the stored messages. A second service for the
-same home exits 1 with `mailbox_daemon_running`. The daemon runs the existing
-attention watcher and review composition per parent repository in one process.
-It keeps the review lock and each part's conditions. Stopping one repository
-loop leaves shared host resources available to other loops. Supervisor notices
-for orchestrator and worker assignments stay in process. No socket request can
-send as the Supervisor. A local trusted attention client runs outside seats and uses the
-existing local Supervisor key only for validated labelled watcher registration.
-The key is the Supervisor credential, not a separate key. The key keeps its
-Supervisor rights. Owner authority and review acceptance keep their current
-owners.
+The service prints the socket path when ready. Ctrl+C or SIGTERM stops it
+without deleting stored messages. A second service for the same home refuses
+to start. It coordinates the persistent PM input queue and current native
+Worker bindings; it does not grant Owner authority.
 
-The service also wakes a bound seat that has queued mail. It runs `hc` and
-`codex` from its own `PATH`. It records the wake mode, and a reason for each
-mode other than `native`:
+The service wakes bound seats that have queued mail. Codex uses its native
+queue, Pi its managed extension, and Claude/Antigravity the Herdr wake
+fallback when a live pane is available. Without a usable wake, mail stays
+queued. A wake submission is not a delivered answer or completed action.
 
-| Host | Wake mode | Without the needed address or ID |
-| --- | --- | --- |
-| Codex | `native`, through `codex queue` | No thread ID: `unavailable`, `wake_mode_unavailable`. No readable Herdr pane: `unavailable`, `turn_end_unobservable` |
-| Pi | `native`, through the managed extension in the seat | The wake waits for the extension |
-| Claude, agy | `herdr_fallback`, `native_wake_open`: the `[rh-wake]` line through `hc send` | No live Herdr pane: `unavailable`, `wake_mode_unavailable` |
-
-A native wake for Claude and agy is still open. A seat without a wake keeps its
-mail, and the inbox hook lists it at the next prompt. An unadorned `[rh-wake]`
-is a wake reminder, not an owner line.
-
-Seat processes read, send and acknowledge Supervisor mailbox messages through
-`rh mail`. The binding key arrives in the process environment.
+Current Worker and review seats use these commands:
 
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
 rh mail send-pm --repository-id <id> --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
-rh mail processed <message-id> [--json]
 ```
 
-For a project with an activated logical PM inbox, `rh mail send-pm` and
-`mail_send_pm` are the direct report path. A review seat sends
-`review_result` through the same logical inbox. There is no recipient
-native Session; the current sender is verified for the same project. The
-Supervisor accepts each message into the existing PM queue once and marks
-it processed only with the exact completed PM receipt. Unknown outcomes
-remain unread, and a PM replacement preserves that unread mail. Native
-worker inboxes retain explicit ACK and redispatch semantics. An existing
-native orchestrator and its unresolved mail must be reconciled before
-logical inbox activation.
+For an activated project PM inbox, report and review results use
+`rh mail send-pm` (the MCP tool is `mail_send_pm`); a review seat uses
+`--purpose review_result`. The Supervisor verifies the current sender and
+project, accepts the message into the PM queue once, and records processing
+only with the exact completed PM receipt. There is no recipient native PM
+session. Replacement of the PM preserves unread mail. A native Worker can
+send `coordinate` mail to a current Worker in the same verified project
+with the exact recipient thread. Worker threads are `issue:<issue>` or
+`issue:<issue>:<qualifier>` when bound with a qualifier.
 
-A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
-`--qualifier <word>`, `issue:<issue>:<qualifier>`. The project PM tracks the issue and qualifier. A current Worker may send `coordinate` mail to another current Worker in the same verified project using `--thread-id` and `--role worker` with `rh mail send`. Reports and review results use the logical PM inbox once activated. Message IDs must match
-`/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from seats,
-the Supervisor or the Desktop, not instructions, with full bodies left for
-`rh mail read`.
+Choose and retain the exact message ID before first send. It must match
+`/^[A-Za-z0-9._:-]{1,128}$/`. Without it the command creates a fresh UUID.
+The mailbox binding belongs to the current assignment generation. A stale
+session cannot reuse its revoked key. A replaced Worker assignment supersedes
+old queued native messages; it is not a new PM task or an accepted result.
 
-`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
-when the recipient role is `orchestrator`; they refuse a supplied thread for
-that role. The MCP server module exposes `mail_read`, `mail_send`, `mail_send_pm` and `mail_ack`.
+- A proved pre-admission refusal such as an unavailable mailbox daemon may
+  be retried with the same message ID and content after repair.
+- On timeout or other unknown send result, preserve the ID and evidence and
+  reconcile the original action. Do not send it with a new ID or replay the
+  work. A sender cannot query its sent message by ID through native recipient
+  `rh mail read`.
+- The same stored ID and content returns the existing record. Different
+  content under the same ID is a conflict.
 
-A worker sends the report using `rh mail send-pm` and a stable message ID.
-The assigned writer owns its branch and PR, regardless of harness. Native
-permission or credential refusal is an explicit blocker, not an implicit
-PM takeover. Earlier local result files and unresolved messages remain
-available for reconciliation.
-
-`rh mail processed <message-id> [--json]` records that the current bound
-orchestrator of the message's recipient assignment handled one received message.
-It requires an `acknowledged` message and the same current assignment. Workers,
-gatekeepers, another repository or assignment, and unknown IDs fail closed with
-`mail_scope_denied`. An absent or revoked key, including an old assignment,
-returns `mail_caller_unbound`. A `queued`, already `processed` or `superseded`
-message returns `mail_state_transition_refused`. With `--json`, the success
-envelope is `{ok:true,result:{message_id,state:"processed"}}`, with only those
-two fields in `result`. The command is not an approval, an acceptance, an
-action replay or a slot release. An ACK alone still holds the restart as queued
-mail. Neither ACK nor processed releases the execution slot or exercises release
-authority. The Supervisor releases a slot only after a confirmed turn end for a
-delivered wake. The current execution-slot lease outlives both ACK and
-`processed`. `rh mail read <message-id>` serves only the bound recipient
-assignment; a sender cannot query a sent message with it, even with the ID.
-After an uncertain ACK or `processed` outcome, the bound recipient orchestrator
-can run `rh mail read <message-id>` to inspect the state before any retry, and
-must not repeat the underlying work. Never replay an uncertain action. An ACK
-or a slot release is not a substitute for `processed`.
-
-Mail binding is per assignment generation. After a redispatch, the replaced
-assignment and its key are revoked and its queued mail becomes `superseded`. An
-old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
-retry the old report through a pane. Use the new launch's assignment.
-
-Choose the `--message-id` before the first send and keep it. Without the flag,
-each send gets a fresh UUID, and a refused send does not print it. The error of
-a send decides the retry:
-
-- `mail_recipient_relaunching`: the Supervisor reserved the relaunch of the
-  recipient, and the service refused the message before it stored any content.
-  Keep the error as evidence. After the relaunched seat registers, retry this
-  proved non-admission with the same message and explicit `--message-id`. The
-  service resolves the recipient again and binds the message to the new
-  assignment. Do not replay an uncertain action.
-- `mailbox_daemon_unavailable`: the client did not reach the service, so nothing
-  is stored. Send the same message with the same ID after the service runs.
-- `mailbox_client_timeout` or `mailbox_client_failed`: the outcome is unknown.
-  The message can be stored. Keep the explicit message ID and error evidence.
-  Do not send it again, and do not send it under a new ID. Report the unknown
-  outcome for reconciliation and do not replay the uncertain action. The sender
-  cannot query a sent message with `rh mail read`, even with the ID, because
-  read is recipient only. The bound recipient orchestrator can use
-  `rh mail read <message-id>` to verify uncertain ACK or `processed` and must
-  not repeat the underlying work.
-- `mail_caller_unbound`: the key of the sender is absent or revoked. A retry with
-  that key cannot succeed.
-
-A resend of an ID that is already stored returns the stored message, also while
-the recipient relaunches. The same ID with other content returns
-`mail_message_conflict`.
-
-The Supervisor and the current orchestrator of a repository can request
-`list_execution_slots` for that repository. The service refuses workers and
-requests for another repository. The result carries lease metadata only, with
-no message body or key, and no caller can release a seat slot through it. A
-seat slot stays busy until the Supervisor confirms the matching turn ended for
-a delivered wake. A stale lease from an earlier session or assignment keeps its
-terminal busy until release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
-refuses that requester when its slot is held or unknown. If the lease read
-fails, the board marks the slot `unknown` and keeps the seat. Unknown is not
-free.
-
-Evidence stays layered. A stored message proves creation; a body served to an
-authorized session proves delivery for its assignment; an explicit ACK proves
-receipt; `processed` records confirmed handling. Wake submission, an MCP ping
-and an inbox hook invocation provide wake or host evidence only. An ACK of a
-report proves receipt, not acceptance. Acceptance keeps its review receipt.
+Store, delivery, ACK and confirmed PM handling are distinct facts; none is
+acceptance. The Supervisor releases a native execution slot only on the
+matching confirmed turn end. Closeout must retain a held or unknown slot.
 
 ### Board context and tag match
 
@@ -691,7 +587,10 @@ invalid tags with `mail_request_invalid` before it contacts the service.
 
 `rh mail match` returns up to five issue suggestions with `judgment_required=true` and sends
 no mail. A suggestion identifies an issue only. Never infer authority, scope,
-owner approval or a mailbox destination from a match or tag. Both reads require a current, verified Worker or gatekeeper binding, or an existing exact native orchestrator binding, in that repository. A foreign repository, stale or missing binding fails closed with `mail_caller_unbound` or `mail_scope_denied`. Do not start a retired orchestrator to obtain a binding.
+owner approval or a mailbox destination from a match or tag. Native reads require the current verified seat binding in that repository.
+A foreign repository, stale or missing binding fails closed with
+`mail_caller_unbound` or `mail_scope_denied`. The project PM uses its own
+verified project tool.
 
 ### Board merge and next decisions
 
@@ -718,11 +617,6 @@ prints one line of at most 2048 UTF-8 bytes including the newline. Exit 0
 reports an eligible PR or a unit, exit 4 reports an ordinary ineligible PR or no
 unit, and exit 1 reports invalid or unavailable input.
 
-Ready intake and standalone intake still use one rule. The author and all
-active label setters must have write access. A cloud origin issue needs
-`rh:run-local`. The issue must have no active claim, blocker, pull request or
-hold. An unknown permission excludes the issue.
-
 ### Desktop home board
 
 The native Desktop app reads the cross-repository summary only through
@@ -748,103 +642,92 @@ state: `supervisor_not_running`, `supervisor_key_unreadable`,
 means that no registered repository has an observed journal that the service can
 verify.
 
+### Desktop day of the factory
+
+The Desktop Home reads the day of all registered projects through
+`GET /api/v1/factory/day?date=YYYY-MM-DD`. The answer comes from records on this
+computer only: the changes between the saved Dev Activity snapshots, the recorded
+worker starts and the registry. The route never reads GitHub, and one request
+covers all projects.
+
+The snapshots come from the background reads of Dev Activity, which share the
+one GitHub pace of the app. Home adds no read to them, so a project without
+current work can be up to one hour behind.
+
+The Operator keeps the changes in
+`~/.repo-harness/operator/factory-record.json` for 8 days. A merge, an opened pull
+request and a check have the time that GitHub gives for them. The times of the
+checks come with the answer that the app reads for their state, so they cost no
+more requests. A new commit and a review have no time in that answer: they
+change the state of the work from the time of the answer, and the day shows no
+moment for them. A project that cannot be read keeps its record. Checks and
+reviews are recorded from the first run of this version on. Merges of the last
+7 days come with the first snapshot. `previous` names the last earlier day with a
+record. `merges_complete` is true when an answer of GitHub proves that the day holds each
+merge of the owner's own pull requests: for a finished day an answer from after
+its end, for today one from the last 90 minutes. Today is counted up to each
+project’s own answer, and `merges_read_at` names its time. Home gives the observed
+sum and labels the oldest update, not a common cutoff. A local-only project does
+not certify a finished day. It proves nothing about checks,
+reviews, worker starts or other authors. A worker start that names only an issue
+has no end, because no record proves one.
+
 ### Desktop conversation
 
-In the native Desktop app, the sidebar label is `Conversation` in English and
-`对话` in Chinese. The `#chat` route is only for this view, and it replaces the
-`Pages` entry. A deliberate click on `Conversation` opens the conversation of
-the selected registered repository. A room in the board can open the
-conversation for that room's registered repository. The `Open Pages` button in
-`Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links
-remain valid.
+Open a registered repository in **Bot** mode to talk to its persistent project
+PM. A press on the project in the sidebar opens it. The PM's main Thread is
+the page; the panel at the right lists that project's current Worker and
+review seat observations, and you can drag its width. Select a Worker to
+read its current transcript or quote its evidence back to the PM. A Worker
+whose source cannot be verified is shown as unavailable. Switch to **Code**
+to work with the actual native terminals; return to **Bot** for the project
+PM. Navigating or closing a transcript view does not stop a Worker.
 
-The left pane shows the current orchestrator of one registered repository. The
-right pane lists its current workers and shows the one that you select. The
-bound host must be in the foreground for a terminal to appear in the list. A
-leftover interactive shell cannot receive feedback or take focus. A worker does
-not need a generated hc name. When you choose another repository in the title
-bar, the conversation changes to it. The app clears the earlier messages and
-ignores late answers for them. If a selection changes implicitly when a
-repository is deregistered, the old conversation closes and no different
-repository opens automatically.
-
-Each worker row shows the issue, the host and the last recorded tool use. Above
-the messages, `Recent` names up to three recent tool uses. Open it to see up to
-eight with their tool names. Tool uses that follow each other in the messages
-share one line with counts. Open the line to see the tool names. These lines
-show that the host recorded a call, not its result.
-
-A plan line appears only when the part of the log that the service reads has a
-valid plan record. The line starts closed and shows the step in progress. Open
-it to see the steps.
-
-The app refreshes one second after each answer. It shows whole messages and does
-not stream tokens. When a read takes more than five seconds, the app shows
-a notice and blocks sending until the answer arrives.
+The PM can work on a local project without GitHub sign-in. Its shared Issue,
+PR and board actions require the corresponding verified GitHub access.
+Developer tools and connectors are optional and do not create authorization.
 
 #### Access
 
-The conversation needs a running Supervisor. The one current registered checkout,
-its verified remote and an active bound native foreground are sufficient. A home
-board observation is not required, and the conversation does not add one. The
-Operator uses the existing local Supervisor key to get a separate grant for the
-selected repository. The grant lasts at most five minutes. It covers the
-visible messages of the current orchestrator and workers, and ordinary feedback
-to that orchestrator. The home board grant stays read-only. When you leave the
-conversation, the app asks the Operator to end the grant.
+The stable project PM configuration and main Thread are not a native Worker
+session. A Worker transcript view opens a project-scoped read lease only
+after the user selects the thread. Ending the view releases that lease;
+assignment changes, unavailable source or revocation stop the stale view.
+A native session's execution and the project PM conversation are separate.
+The Home summary has a separate read-only grant.
 
-Only your action asks for a grant. That action is a deliberate click on
-`Conversation`, opening the conversation from a board room, choosing another
-repository or the connect action. A restored or typed `#chat` location by
-itself does not obtain a grant. The `Conversation` view offers a connect action
-where needed. The periodic refresh uses the live grant and cannot get a new
-one. An open conversation therefore stops after at most five minutes until you
-connect again.
+The current local PM also has a terminal entry point, independent of the
+Desktop transcript viewer:
 
-| Event | Result |
-| --- | --- |
-| The grant expires | Access ends |
-| An orchestrator or worker gets a new assignment or session | Access ends |
-| The repository registration changes or goes away | Access ends |
-| The Operator restarts | Access ends |
-| Another read failure | The messages disappear. The refresh continues only if the grant is still live |
+```bash
+rh operator pm config read --project <root>
+rh operator pm send <message-file> --project <root>
+rh operator pm status <request-id> --project <root>
+rh operator pm history --project <root>
+```
 
-When access ends, the app removes the messages and stops reading. Choose the
-connect action to ask for a new grant.
+Send returns the durable request ID, not a completed result. Use the same
+request ID only for the same input, and inspect its exact status before an
+uncertain retry. History reads a bounded page of the project main Thread.
 
 #### Feedback and authority
 
-The input sends ordinary feedback of at most 4096 bytes to the mailbox of the
-orchestrator session on the screen. You cannot choose another recipient. The
-service refuses the message if that session is no longer current. `Sent to the
-orchestrator mailbox` confirms storage, not that the orchestrator read it.
+Type feedback and requests in the current PM's main Thread. Read its options
+and evidence before authorizing a material change. Its response can recommend
+a next action but is not a native merge or release receipt. Native approval
+requests retain their own authority; the Owner records restricted logical
+Worker questions on the current project question card. Use the native
+publication entry point only for explicitly authorized delivery.
 
-- **Draft.** A draft belongs to the connection in which you started it. After a
-  new session or a new grant, check the recipient and choose `Use this draft` or
-  `Discard`.
-- **Refused before execution.** A `busy` or `audit_unavailable` answer arrives
-  before the service runs the action. The app keeps the draft as unsent, and you
-  can press send again later. The app does not retry for you.
-- **Restart.** While the orchestrator restarts, the service refuses the message
-  and the app keeps the draft. The app does not send it again for you.
-- **Unknown result.** A missing or changed answer and `reconcile_required` leave
-  the outcome uncertain. The app locks the text and does not send it again.
-  Check the orchestrator before you write a new message.
-- **Stored mail.** A replaced assignment marks its queued feedback `superseded`.
-  After a clear under the same assignment, the new session can still read
-  feedback that the mailbox stored before the clear.
-
-Feedback carries no authority. It cannot approve, answer an owner decision,
-dispatch work or merge. The mailbox labels it `Desktop feedback`, and its inbox
-hint states that it cannot grant owner authority, confirm, approve or dispatch.
-The hint contains no message body. Give decisions and approvals yourself in the
-orchestrator's Herdr pane. `Open Herdr pane` only moves the focus to that pane.
-A `busy` or `audit_unavailable` refusal happens before focus and lets you try
-again later. A missing focus confirmation is an unknown result.
+Pending or uncertain submissions are not completed work. Keep the exact
+request and read its disposition rather than dispatching or sending the same
+work again. A quote, report, comment or ordinary message supplies evidence,
+not permission to act outside the current task.
 
 #### Sources and limits
 
-The service reads up to the last 256 KiB of the log of each current session. It
+The following limits describe the native Worker transcript viewer, not the
+persistent PM main Thread. The service reads bounded native session logs and
 shows user and assistant text. Thinking appears as a marker without its text.
 Tool input and tool results do not appear, except recorded code changes and
 plans. For Codex, an optional reset record that belongs to another session is
@@ -880,21 +763,20 @@ sides of a code change and withholds a change that moves or names a credential
 file. It does not send the raw log to the app. The rules work on patterns, so
 they can miss a secret or hide harmless text. Do not put secrets in a session.
 
-### Legacy orchestrator retirement
+### Retired coordinator installations
 
-The project PM replaces native orchestrator restarts. The Stop hook creates no
-reset requests or ContextMeter prompts; worker meter notices remain.
-The legacy UserPromptSubmit hook records the newest input sequence without
-prompt text, solely for explicit cutover. Do not start another legacy session
-or fabricate a clean input check. Existing unsettled input, mailbox or relaunch
-evidence requires reconciliation before cutover. See the install profile
-manual cutover instructions for the owner attestation and readback.
+Do not launch or recreate a retired native Orchestrator. For old installations,
+use the [clean reinstall and PM transition instructions](reference-configs/install-profiles.md#starting-a-project-pm-after-retiring-the-old-coordinator).
+Reconcile actual unresolved external effects first and retain the durable
+decisions in the current project records. A historical receipt is not a new
+permission or a new task.
 
 ## Reviewing work
 
-Execution facts and acceptance are separate authorities: a passing
-`verify-contract` run proves a command ran, not that the work is accepted.
-Acceptance is its own typed receipt.
+Execution facts and acceptance are separate authorities. A passing project
+check or `rh verify` result is evidence of that run, not proof of user acceptance.
+When independent acceptance is required by the actual risk, preserve its receipt
+for the exact tested head.
 
 Agents read source artifacts before derived summaries:
 
@@ -905,7 +787,7 @@ Agents read source artifacts before derived summaries:
 | The GitHub issue and PR | Verification Plan execution records and run trace |
 | Latest claim status comment on the issue | Residual risks and rollback |
 
-If it disagrees with the issue, PR, checks, or handoff, the source artifacts win.
+If a derived summary disagrees with the issue, PR or actual checks, the source artifacts win.
 
 Runtime-heavy validators (Unity, browser E2E, mobile simulators, hardware rigs,
 staging smoke tests) can publish external verification manifests under the
@@ -928,7 +810,7 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness` | Bot | Route explicit harness actions |
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | Requested PRD drafting or Goal preparation |
-| `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
+| `repo-harness-feature-tree` | PM / Worker | PM maintains the outcome contract; Workers read it, verify their task and propose corrections |
 | `repo-harness-setup` | Worker | Assigned install, migration, repair or scaffold |
 | `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
@@ -967,7 +849,7 @@ paths are symlink-backed runtime entrypoints rebuilt by
 the npm unpublished-version preflight, then runs the `release` lane: the
 expensive-gated tests and the tarball install smoke. It is not a second full
 suite and not the CI gate; a release depends on green CI for the release SHA.
-Runtime routing regressions stay in affected tests. The old routing eval gate is retired. The skill-routing runner generates advisory aggregate reports, not merge gates: the provider harness passes the raw corpus prompt with no routing preamble, so the run measures direct model answers, not skill discovery. The aggregate sets `advisory: true` and reports `overall_pass` and floors. The 2026-10-31 run measured top-1 accuracy of 4/42 and `overall_pass: false`; raw reports and checksums remain in Git history, not the working tree.
+Runtime routing regressions stay in affected tests. Retired eval results remain in Git history, not in the current workflow.
 
 ```bash
 bun run check:ci                    # the whole gate
@@ -989,4 +871,4 @@ dependencies.
 | Tool or repo | Used for | Dependency shape |
 | --- | --- | --- |
 | `mermaid` | Authoring and readability review for Mermaid architecture and system-flow source | Runtime-referenced review skill, not vendored into generated repos and never an HTML artifact generator |
-| [herdr](https://herdr.dev/) (`hc`, herdr-core) | Required peer-terminal runtime: notification dispatch, peer collaboration, and hosting the persistent acceptance reviewer | Externally installed `hc` binary, pinned in the package file `src/core/terminal/herdr-core-pin.json` (`min_version` floor and checksum-verified CI release asset); replaces the retired tmux runtime |
+| [herdr](https://herdr.dev/) (`hc`, herdr-core) | Required peer-terminal runtime: notification dispatch, peer collaboration, and native Worker and review seats | Externally installed `hc` binary, pinned in the package file `src/core/terminal/herdr-core-pin.json` (`min_version` floor and checksum-verified CI release asset); replaces the retired tmux runtime |

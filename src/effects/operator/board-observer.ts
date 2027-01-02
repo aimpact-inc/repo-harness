@@ -11,6 +11,7 @@ import { readLocalRepositoryIdAsync } from '../board/github-reads';
 import { gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';
+import type { GithubPace } from './github-pace';
 import type { BoardWorkerAnswer, BoardWorkerQuery, GitHubRateLimit } from './board-observer-worker';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
@@ -94,6 +95,8 @@ export interface BoardObserverOptions {
   readonly on_demand?: boolean;
   /** Retire the resident facts worker after this many idle ms when no board is active. */
   readonly idle_retire_ms?: number;
+  /** How often GitHub is asked for the facts of a repository. Without it each cycle asks. */
+  readonly pace?: GithubPace;
 }
 
 function observerPorts(env: NodeJS.ProcessEnv): BoardObserverPorts {
@@ -418,6 +421,8 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
   let nextRequest = 0;
   /** The gap after the last settled facts cycle: 30 s, longer below a low GitHub budget. */
   let factsGapMs = FACTS_INTERVAL_MS;
+  /** When the facts of each repository were last asked for. An evicted repository has none. */
+  const factsReadAt = new Map<string, number>();
 
   const cancelIdleRetire = () => {
     idleRetireTimer?.();
@@ -565,6 +570,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       if (onDemand) {
         const activeIds = new Set(activeRepositories.map(repository => repository.id));
         for (const id of [...parents.keys()]) if (!activeIds.has(id)) parents.delete(id);
+        for (const id of [...factsReadAt.keys()]) if (!activeIds.has(id) || !parents.has(id)) factsReadAt.delete(id);
         for (const key of [...boards.keys()]) if (!activeIds.has(boardRepository(key))) boards.delete(key);
         if (activeRepositories.length === 0) {
           factsGapMs = FACTS_INTERVAL_MS;
@@ -574,12 +580,21 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       }
       const published = (): ObservationCycleResult<BoardFactsDocuments, FactsFailure> => ({ state: 'observed', value: { parents: new Map(parents), boards: new Map(boards) } });
       try {
-        const rate = await ask({ kind: 'rate_limit' }, signal);
+        const due = new Set<string>();
+        for (const { id } of activeRepositories) {
+          if (options.pace === undefined || await options.pace.due([id], factsReadAt.get(id) ?? null, signal)) due.add(id);
+        }
+        // The pace knows the budget, so only an observer without one asks for it here.
+        const rate = options.pace === undefined ? await ask({ kind: 'rate_limit' }, signal) : null;
         for (const repository of activeRepositories) {
+          if (!due.has(repository.id)) continue;
           const answer = await ask({ kind: 'parents', repo_root: repository.path }, signal);
           // A close ends the cycle here, and the documents that it published stay served.
           if (signal.aborted) return published();
-          parents.set(repository.id, readParents(answer));
+          const list = readParents(answer);
+          parents.set(repository.id, list);
+          // A failed read is tried again in the next cycle.
+          if (list.state === 'ready') factsReadAt.set(repository.id, clock.now().getTime()); else factsReadAt.delete(repository.id);
           // The new read replaces the dropped document of the id.
           dropped.delete(repository.id);
           // A parent list is served when its read returns, not when the cycle ends.
@@ -588,6 +603,8 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
         const used = new Set<string>();
         for (const { repository, parent } of observedBoards(activeRepositories, parents, boards)) {
           const key = boardKey(repository.id, parent);
+          // Between two reads only a board that nobody has read yet is asked for.
+          if (!due.has(repository.id) && boards.has(key)) { used.add(key); continue; }
           const answer = await ask({ kind: 'board', repo_root: repository.path, parent, key }, signal);
           if (signal.aborted) return published();
           boards.set(key, readBoard(parent, answer));

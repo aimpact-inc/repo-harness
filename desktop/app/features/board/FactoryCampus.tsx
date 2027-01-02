@@ -90,6 +90,7 @@ export function FactoryCampus(props: {
   readonly pages: number;
   readonly onPage: (page: number) => void;
   readonly at: number;
+  readonly age: (since: number) => number;
   readonly full: boolean;
   readonly enter: (id: string, pull?: number) => void;
   readonly words: (event: DayEventV1) => string;
@@ -114,9 +115,10 @@ export function FactoryCampus(props: {
     return latest;
   });
   const repos = computed(() =>
-    props.repositories.map((r, i) =>
-      project(r, colors.repositories[i % colors.repositories.length]!, props.reads.get(r.id) ?? { state: "pending" }, cursor()),
-    ),
+    props.repositories.map((r, i): CampusRepo => {
+      const read = props.reads.get(r.id) ?? { state: "pending" };
+      return { ...project(r, colors.repositories[i % colors.repositories.length]!, read.state === "ok" ? read.day : null, cursor()), read };
+    }),
   );
   const ranked = computed(() =>
     [...repos()].sort(
@@ -178,6 +180,7 @@ export function FactoryCampus(props: {
               hits = drawCampus(cx, size.width, size.height, {
                 repos: repos(),
                 at: props.at,
+                age: props.age,
                 still: reduceMotion(),
                 density: pixelRatio(),
                 zoom: zoom(),

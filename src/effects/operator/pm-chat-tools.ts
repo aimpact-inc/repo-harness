@@ -9,7 +9,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { withoutSecrets } from '../../core/security/public-board-text';
 import { changedQuote, PM_GUIDE_INDEX, PM_CHAT_TOOLS, PM_CHAT_TOOL_REGISTRY, type PmChatToolName, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
-import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
+import { applyBoardEdits, BoardEditError, boardDifferences, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
+import { reportToCome } from '../../core/operator/whiteboard-local';
 import type { BoardNote } from '../../core/operator/whiteboard';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
@@ -240,7 +241,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
   });
 
   const readBoard: Omit<HostTool, 'name'> = {
-    description: 'Reads the whiteboard from GitHub now.',
+    description: 'Reads the whiteboard now.',
     inputSchema: toolInput({}, []),
     handler: async (_input, { signal }) => {
       if (github() === null) return refuse('github_unknown');
@@ -314,13 +315,26 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
           context.repository_id, seen, (report) => {
             const edited = list.length === 0 ? boardLines(seen) : applyBoardEdits(boardLines(seen), list.map(edit => ({ ...edit, new_text: edit.new_text.replaceAll(REPORT_LINK, report) })));
             return note === null ? edited : pinNote(edited, note);
-          }, { why: line(why), affects: line(affects), decided_by: decidedBy }, signal, { begin: possible, report: reference },
+          }, { why: line(why), affects: line(affects), decided_by: decidedBy },
         );
         if (result.ok) {
-          context.saw(result.text);
-          reference(result.report);
-          context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
-          return answer({ changed: true, report: result.report });
+          // The change is on the board of this machine. GitHub gets it now, or later by itself.
+          possible();
+          // A fault of the exchange does not undo the change, which then waits.
+          const after = await context.store.read(context.repository_id, signal).catch(() => context.store.local(context.repository_id));
+          const outcome = context.store.outcome(context.repository_id, result.id);
+          const now = after?.state === 'ready' ? boardLines(after.snapshot.issue.body) : result.text;
+          if (outcome.state === 'off') {
+            context.saw(now);
+            return refuse('board_changed', `Somebody changed the same words on GitHub, and their words stand. Yours wait for the owner, who can choose them on the whiteboard page. To settle it yourself, change the words again. The board now:\n${now}`);
+          }
+          const report = outcome.state === 'sent' ? outcome.report : outcome.issue;
+          // Words that somebody else changed in the meantime are new to this session.
+          if (boardDifferences(result.text.replaceAll(reportToCome(report.replace(/#.*$/u, ''), result.id), report), now).length === 0) context.saw(now);
+          reference(report);
+          if (outcome.state === 'unknown') uncertain();
+          context.changed({ report, entries: result.entries.map(changedQuote) });
+          return answer({ changed: true, report, ...(outcome.state === 'sent' ? {} : { sent: false, detail: outcome.state === 'unknown' ? 'The change is saved here. GitHub did not confirm submission. Do not resend it; the app will look for the original.' : 'The change is saved here and waits to be sent in order.' }) });
         }
         if (result.code === 'same') return answer({ changed: false, reason: 'same' });
         if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. Use public HTTPS links without credentials or session parameters. Write it as [words](address), or put a space after it.');

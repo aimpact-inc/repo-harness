@@ -68,7 +68,8 @@ function groupOf(seat: ThreadSeat | null, waits: boolean): ThreadGroupId {
 
 const CI_VARIANT = { success: "success", failure: "danger", pending: "warning", none: "secondary" } as const;
 
-function pullOf(number: number, pull: DevActivityPullRequest | null): NonNullable<ThreadRow["pull"]> {
+/** The pull request of a seat, in the words of its checks. */
+export function pullOf(number: number, pull: DevActivityPullRequest | null): NonNullable<ThreadRow["pull"]> {
   if (pull?.state === "merged") return { text: t("conversation.pull.merged", { pr: number }), variant: "success" };
   if (pull?.state !== "open" || pull.ci === null || pull.ci === "none") return { text: `PR #${number}`, variant: "secondary" };
   return { text: t(`conversation.pull.${pull.ci}`, { pr: number }), variant: CI_VARIANT[pull.ci] };
@@ -111,8 +112,7 @@ export function threadRows(source: ThreadListSources): readonly ThreadRow[] {
 
 /** One live seat of a repository that the conversation can show. */
 export interface ChatRow {
-  /** Null: the orchestrator, which the conversation always shows. */
-  readonly seat_ref: string | null;
+  readonly seat_ref: string;
   readonly address: string;
   readonly name: string;
   readonly host: string;
@@ -121,28 +121,24 @@ export interface ChatRow {
   readonly state: ThreadGroupId | "stuck";
 }
 
-/** The chats of the sidebar, from the seats alone: the orchestrator, then the workers in group order. */
+/** The chats of the sidebar, from the seats alone: workers in group order. */
 export function chatRows(
   repositoryId: string,
   { seats, waits, titles }: Pick<ThreadListSources, "seats" | "waits" | "titles">,
 ): readonly ChatRow[] {
   const rows = (seats ?? []).flatMap((seat): (ChatRow & { readonly group: ThreadGroupId })[] => {
-    const lead = seat.seat === "orchestrator";
-    if (!lead && !isWorkerSeat(seat.seat)) return [];
+    if (!isWorkerSeat(seat.seat)) return [];
     const family = workerFamily(seat.agent);
     const group = groupOf(seat, seat.issue !== null && waits?.has(seat.issue) === true);
     return [{
-      seat_ref: lead ? null : conversationSeatRef(repositoryId, seat.address),
+      seat_ref: conversationSeatRef(repositoryId, seat.address),
       address: seat.address,
-      name: lead ? t("conversation.orchestrator") : threadName(seat.issue, titles),
+      name: threadName(seat.issue, titles),
       host: family === null ? seat.agent ?? seat.seat : HOST_NAME[family],
       family,
       group,
       state: group === "running" && isStuck(seat) ? "stuck" : group,
     }];
   });
-  return [
-    ...rows.filter((row) => row.seat_ref === null),
-    ...THREAD_GROUPS.flatMap((id) => rows.filter((row) => row.seat_ref !== null && row.group === id)),
-  ];
+  return THREAD_GROUPS.flatMap((id) => rows.filter((row) => row.group === id));
 }

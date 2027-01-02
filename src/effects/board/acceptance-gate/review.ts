@@ -42,7 +42,7 @@ import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type Seat
 import { modelFamily } from '../../../core/review/model-family';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import {
-  HERDR_APP_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement, resolveRepositorySpace,
+  CORE_LAUNCH_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement, optionalRepositorySpace,
   prepareSplitArgv, recordPendingTabPlacement, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../../terminal/herdr-app';
@@ -135,8 +135,8 @@ export interface ReviewPorts {
   readonly comment: (pr: number, body: string) => string;
   /** Read open earlier-round `review publish` threads for a delta review packet. */
   readonly openReviewThreads?: (pr: number, beforeRound: number) => ReviewOpenThreadsStateV1;
-  /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
-  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
+  /** Optional observed Herdr.app view of the repository that holds `folder`. */
+  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'> | null;
   /** Live seat terminals of this repository, used to locate a PR's existing worker tab. */
   readonly seatTerminals: () => readonly BoardSeatTerminalReadV1[];
   /** Closing issue numbers per PR (from the board read), used to match the worker's `repo-harness.issue` label. */
@@ -153,7 +153,7 @@ export interface ReviewPorts {
   readonly readIssueBody?: (issue: number) => ReviewIssueReadV1;
   /** Write `.repo-harness/review-input/<pr>-<round>.md` safely into the worktree and return its absolute path. */
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
-  /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
+  /** Start one seat with `hc run --keep --no-parent --cwd`; existing view placement is optional. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   /** Combined reviews require existing Claude trust for every row. Ordinary reviews keep the registered-repository policy. */
   readonly claudeRepositoryRefusal: () => string | null;
@@ -669,7 +669,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const space = ports.resolveSpace(worktree.path);
-      const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
+      const tabs = withPendingTabPlacements(space?.tabs ?? [], pendingByTab);
       const marker = markerBody(decision, start);
       const markerUrl = ports.comment(decision.pr, substitution === undefined ? marker : `${marker}\n${formatSeatSubstitution(substitution)}`);
       const release = () => {
@@ -678,7 +678,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
-          space: space.id,
+          space: space?.id ?? null,
           folder: worktree.path,
           argv: launch.argv,
           baseTabName,
@@ -688,11 +688,11 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         placed = ports.placePane(placement);
         recordPendingTabPlacement(pendingByTab, placement, placed);
       } catch (error) {
-        if (!(error instanceof HerdrCoreError) || HERDR_APP_NOT_SENT.has(error.reason)) {
+        if (!(error instanceof HerdrCoreError) || CORE_LAUNCH_NOT_SENT.has(error.reason)) {
           release();
           throw error;
         }
-        throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: ${error.message}. The marker ${markerUrl} stays; check hc ls for the tab before a retry`);
+        throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: ${error.message}. The marker ${markerUrl} stays; check hc ls for the terminal before a retry`);
       }
       if (runtime === 'pi') {
         const piStartup = await waitForPiSeatStartup({
@@ -732,7 +732,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           continue;
         }
         if (binding === 'unknown') {
-          throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: no agy terminal binding result. The marker ${markerUrl} stays; check hc ls for the tab before a retry`);
+          throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: no agy terminal binding result. The marker ${markerUrl} stays; check hc ls for the terminal before a retry`);
         }
       }
       started.push({ pr: decision.pr, seat: start.seat, marker_url: markerUrl, ...(substitution === undefined ? {} : { substitution }) });
@@ -917,7 +917,7 @@ async function runReviewLocked(
         openReviewThreads: (pr, beforeRound) => readOpenReviewThreadsForProfile(pr, beforeRound, profile, args => reviewGhText(input, args)),
         readPullRequestBody: pr => readGhPullRequestBody(input, pr),
         readIssueBody: issue => readGhIssueBody(input, issue),
-        resolveSpace: folder => resolveRepositorySpace(folder, { env }),
+        resolveSpace: folder => optionalRepositorySpace(folder, { env }),
         placePane: placement => executeHerdrSeatPlacement(placement),
         claudeRepositoryRefusal: () => claudeRepositoryRefusal(input.repo_root, env),
         agy: { hc: Bun.which('hc', { PATH: env.PATH ?? '' }), env },

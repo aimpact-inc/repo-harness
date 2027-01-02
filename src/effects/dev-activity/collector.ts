@@ -22,6 +22,7 @@ import {
   projectDevActivity,
   reviewStateOf,
   runtimeSourceHealth,
+  ciStateTime,
   summarizeCiRollup,
   type DevActivityRawPullRequest,
   type DevActivityRawRepository,
@@ -85,8 +86,11 @@ const prListArgv = (github: string, state: DevActivityPrCategory, search: string
 const closedOrMergedSearch = (category: 'merged' | 'closed', date: string): string =>
   category === 'merged' ? `merged:${date}` : `closed:${date} is:unmerged`;
 
-export function devActivityGhPrListArgv(github: string, nowMs: number): readonly (readonly string[])[] {
-  const since = new Date(nowMs - DEV_ACTIVITY_SHIPPED_WINDOW_MS).toISOString().slice(0, 10);
+/** The first UTC day of the merged and closed queries: the window start, or a later day. */
+const firstDay = (nowMs: number, sinceMs = 0): string => new Date(Math.max(sinceMs, nowMs - DEV_ACTIVITY_SHIPPED_WINDOW_MS)).toISOString().slice(0, 10);
+
+export function devActivityGhPrListArgv(github: string, nowMs: number, sinceMs?: number): readonly (readonly string[])[] {
+  const since = firstDay(nowMs, sinceMs);
   return Object.freeze([
     prListArgv(github, 'open', null, DEV_ACTIVITY_GH_OPEN_PR_FIELDS),
     prListArgv(github, 'merged', closedOrMergedSearch('merged', `>=${since}`), DEV_ACTIVITY_GH_CLOSED_PR_FIELDS),
@@ -95,9 +99,9 @@ export function devActivityGhPrListArgv(github: string, nowMs: number): readonly
 }
 
 /** One query per UTC day from the window start day through today, for a truncated window query. */
-export function devActivityGhPrDayArgvs(github: string, category: 'merged' | 'closed', nowMs: number): readonly (readonly string[])[] {
+export function devActivityGhPrDayArgvs(github: string, category: 'merged' | 'closed', nowMs: number, sinceMs?: number): readonly (readonly string[])[] {
   const argvs: (readonly string[])[] = [];
-  const start = Date.parse(new Date(nowMs - DEV_ACTIVITY_SHIPPED_WINDOW_MS).toISOString().slice(0, 10));
+  const start = Date.parse(firstDay(nowMs, sinceMs));
   for (let day = start; day <= nowMs; day += 24 * 60 * 60 * 1000) {
     argvs.push(prListArgv(github, category, closedOrMergedSearch(category, new Date(day).toISOString().slice(0, 10)), DEV_ACTIVITY_GH_CLOSED_PR_FIELDS));
   }
@@ -105,7 +109,8 @@ export function devActivityGhPrDayArgvs(github: string, category: 'merged' | 'cl
 }
 
 export type DevActivityProcessFailure = 'timeout' | 'not_found' | 'failed' | 'aborted';
-export type DevActivityProcessResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly code: DevActivityProcessFailure };
+/** `stdout` of a failure is what a command printed before it ended with an error, such as the headers of an answer of GitHub. */
+export type DevActivityProcessResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly code: DevActivityProcessFailure; readonly stdout?: string };
 export type DevActivityProcessRunner = (
   command: 'git' | 'gh',
   argv: readonly string[],
@@ -167,7 +172,8 @@ const spawnDevActivityProcess: DevActivityProcessRunner = (command, argv, option
   child.once('error', (error: NodeJS.ErrnoException) => finish(failure ?? { ok: false, code: error.code === 'ENOENT' ? 'not_found' : 'failed' }));
   child.once('close', (code) => {
     if (failure !== null) return;
-    finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') } : { ok: false, code: 'failed' });
+    const stdout = Buffer.concat(chunks).toString('utf8');
+    finish(code === 0 ? { ok: true, stdout } : { ok: false, code: 'failed', stdout });
   });
 });
 
@@ -189,9 +195,11 @@ export interface DevActivityCollectorOptions {
   readonly max_concurrency?: number;
   readonly run_process?: DevActivityProcessRunner;
   readonly now?: () => number;
+  /** The names and pull requests of the resident collector. Without it each cycle reads them from GitHub. */
+  readonly github_source?: DevActivityGithubSource;
 }
 
-interface CollectionContext {
+export interface CollectionContext {
   readonly env: NodeJS.ProcessEnv;
   readonly timeout_ms: number;
   readonly signal: AbortSignal;
@@ -286,10 +294,11 @@ export function parseGhPullRequests(stdout: string, open: boolean): DevActivityR
     if (!/^[A-Z_]{1,32}$/u.test(mergeState)) throw new Error('gh_output_invalid');
     const mergedAt = optionalTime(pr.mergedAt);
     if ((state === 'merged') !== (mergedAt !== null)) throw new Error('gh_output_invalid');
+    const ci = open ? summarizeCiRollup(pr.statusCheckRollup ?? null) : null;
     return {
       number: pr.number as number, title: pr.title, url, state, is_draft: pr.isDraft,
       head_branch: str(pr.headRefName), base_branch: str(pr.baseRefName), merge_state: mergeState,
-      ci: open ? summarizeCiRollup(pr.statusCheckRollup ?? null) : null, review: reviewStateOf(pr.reviewDecision),
+      ci, ci_at: ci === null ? null : ciStateTime(pr.statusCheckRollup, ci), review: reviewStateOf(pr.reviewDecision),
       created_at: isoTime(pr.createdAt), updated_at: isoTime(pr.updatedAt), merged_at: mergedAt, closed_at: optionalTime(pr.closedAt),
       head_sha: open && typeof pr.headRefOid === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(pr.headRefOid) ? pr.headRefOid : null,
       changed_files: open ? changedFilesOf(pr) : null,
@@ -321,40 +330,61 @@ Promise<{ health: DevActivitySourceHealth; worktrees: DevActivityRawWorktree[] }
   };
 }
 
-interface GitHubRepositoryFacts {
+export interface GitHubRepositoryFacts {
   readonly health: DevActivitySourceHealth;
   readonly github: string | null;
   readonly default_branch: string | null;
   readonly pull_requests: DevActivityRawPullRequest[];
 }
 
-const gitHubUnavailable = (ctx: CollectionContext, reason: string, status: DevActivitySourceHealth['status'] = 'unavailable'): GitHubRepositoryFacts =>
+export const gitHubUnavailable = (ctx: CollectionContext, reason: string, status: DevActivitySourceHealth['status'] = 'unavailable'): GitHubRepositoryFacts =>
   ({ health: { kind: 'github', status, reason, observed_at: new Date(ctx.now()).toISOString() }, github: null, default_branch: null, pull_requests: [] });
 
-type NamedRepository =
+export type NamedRepository =
   | { readonly github: string; readonly default_branch: string | null }
   | { readonly github: null; readonly facts: GitHubRepositoryFacts };
 
-/** The GitHub name and default branch: two short reads, before the long pull request queries of any repository. */
-async function nameRepository(repo: RepoHarnessRegisteredRepo, ctx: CollectionContext): Promise<NamedRepository> {
-  const options = { cwd: repo.path, env: ctx.env, timeout_ms: ctx.timeout_ms, signal: ctx.signal };
-  const unnamed = (...args: [reason: string, status?: DevActivitySourceHealth['status']]): NamedRepository =>
-    ({ github: null, facts: gitHubUnavailable(ctx, ...args) });
-  const remotes = await ctx.run('git', DEV_ACTIVITY_GIT_REMOTE_ARGV, options);
-  if (!remotes.ok) return unnamed(failureReason('git_remote', remotes.code));
-  if (!/github\.com[:/]/u.test(remotes.stdout)) return unnamed('no_github_remote', 'not_configured');
-  const view = await ctx.run('gh', DEV_ACTIVITY_GH_REPO_VIEW_ARGV, options);
-  if (!view.ok) return unnamed(failureReason('gh', view.code));
-  try { return parseGhRepoView(view.stdout) ?? unnamed('no_github_remote', 'not_configured'); }
-  catch { return unnamed('gh_output_invalid'); }
+const unnamed = (ctx: CollectionContext, reason: string, status?: DevActivitySourceHealth['status']): NamedRepository =>
+  ({ github: null, facts: gitHubUnavailable(ctx, reason, status) });
+export const withoutGitHub = (ctx: CollectionContext): NamedRepository => unnamed(ctx, 'no_github_remote', 'not_configured');
+
+/** What GitHub calls the repository of a checkout, and its default branch. */
+export async function viewRepository(repo: RepoHarnessRegisteredRepo, ctx: CollectionContext): Promise<NamedRepository> {
+  const view = await ctx.run('gh', DEV_ACTIVITY_GH_REPO_VIEW_ARGV, { cwd: repo.path, env: ctx.env, timeout_ms: ctx.timeout_ms, signal: ctx.signal });
+  if (!view.ok) return unnamed(ctx, failureReason('gh', view.code));
+  try { return parseGhRepoView(view.stdout) ?? withoutGitHub(ctx); }
+  catch { return unnamed(ctx, 'gh_output_invalid'); }
 }
 
-async function collectGitHub(repo: RepoHarnessRegisteredRepo, named: NamedRepository, ctx: CollectionContext): Promise<GitHubRepositoryFacts> {
+/** Who answers for the GitHub part of a repository. */
+export interface DevActivityGithubSource {
+  /** The registered repositories at the start of a cycle. */
+  readonly registered: (repos: readonly RepoHarnessRegisteredRepo[]) => void;
+  /** The last known name, before a cycle read it; undefined when there is none. */
+  readonly known: (repositoryId: string) => string | null | undefined;
+  /** `remotes` is what Git prints for the remotes of the checkout. */
+  readonly name: (repo: RepoHarnessRegisteredRepo, remotes: string, ctx: CollectionContext) => Promise<NamedRepository>;
+  readonly facts: (repo: RepoHarnessRegisteredRepo, named: NamedRepository & { readonly github: string }, ctx: CollectionContext) => Promise<GitHubRepositoryFacts>;
+}
+
+/** The GitHub name and default branch: two short reads, before the long pull request queries of any repository. */
+async function nameRepository(repo: RepoHarnessRegisteredRepo, ctx: CollectionContext, source: DevActivityGithubSource | undefined): Promise<NamedRepository> {
+  const remotes = await ctx.run('git', DEV_ACTIVITY_GIT_REMOTE_ARGV, { cwd: repo.path, env: ctx.env, timeout_ms: ctx.timeout_ms, signal: ctx.signal });
+  if (!remotes.ok) return unnamed(ctx, failureReason('git_remote', remotes.code));
+  if (!/github\.com[:/]/u.test(remotes.stdout)) return withoutGitHub(ctx);
+  return source === undefined ? viewRepository(repo, ctx) : source.name(repo, remotes.stdout, ctx);
+}
+
+/**
+ * The pull requests of a repository. `since` is the day of an earlier complete read: the merged and closed queries then
+ * start at it, and the caller adds the older rows.
+ */
+export async function collectGitHub(repo: RepoHarnessRegisteredRepo, named: NamedRepository, ctx: CollectionContext, since?: number): Promise<GitHubRepositoryFacts> {
   if (named.github === null) return named.facts;
   const { github } = named;
   const options = { cwd: repo.path, env: ctx.env, timeout_ms: ctx.timeout_ms, signal: ctx.signal };
   const at = () => new Date(ctx.now()).toISOString();
-  const [openArgv, mergedArgv, closedArgv] = devActivityGhPrListArgv(github, ctx.now()) as [readonly string[], readonly string[], readonly string[]];
+  const [openArgv, mergedArgv, closedArgv] = devActivityGhPrListArgv(github, ctx.now(), since) as [readonly string[], readonly string[], readonly string[]];
   const truncated: DevActivityPrCategory[] = [];
   // A list is null when the category exceeds the query limit.
   const list = async (argv: readonly string[], open: boolean): Promise<DevActivityRawPullRequest[] | null> => {
@@ -367,7 +397,7 @@ async function collectGitHub(repo: RepoHarnessRegisteredRepo, named: NamedReposi
     let rows = await list(argv, name === 'open');
     if (rows === null && name !== 'open') {
       rows = [];
-      for (const day of devActivityGhPrDayArgvs(github, name, ctx.now())) {
+      for (const day of devActivityGhPrDayArgvs(github, name, ctx.now(), since)) {
         const dayRows = await list(day, false);
         if (dayRows === null) { rows = null; break; }
         rows.push(...dayRows);
@@ -443,6 +473,7 @@ Promise<DevActivitySnapshotV2> {
     return { ...unavailableDevActivitySnapshot(), collected_at: new Date(now()).toISOString() };
   }
   options.on_registered?.(new Set(repos.map(repo => repo.id)));
+  options.github_source?.registered(repos);
   const readable = repos.filter(registeredRootReadable);
   for (const repo of repos) if (!readable.includes(repo)) options.on_named?.(repo.id, null);
   let runtime: DevActivitySourceHealth;
@@ -453,7 +484,7 @@ Promise<DevActivitySnapshotV2> {
   }
   const concurrency = options.max_concurrency ?? DEV_ACTIVITY_REPOSITORY_CONCURRENCY;
   const named = await boundedMap(readable, concurrency, async (repo) => {
-    const name: NamedRepository = options.repository_scope === undefined ? await nameRepository(repo, ctx)
+    const name: NamedRepository = options.repository_scope === undefined ? await nameRepository(repo, ctx, options.github_source)
       : { github: options.repository_scope.github, default_branch: options.repository_scope.default_branch };
     options.on_named?.(repo.id, name.github);
     return { repo, name };
@@ -462,6 +493,8 @@ Promise<DevActivitySnapshotV2> {
   // PR queries use the same owner account and collection environment. Observe
   // that repository once in this cycle, not once per local clone. Never share
   // the checkout's local worktrees or retain a result across cycles.
+  const collect = async (repo: RepoHarnessRegisteredRepo, name: NamedRepository): Promise<GitHubRepositoryFacts> =>
+    (options.github_source === undefined || name.github === null ? collectGitHub(repo, name, ctx) : options.github_source.facts(repo, name, ctx));
   const observed = new Map<string, Promise<GitHubRepositoryFacts>>();
   const readGithub = async (repo: RepoHarnessRegisteredRepo, name: NamedRepository): Promise<GitHubRepositoryFacts> => {
     if (name.github === null) return name.facts;
@@ -471,9 +504,9 @@ Promise<DevActivitySnapshotV2> {
       const result = await prior;
       // A failed command in one checkout must not erase another checkout's
       // independently available facts. Keep its former read/failure behavior.
-      return result.github !== null ? result : collectGitHub(repo, name, ctx);
+      return result.github !== null ? result : collect(repo, name);
     }
-    const read = collectGitHub(repo, name, ctx);
+    const read = collect(repo, name);
     observed.set(key, read);
     return read;
   };
@@ -491,6 +524,8 @@ export interface DevActivityCollectorHandle {
   readonly read: () => DevActivitySnapshotV2;
   /** The GitHub name of a repository as soon as the cycle read it; null without one, undefined before the first read. */
   readonly read_github: (repositoryId: string) => string | null | undefined;
+  /** Starts the next cycle at once, or after the one in flight. */
+  readonly wake: () => void;
   /** Resolves when the cycle in flight, if any, has settled. */
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
@@ -517,13 +552,15 @@ export function startDevActivityCollector(options: DevActivityCollectorOptions =
       : { state: 'observed', value: { ...unavailableDevActivitySnapshot(), collected_at: new Date((options.now ?? Date.now)()).toISOString() } },
     failure: 'dev_activity_failed',
     interval_ms: options.interval_ms ?? DEV_ACTIVITY_INTERVAL_MS,
+    trailing_wake: true,
   });
   return Object.freeze({
     read: (): DevActivitySnapshotV2 => {
       const state = loop.read();
       return state.state === 'observed' ? state.value : unavailableDevActivitySnapshot();
     },
-    read_github: (repositoryId: string) => names.get(repositoryId),
+    read_github: (repositoryId: string) => (names.has(repositoryId) ? names.get(repositoryId) : options.github_source?.known(repositoryId)),
+    wake: loop.wake,
     settled: loop.settled,
     close: loop.close,
   });

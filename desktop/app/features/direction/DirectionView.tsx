@@ -1,6 +1,6 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
 import { computed, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
-import type { DirectionSnapshotV1 } from "@rh/core/operator/direction";
+import type { DirectionChoiceInput, DirectionSnapshotV1 } from "@rh/core/operator/direction";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { CodeText } from "../../components/CodeText";
@@ -34,18 +34,35 @@ import type { EntryPlan } from "../architecture/architecture-plan";
 import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type FeatureTreeReader } from "../feature-tree/feature-tree-api";
 import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
 import { GOAL_BOX } from "../feature-tree/tree-layout";
+import { BoardChoices } from "./BoardChoices";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
 import { entriesToCheck, layoutBoard, looseEntries, markedBoxes, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
-import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
-import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
+import { readPanelWidth, writePanelWidth } from "../../components/panel-width";
+import { readSides, writeSides } from "./board-sides";
+import { chooseDirection, fetchDirection, type DirectionChooser, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel, PmChatToggle } from "./PmChat";
+import { githubWorkKey, type WorkFacts } from "./pm-results";
 import { pmChatText, type PmChat, type PmChatPorts } from "./pm-chat-api";
 import { ProjectPmScope, type ProjectPmConversation } from "./PmChatScope";
 
 const REFRESH_MS = 60_000;
-const PENDING_RETRY_MS = 4_000;
+const PENDING_RETRY_MS = 1_000;
+/** GitHub answers every few minutes. After this time without an answer, the page says when it was. */
+const QUIET_MS = 15 * 60_000;
+
+const isQuiet = ({ collected_at }: DirectionSnapshotV1) => Date.now() - Date.parse(collected_at) > QUIET_MS;
+
+/** What the page draws of a snapshot. The time of the last answer counts only while the page names it. */
+const shownParts = (snapshot: DirectionSnapshotV1) => JSON.stringify([snapshot.issue, snapshot.local, isQuiet(snapshot) ? snapshot.collected_at : null]);
+
+/** The one line about GitHub: what waits for it, or when it answered last, or when the board changed. */
+function syncText(snapshot: DirectionSnapshotV1): string {
+  if ((snapshot.local?.waiting ?? 0) > 0) return t("direction.waiting");
+  if (isQuiet(snapshot)) return t("direction.synced", { time: new Date(snapshot.collected_at).toLocaleString() });
+  return t("direction.updated", { time: new Date(snapshot.issue.updated_at).toLocaleString() });
+}
 
 type StandingKey = "owner" | "pm" | "assumed" | "open";
 
@@ -54,6 +71,8 @@ const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(
 
 /** The width from which the graph and the conversation stand beside each other. Below it the conversation lies over the graph. */
 const ROOM_FOR_BOTH = 1000;
+const CHAT_WIDTH_KEY = "repo-harness:whiteboard-chat-width";
+const CHAT_WIDTH = 384;
 
 type Shown = "graph" | "rest" | "text";
 type Page = "board" | "features";
@@ -407,11 +426,19 @@ function ToCheck(props: { readonly entries: readonly BoardEntry[]; readonly onSe
   );
 }
 
-const EMPTY: Readonly<Record<string, "missing" | "ambiguous" | "pending">> = {
+const EMPTY: Readonly<Record<string, "missing" | "ambiguous">> = {
   board_missing: "missing",
   board_ambiguous: "ambiguous",
-  direction_pending: "pending",
 };
+
+function Loading() {
+  return (
+    <View testID="direction-loading" class="flex-row items-center gap-2">
+      <Spinner />
+      <Text class="text-sm text-muted-foreground">{t("direction.loading")}</Text>
+    </View>
+  );
+}
 
 function Unavailable(props: { readonly reason: string }) {
   const kind = () => EMPTY[props.reason];
@@ -587,9 +614,11 @@ function Board(props: {
   readonly onPage: (page: Page) => void;
   readonly tree: FeatureTreeRead | null;
   readonly snapshot: DirectionSnapshotV1;
+  readonly facts: WorkFacts;
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
+  readonly onChoose: (input: DirectionChoiceInput) => Promise<boolean>;
   readonly chat: PmChat;
 }) {
   const shown = signal<Shown>("graph");
@@ -602,7 +631,7 @@ function Board(props: {
     room.set(width);
   };
   const chatWidth = signal(CHAT_WIDTH);
-  void readChatWidth().then((width) => chatWidth.set(width));
+  void readPanelWidth(CHAT_WIDTH_KEY, CHAT_WIDTH).then((width) => chatWidth.set(width));
   const chat = props.chat;
   // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
   const sides = signal<{ readonly url: string; readonly kept: Sides } | null>(null);
@@ -753,9 +782,7 @@ function Board(props: {
           </View>
         </If>
         <If when={onBoard()}>
-          <Text class="text-xs text-muted-foreground">
-            {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
-          </Text>
+          <Text testID="direction-sync" class="text-xs text-muted-foreground">{syncText(props.snapshot)}</Text>
           <View>
             <ExternalLink
               testID="direction-issue"
@@ -766,6 +793,9 @@ function Board(props: {
         </If>
         </View>
         <View class="shrink-0 flex-row items-center gap-2">
+          <If when={onBoard() && (props.snapshot.local?.choices.length ?? 0) > 0 ? props.snapshot.local : null}>
+            {(own) => <BoardChoices choices={own().choices} onChoose={props.onChoose} />}
+          </If>
           <If when={onBoard() && board() !== null && entriesToCheck(board()!).length > 0 ? board() : null}>
             {(own) => <ToCheck entries={entriesToCheck(own())} onSelect={select} />}
           </If>
@@ -843,6 +873,7 @@ function Board(props: {
       selected={selected()}
       onSelect={select}
       onPlan={props.onPlan}
+      facts={(result) => result.kind === "issue" && result.key === githubWorkKey(props.snapshot.issue.url) ? { title: t("board.map.whiteboard"), board: true } : props.facts(result)}
       onFold={wide() ? undefined : () => folded.set(true)}
     />
   );
@@ -878,7 +909,7 @@ function Board(props: {
               class="min-h-0 pl-4"
               onResize={({ size }) => {
                 chatWidth.set(size);
-                writeChatWidth(size);
+                writePanelWidth(CHAT_WIDTH_KEY, size);
               }}
             >
               {conversation()}
@@ -901,29 +932,33 @@ interface DirectionViewProps {
   readonly refreshGeneration: number;
   readonly read?: DirectionReader;
   readonly readTree?: FeatureTreeReader;
+  readonly choose?: DirectionChooser;
   readonly chatPorts?: (origin: string, repositoryId: string) => PmChatPorts;
   /** The selected entry. The page address holds it, so the way back from the map finds it again. */
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
+  /** What the app knows about the work of the project, for the results of an answer. */
+  readonly facts?: WorkFacts;
 }
+const NO_FACTS: WorkFacts = () => null;
 export function DirectionView(props: DirectionViewProps) {
   const page = signal<Page>("board");
   return <If when={props.origin}>
     {(origin)=><ProjectPmScope origin={origin()} repositoryId={props.repositoryId} ports={props.chatPorts}
       render={pm=><DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
         page={page} onPage={next=>page.set(next)}
-        refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
-        entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan}/>}/>}
+        refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree} choose={props.choose}
+        entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} facts={props.facts}/>}/>}
   </If>;
 }
 
 /** Shared scope consumer. The shell owns the controller across PM and Whiteboard navigation. */
 export function DirectionProjectView(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page:()=>Page; readonly onPage:(page:Page)=>void}) {
   return <DirectionProject origin={props.origin} repositoryId={props.repositoryId} pm={props.pm}
-    refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
-    entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} page={props.page} onPage={props.onPage} />;
+    refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree} choose={props.choose}
+    entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} facts={props.facts} page={props.page} onPage={props.onPage} />;
 }
 
 function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page: () => Page; readonly onPage: (page: Page) => void}) {
@@ -932,9 +967,17 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
   }));
   const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
   const key = () => JSON.stringify([props.origin, props.repositoryId]);
+  const chosen = signal(0);
+  const choose = async (input: DirectionChoiceInput) => {
+    const saved = await (props.choose ?? chooseDirection)(props.repositoryId, input);
+    // A refusal can mean that the page shows an old choice.
+    chosen.update((count) => count + 1);
+    return saved;
+  };
   effect(() => {
     void props.refreshGeneration;
     void props.pm.revision();
+    void chosen();
     const origin = props.origin;
     if (origin === null) return;
     const [own, repositoryId, read] = [key(), props.repositoryId, props.read ?? fetchDirection];
@@ -945,7 +988,7 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
       if (abort.signal.aborted) return;
       const last = result();
       const same = last?.key === own && last.read.state === "ok" && next.state === "ok" &&
-        JSON.stringify(last.read.value.issue) === JSON.stringify(next.value.issue);
+        shownParts(last.read.value) === shownParts(next.value);
       // An equal board draws nothing again, so the view and its selection stay put.
       if (!same) result.set({ key: own, read: next });
       const pending = next.state === "unavailable" && next.reason === "direction_pending";
@@ -976,23 +1019,18 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
         else={
           <View class="min-h-0 flex-1 gap-3"><If
             when={reason()}
-            else={
-              <View class="flex-row items-center gap-2">
-                <Spinner />
-                <Text class="text-sm text-muted-foreground">{t("direction.loading")}</Text>
-              </View>
-            }
+            else={<Loading />}
           >
             {(why) => (
               // Without a whiteboard there is no conversation, and the tree still shows what the product does.
               <View class="min-h-0 flex-1 gap-3">
                 <PageSwitch page={props.page()} onPage={props.onPage} />
                 <If when={props.page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} />}>
-                  <Unavailable reason={why()} />
+                  <If when={why() === "direction_pending"} else={<Unavailable reason={why()} />}><Loading /></If>
                 </If>
               </View>
             )}
-          </If><PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} /></View>
+          </If><PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} facts={props.facts ?? NO_FACTS} /></View>
         }
       >
         {(now) => (
@@ -1007,6 +1045,8 @@ function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConv
                 entry={props.entry}
                 onEntry={props.onEntry}
                 onPlan={props.onPlan}
+                facts={props.facts ?? NO_FACTS}
+                onChoose={choose}
                 chat={props.pm.chat}
               />
             )}

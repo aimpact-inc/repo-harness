@@ -432,7 +432,7 @@ export function hcLabelPairs(labels: HcLabels): string[] {
 }
 
 /**
- * `hc label`: set repo-harness labels on a terminal that `herdrAppDo('tab.new' | 'pane.split')` just created.
+ * `hc label`: set repo-harness labels on the calling Core terminal before seat agent startup.
  * That terminal has no labels yet, so this is the one call that does not first require a repo-harness label;
  * use it only with the `t<n>` address that the placement returned, or with `HC_TERMINAL_ID` inside that terminal
  * (`rh seats label`, #1695).
@@ -612,13 +612,13 @@ function validatedLocalHerdrId(id: string, machine: string | null): string {
 }
 
 /**
- * Start a background `hc run` terminal labeled with `herdr.space` and `herdr.tab` for Herdr.app adoption into an
- * existing `< 3` pane tab. Keeps `hc()` private while validating tab placement fields before spawning.
+ * Start a background Core terminal in its exact checkout. Optional observed Herdr.app placement labels are
+ * view metadata only. The seat argv labels/binds its own terminal before invoking the agent.
  */
-export function hcRunForHerdrTab(
+export function hcRunSeatTerminal(
   input: {
-    readonly space: string;
-    readonly tabId: string;
+    readonly space: string | null;
+    readonly tabId: string | null;
     readonly folder: string;
     readonly machine: string | null;
     readonly argv: readonly [string, ...string[]];
@@ -636,14 +636,16 @@ export function hcRunForHerdrTab(
   if (input.argv.length === 0) {
     throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split argv cannot be empty');
   }
-  const localSpace = validatedLocalHerdrId(input.space, machine);
-  const localTab = validatedLocalHerdrId(input.tabId, machine);
+  if ((input.space === null) !== (input.tabId === null)) throw new HerdrCoreError('hc', 'invalid_labels', undefined, undefined, 'incomplete optional Herdr view placement');
+  const viewLabels = input.space === null || input.tabId === null ? [] : [
+    '--label', `${HERDR_APP_LABEL.space}=${validatedLocalHerdrId(input.space, machine)}`,
+    '--label', `${HERDR_APP_LABEL.tab}=${validatedLocalHerdrId(input.tabId, machine)}`,
+  ];
   const args = [
     '--bg', '--keep', '--no-parent',
     ...(machine === null ? [] : ['--on', machine]),
     '--cwd', input.folder,
-    '--label', `${HERDR_APP_LABEL.space}=${localSpace}`,
-    '--label', `${HERDR_APP_LABEL.tab}=${localTab}`,
+    ...viewLabels,
     '--', ...input.argv,
   ];
   const created = hc('run', args, options);

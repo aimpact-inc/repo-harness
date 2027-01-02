@@ -15,7 +15,7 @@ import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/opera
 import { collectBoardThrough } from '../board/collect';
 import { BoardCollectError } from '../board/collect-gh';
 import { createKeyedSources, type KeyedSources } from '../board/board-snapshot/keyed-sources';
-import { BoardParentsError, collectBoardParents } from '../board/board-snapshot/parents';
+import { BoardParentsError, collectBoardParentsThrough, type BoardParentsStore } from '../board/board-snapshot/parents';
 import { boardHostPorts } from '../terminal/herdr-board-ports';
 
 export type BoardWorkerQuery =
@@ -62,11 +62,11 @@ function readRateLimit(): GitHubRateLimit {
   return { remaining, limit };
 }
 
-export async function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Map<string, KeyedSources>, host = boardHostPorts()): Promise<BoardWorkerAnswer> {
+export async function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Map<string, KeyedSources>, host = boardHostPorts(), parents = new Map<string, BoardParentsStore>()): Promise<BoardWorkerAnswer> {
   const { id } = request;
   switch (request.kind) {
     case 'parents':
-      try { return { id, ok: true, value: collectBoardParents({ repo_root: request.repo_root, host }) }; }
+      try { return { id, ok: true, value: collectBoardParentsThrough({ repo_root: request.repo_root, host }, parents) }; }
       catch (error) { return { id, ok: false, code: parentsFailure(error) }; }
     case 'board': {
       let sources = stores.get(request.key);
@@ -88,6 +88,7 @@ export async function answerBoardWorkerRequest(request: BoardWorkerRequest, stor
 if (import.meta.main) {
   const stores = new Map<string, KeyedSources>();
   const host = boardHostPorts();
+  const parents = new Map<string, BoardParentsStore>();
   const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
   // The supervisor owns this process: a closed stdin means the server went away.
   reader.once('close', () => process.exit(0));
@@ -98,7 +99,7 @@ if (import.meta.main) {
     } catch {
       process.exit(1);
     }
-    const answer = await answerBoardWorkerRequest(request, stores, host);
+    const answer = await answerBoardWorkerRequest(request, stores, host, parents);
     process.stdout.write(`${JSON.stringify(answer)}\n`);
   });
 }

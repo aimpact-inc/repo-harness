@@ -1,8 +1,6 @@
 import { OperatorHost } from "repo-harness-native";
 import type { RepositoryOnboardingToolAction } from "@rh/core/operator/repository-onboarding";
-import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
-import { t } from "../../i18n";
 
 /** The page has its own words for a code. The text of the service names parts that the owner does not know. */
 export interface ConversationRefusal {
@@ -39,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function post(route: "read" | "feedback" | "focus" | "close" | "shell-open" | "shell-end", body: object): Promise<Reply> {
+async function post(route: "read" | "focus" | "close" | "shell-open" | "shell-end", body: object): Promise<Reply> {
   try {
     const reply = await OperatorHost.postWrite(`/api/v1/conversation/${route}`, JSON.stringify(body));
     let value: unknown;
@@ -82,11 +80,12 @@ function inOrder(repositoryId: string, run: () => Promise<Reply>): Promise<Reply
 
 export type ConversationReadMode = "open" | "refresh";
 
-/** How many times each repository's conversation was opened. A close by an earlier opener must not end a later one. */
-const opened = new Map<string, number>();
+/** A newer opener owns the lease; a temporary tool launch must never close it. */
+const opened = new Map<string, object>();
 
-export async function readConversation(repositoryId: string, mode: ConversationReadMode): Promise<ConversationRead> {
-  if (mode === "open") opened.set(repositoryId, (opened.get(repositoryId) ?? 0) + 1);
+export async function readConversation(repositoryId: string, mode: ConversationReadMode, owner: object): Promise<ConversationRead> {
+  if (mode === "open") opened.set(repositoryId, owner);
+  else if (opened.get(repositoryId) !== owner) return { state: "ended", refusal: null };
   const { status, value } = await inOrder(repositoryId, () => post("read", { repository_id: repositoryId, mode }));
   if (status === 200) {
     try {
@@ -107,25 +106,14 @@ export async function readConversation(repositoryId: string, mode: ConversationR
 }
 
 /** Ends the lease of one repository in the operator service. */
-export async function closeConversation(repositoryId: string): Promise<void> {
+export async function closeConversation(repositoryId: string, owner: object): Promise<void> {
+  // The old view may unmount after a new one opens. Its cleanup must not close the new lease.
+  if (opened.get(repositoryId) !== owner) return;
+  opened.delete(repositoryId);
   await inOrder(repositoryId, () => post("close", { repository_id: repositoryId }));
 }
 
-/**
- * Opens one repository's conversation for a single use and ends the access after it. Only a user action may call this.
- * When something opened the conversation again in the meantime, the access belongs to that opener and stays.
- */
-export async function useConversation<T>(repositoryId: string, use: (read: ConversationRead) => T | Promise<T>): Promise<T> {
-  const read = readConversation(repositoryId, "open");
-  const mine = opened.get(repositoryId);
-  try {
-    return await use(await read);
-  } finally {
-    if (opened.get(repositoryId) === mine) void closeConversation(repositoryId);
-  }
-}
-
-async function act(route: "feedback" | "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
+async function act(route: "focus" | "shell-end", body: object, done: string): Promise<ConversationActionResult> {
   const { status, value } = await post(route, body);
   if (status === 200 && isRecord(value) && Object.keys(value).length === 1 && value.status === done) {
     return { state: "done" };
@@ -146,39 +134,23 @@ export async function openShell(repositoryId: string, toolAction?: RepositoryOnb
   return { threadId, refusal: threadId === null ? refusalOf(value) : null };
 }
 
+/** A user-selected Connector action opens its fixed native tool shell under a short-lived project lease. */
+export async function openDeveloperToolShell(repositoryId: string, action: RepositoryOnboardingToolAction): Promise<Awaited<ReturnType<typeof openShell>> | null> {
+  const existing = opened.get(repositoryId);
+  const mine = existing ?? {};
+  const read = readConversation(repositoryId, existing ? "refresh" : "open", mine);
+  try {
+    return (await read).state === "ok" ? await openShell(repositoryId, action) : null;
+  } finally {
+    if (!existing) void closeConversation(repositoryId, mine);
+  }
+}
+
 /** Ends the shell and every program in it. */
 export function endShell(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("shell-end", { ...target, request_id: OperatorHost.randomUuid() }, "ended");
 }
 
-/** One press, one request id, one request. */
-export function sendFeedback(target: ConversationTarget, body: string): Promise<ConversationActionResult> {
-  return act("feedback", { ...target, request_id: OperatorHost.randomUuid(), body }, "sent");
-}
-
 export function focusPane(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("focus", { ...target, request_id: OperatorHost.randomUuid() }, "focused");
-}
-
-/**
- * Opens the orchestrator's Herdr window. The focus call needs a binding, and only a conversation read gives one.
- * Returns why the window did not open, or null.
- */
-export function openOrchestrator(repositoryId: string, repository: string): Promise<string | null> {
-  return useConversation(repositoryId, async (read) => {
-    if (read.state !== "ok") return t("home.open.failed", { repository });
-    const { orchestrator } = read.conversation;
-    if (orchestrator === null) return t("home.open.none", { repository });
-    const result = await focusPane({ repository_id: repositoryId, binding: orchestrator.binding });
-    if (result.state === "done") return null;
-    return result.state === "refused" ? t("home.open.failed", { repository }) : t("home.open.unknown");
-  });
-}
-
-export type FeedbackProblem = "blank" | "nul" | "too_long";
-
-export function feedbackProblem(text: string): FeedbackProblem | null {
-  if (text.trim() === "") return "blank";
-  if (text.includes("\0")) return "nul";
-  return new TextEncoder().encode(text).length > MAILBOX_FEEDBACK_MAX_BYTES ? "too_long" : null;
 }

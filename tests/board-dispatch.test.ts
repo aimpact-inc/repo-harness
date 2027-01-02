@@ -753,7 +753,7 @@ test('a unit is its open members: a closed member does not stop it and gets no c
     expect([reasons(plan), plan.units]).toEqual([['101:dispatch', '102:closed'], [[101]]]);
     const bodies: string[] = [];
     const tasks: string[] = [];
-    const run = ports({ comment: (_issue, body) => { bodies.push(body); return 'claim'; }, placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
+    const run = ports({ comment: (_issue, body) => { bodies.push(body); return 'claim'; }, placePane: placement => { if (placement.kind === 'standalone') tasks.push(String(placement.argv.at(-1))); } });
     expect((await executeDispatch(plan, context, run.base)).map(entry => entry.issue)).toEqual([101]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).not.toContain('Issues:');
@@ -769,7 +769,7 @@ function ports(overrides: Partial<DispatchPorts> = {}) {
     comment: (issueNumber, body) => { calls.push(`comment ${issueNumber}: ${body.split('\n')[0]} ${body.split('\n').find(line => line.startsWith('Status:'))}`); return `https://example.test/claim-${issueNumber}`; },
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
-    placePane: placement => { calls.push(`tab ${placement.command === 'tab.new' ? String(placement.args.folder) : placement.folder}`); },
+    placePane: placement => { calls.push(`tab ${placement.folder}`); },
     launch: async () => ({ argv: ['agent'], tab: 'tab-name', runtime: 'claude' }),
     ...overrides,
   };
@@ -790,7 +790,7 @@ test('execute starts the worktree, posts the claim, then opens the tab; a dry ru
 
 test('a start for another machine names this machine in the claim and lets the worker report on its issue', async () => {
   let body = '', task = '';
-  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; }, placePane: placement => { if (placement.command === 'tab.new') task = String(placement.args.task); } });
+  const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; }, placePane: placement => { task = placement.argv.at(-1)!; } });
   await executeDispatch(planOf(['route:deep']), { ...context, machine: { name: 'box', repository: 'o/r' } }, run.base);
   expect(body).toContain('\nMachine: box\n');
   expect(issueClaim({ truncated: false, comments: [comment(body)] }, 1)).toMatchObject({ status: 'active', branch: 'feat/1' });
@@ -872,7 +872,7 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
 test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
   const tasks: string[] = [];
   const claims: string[] = [];
-  const run = ports({ comment: (_issue, text) => { claims.push(text); return 'https://github.com/o/r/issues/1#issuecomment-101'; }, placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
+  const run = ports({ comment: (_issue, text) => { claims.push(text); return 'https://github.com/o/r/issues/1#issuecomment-101'; }, placePane: placement => { if (placement.kind === 'standalone') tasks.push(String(placement.argv.at(-1))); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
   expect(tasks[0]).toContain('Work as the writer assigned by the project PM');
@@ -892,7 +892,7 @@ test('the emitted worker packet carries the current EDD brief and Authority line
 });
 
 test('a tab failure before the request releases the claim; an ambiguous one keeps it and reports launch_unknown', async () => {
-  const fail = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('herdr-app', reason); } });
+  const fail = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('hc', reason); } });
   const before = fail('missing');
   await expect(executeDispatch(planOf(['route:deep']), context, before.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(before.calls.at(-1)).toBe('comment 1: repo-harness issue claim status Status: released');
@@ -973,7 +973,7 @@ test('the plan starts one worktree and one tab with a bundle claim on each issue
   const bodies: string[] = [];
   const tasks: string[] = [];
   const run = ports({ comment: (issueNumber, body) => { bodies.push(body); run.calls.push(`comment ${issueNumber}`); return `https://example.test/claim-${issueNumber}`; },
-    placePane: placement => { if (placement.command === 'tab.new') { tasks.push(String(placement.args.task)); run.calls.push(`tab ${String(placement.args.folder)}`); } } });
+    placePane: placement => { if (placement.kind === 'standalone') { tasks.push(String(placement.argv.at(-1))); run.calls.push(`tab ${placement.folder}`); } } });
   // Default dispatch: the unit [1, 3] and the unit [5] take the two seats; the held unit [2, 4] starts nothing and throws nothing.
   const started = await executeDispatch(bundlePlan(), context, run.base);
   expect(run.calls).toEqual(['worktree 1', 'comment 1', 'comment 3', 'tab /tmp/wt-1', 'worktree 5', 'comment 5', 'tab /tmp/wt-5']);
@@ -983,7 +983,7 @@ test('the plan starts one worktree and one tab with a bundle claim on each issue
   const held = ports();
   await expect(executeDispatch(bundlePlan([2, 4]), context, held.base)).rejects.toThrow(/starts only as a whole; #2 held/);
   expect(held.calls).toEqual([]);
-  const lost = ports({ placePane: () => { throw new HerdrCoreError('herdr-app', 'missing'); } });
+  const lost = ports({ placePane: () => { throw new HerdrCoreError('hc', 'missing'); } });
   await expect(executeDispatch(bundlePlan([1, 3]), context, lost.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(lost.calls.slice(-2)).toEqual(['comment 1: repo-harness issue claim status Status: released', 'comment 3: repo-harness issue claim status Status: released']);
 });
@@ -992,7 +992,7 @@ test('executeDispatch passes -i <task> in argv and omits task when launching an 
   const tabs: Record<string, unknown>[] = [];
   const run = ports({
     launch: async () => ({ argv: ['agy', '--model', 'gemini-4-neon-high'], tab: '#1', runtime: 'agy' }),
-    placePane: placement => { if (placement.command === 'tab.new') tabs.push({ ...placement.args }); },
+    placePane: placement => { if (placement.kind === 'standalone') tabs.push({ ...placement }); },
   });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tabs).toHaveLength(1);
@@ -1033,10 +1033,11 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     placePane: placement => { overflowPlaced.push(placement); },
   });
   await executeDispatch(planOf(['route:deep']), context, overflowRun.base);
-  expect(overflowPlaced[0]).toMatchObject({ command: 'tab.new', args: { name: '#1 2', space: 's1', folder: '/tmp/wt-1' } });
-  expect(claimBodies[0]).toContain('Agent: worker-opus-high, session #1 2');
+  expect(overflowPlaced[0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: '/tmp/wt-1' });
+  expect(claimBodies[0]).toContain('Agent: worker-opus-high');
+  expect(claimBodies[0]).not.toContain('session #1 2');
 
-  // Fail-closed split: HERDR_APP_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
+  // Fail-closed split: CORE_LAUNCH_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
   const splitNotSent = ports({
     resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1']])] }),
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
@@ -1064,11 +1065,11 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
   });
   await expect(executeDispatch(planOf(['route:deep']), context, listFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(resolvedFolders).toEqual(['/repo', '/tmp/wt-1']);
+  expect(resolvedFolders).toEqual(['/tmp/wt-1']);
   expect(listFailed.calls).toEqual(['worktree 1']);
   const firstReadFailed = ports({ resolveSpace: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
   await expect(executeDispatch(planOf(['route:deep']), context, firstReadFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(firstReadFailed.calls).toEqual([]);
+  expect(firstReadFailed.calls).toEqual(['worktree 1']);
 });
 
 test.skipIf(process.platform === 'win32')('runDispatch includes agy probes and dispatches a healthy native agy worker seat, while skipping read-only legacy agy workers', async () => {
@@ -1466,7 +1467,7 @@ test('a launch that the provider refuses starts the next entry of the same list,
   expect(startedBefore).toEqual([[], ['worker-neon-xhigh']]);
   expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1', 'worktree 3']);
   expect(comments).toHaveLength(2);
-  expect(comments[0]).toContain('Agent: worker-neon-xhigh, session #1');
+  expect(comments[0]).toContain('Agent: worker-neon-xhigh, session Core terminal');
   expect(comments[0]).toContain('Harness: lean');
   expect(comments[0]).toContain(`Dispatch reading: ${next.line}`);
   expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }, { issue: 3, seat: 'worker-neon-xhigh' }]);
@@ -1495,7 +1496,7 @@ test('a named seat outside the list starts, and the claim records the choice, th
   });
   await executeDispatch(plan, context, run.base);
   expect(launched).toEqual(['worker-helium-xhigh']);
-  expect(comments[0]).toContain('Agent: worker-helium-xhigh, session #1');
+  expect(comments[0]).toContain('Agent: worker-helium-xhigh, session Core terminal');
   expect(comments[0]).toContain('Harness: guided');
   expect(comments[0]).toContain('Seat choice: worker-helium-xhigh; the selection returned worker-opus-high; reason: owner asked for this model');
 });
@@ -1765,12 +1766,12 @@ test('planDispatch and executeDispatch pick a worker seat on an agy Claude model
     launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-agy-opus-high' ? 'agy' : 'pi' }),
   });
   expect(started).toMatchObject([{ issue: 1, seat: 'worker-agy-opus-high', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
-  expect(comments[0]?.body).toContain('Agent: worker-agy-opus-high, session #1');
+  expect(comments[0]?.body).toContain('Agent: worker-agy-opus-high, session Core terminal');
   expect(comments[0]?.body).toContain('Runtime: agy');
   expect(comments[0]?.body).toContain('Model: claude-opus-5-5-high');
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before creating a worktree, posting claims, or opening a tab (#3973)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch starts an independent Core terminal rather than joining a foreign repository UI space', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-space-guard-'));
   const repo = tmpWorkspace('dispatch-space-repo-');
   const other = tmpWorkspace('dispatch-space-other-');
@@ -1814,19 +1815,18 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       ports: { startWorktree, comment, placePane },
       env,
     });
-    // Only a space of another repository, named like this one: no worktree, claim or tab (#3973, #4067).
+    // A foreign UI space must not receive the seat; a separate Core terminal uses its exact worktree.
     writeLayout([layout.spaces[1]]);
-    await expect(runOnce()).rejects.toMatchObject({ name: 'seat_space_missing', code: 'seat_space_missing' });
-    expect(startWorktree).not.toHaveBeenCalled();
-    expect(comment).not.toHaveBeenCalled();
-    expect(placePane).not.toHaveBeenCalled();
+    expect((await runOnce()).started.map(entry => entry.issue)).toEqual([1]);
+    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: repo });
+    startWorktree.mockClear(); comment.mockClear(); placePane.mockClear();
     writeLayout(layout.spaces);
     const matched = await runOnce();
     expect(matched.started.map(entry => entry.issue)).toEqual([1]);
     expect(startWorktree).toHaveBeenCalledTimes(1);
     expect(comment).toHaveBeenCalledTimes(1);
     expect(placePane).toHaveBeenCalledTimes(1);
-    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'tab.new', args: { space: 'sp-same', folder: repo } });
+    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'hc.run', kind: 'standalone', space: null, tabId: null, folder: repo });
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
@@ -2368,8 +2368,8 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       now: () => new Date(fixedNow),
       resolveSpace: () => ({ id: 's1', tabs: [] }),
       placePane: placement => {
-        if (placement.command === 'tab.new') {
-          const task = String(placement.args.task);
+        if (placement.kind === 'standalone') {
+          const task = String(placement.argv.at(-1));
           const match = /#(\d+)/u.exec(task);
           placedTasks.push({ issue: Number(match?.[1]), task });
         }

@@ -1231,14 +1231,17 @@ function seedPiHookFixture(bunInstall: string): void {
 }
 
 function fixtureHerdr(env: Record<string, string>, log: string): void {
-  writeFileSync(join(env.PATH!.split(delimiter)[0]!, 'herdr-app'), `#!${process.execPath}
-if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: ${JSON.stringify(ROOT)}, active: true, tabs: [] }] }));
-  process.exit(0);
-}
-require('node:fs').writeFileSync(${JSON.stringify(log)}, process.argv[4]);
-console.log(JSON.stringify({ tab: 'tb1', terminal: 't9' }));
-`, { mode: 0o755 });
+  const bin=env.PATH!.split(delimiter)[0]!;
+  writeFileSync(join(bin, 'herdr-app'), `#!${process.execPath}
+if (process.argv[2] === 'ls') { console.log(JSON.stringify({spaces:[]})); process.exit(0); }
+process.exit(99);
+`, {mode:0o755});
+  writeFileSync(join(bin,'hc'), `#!${process.execPath}
+const args=process.argv.slice(2);
+if(args[0]!=='run')process.exit(99);
+require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify({argv:args.slice(args.indexOf('--')+1)}));
+console.log(JSON.stringify({address:'t9',state:'live'}));
+`,{mode:0o755});
 }
 
 describe('rh seats launch availability', () => {
@@ -1358,7 +1361,7 @@ process.exit(1);
     fixtureHerdr(f.env, tab);
     const result = launchSeat(id, f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, model: `seats.workers.${id}.model`, placement: { tab: 'tb1' } });
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, model: `seats.workers.${id}.model`, placement: { tab: null, space:null, terminal:'t9' } });
     expect(result.stdout + result.stderr).not.toContain(free);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain(free);
     expect(readFileSync(f.cache, 'utf8')).toBe(stale);
@@ -1530,6 +1533,7 @@ if (process.argv[2] === 'ls') {
   console.log(JSON.stringify({ terminals: [] }));
   process.exit(0);
 }
+if (process.argv[2] === 'run') { console.log(JSON.stringify({ address:'t9',state:'live' })); process.exit(0); }
 ${options.hcScript}
 `, { mode: 0o755 });
     const env = { ...f.env, REPO_HARNESS_HOME: join(f.home, '.repo-harness'), PATH: [f.bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
@@ -1588,7 +1592,7 @@ ${options.hcScript}
       : [];
     const started = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--cwd', f.repo, '--task', 'Review PR', '--json']);
     expect(started.status, started.stderr).toBe(0);
-    expect(JSON.parse(started.stdout)).toMatchObject({ ok: true, placement: { tab: 'tb1', terminal: 't9' } });
+    expect(JSON.parse(started.stdout)).toMatchObject({ ok: true, placement: { tab: null, space:null, terminal: 't9' } });
     const startedHc = f.readLog(f.hcLog).map(call => call[0]);
     expect(startedHc.filter(sub => sub === 'get')).toEqual(['get']);
     expect(startedHc.some(sub => ['kill', 'rm', 'send', 'read'].includes(sub!))).toBe(false);
@@ -1599,7 +1603,7 @@ ${options.hcScript}
     writeFileSync(f.hcLog, '');
     const unlabeled = f.runLaunch(['worker-pi-astra-medium', '--cwd', f.repo, '--task', 'No labels', '--json']);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
-    expect(f.readLog(f.hcLog)).toEqual([]);
+    expect(f.readLog(f.hcLog).map(call=>call[0])).toEqual(['run']);
     expect(piCalls()).toEqual([]);
 
     // Non-Pi labeled launch (reviewer defaults to claude): no hc get check (only reviewPreferredWorkers hc ls).
@@ -1720,7 +1724,7 @@ ${options.hcScript}
       wait: async ms => { clock += ms; },
       readTerminal: () => { throw new HerdrCoreError('hc', 'unowned'); },
     });
-    expect(continued.placement).toEqual({ tab: 'tb1', terminal: 't9' });
+    expect(continued.placement).toEqual({ tab: null, space:null, terminal: 't9' });
     expect(clock).toBe(PI_SEAT_STARTUP_TIMEOUT_MS);
 
     let step = 0;
@@ -1735,7 +1739,8 @@ ${options.hcScript}
       },
     })).rejects.toMatchObject({ code: 'seat_startup_failed', message: expect.stringContaining('seats.gatekeeper.model') });
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
-    expect(f.readLog(f.hcLog).every(call => call[0] === 'ls')).toBe(true);
+    expect(f.readLog(f.hcLog).filter(call => call[0] === 'run')).toHaveLength(2);
+    expect(f.readLog(f.hcLog).every(call=>['ls','run'].includes(call[0]!))).toBe(true);
   });
 });
 

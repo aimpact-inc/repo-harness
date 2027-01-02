@@ -1,6 +1,8 @@
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { startDefaultRuntimeService, startRuntimeService } from './runtime-service';
-import { startDevActivityCollector } from '../dev-activity/collector';
+import { runDevActivityProcess, startDevActivityCollector } from '../dev-activity/collector';
+import { createGithubSource } from './pull-request-source';
+import { createGithubPace } from './github-pace';
 import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { architecturePullRequestsSource } from '../../core/dev-activity/architecture';
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
@@ -13,7 +15,7 @@ import { startTestsCollector, type TestsRepositoryCache } from './tests-collecto
 import { startDirectionCollector, type DirectionRepositoryCache } from './direction-collector';
 import { createDirectionRead, createFeatureTreeRead } from './direction-reads';
 import { startFeatureTreeCollector, type FeatureTreeCache } from './feature-tree-collector';
-import { OPERATOR_DIRECTION_ROUTE } from '../../core/operator/direction';
+import { OPERATOR_DIRECTION_CHOICE_ROUTE, OPERATOR_DIRECTION_ROUTE } from '../../core/operator/direction';
 import { OPERATOR_FEATURE_TREE_ROUTE } from '../../core/operator/feature-tree-view';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
@@ -53,7 +55,7 @@ import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-r
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
-import { pmChatWriteRoutes, readPmThread, readPmApprovals, readPmUnknownDisposition, admitPmApprovalChannel } from './pm-chat-route';
+import { goalFollowUp, pmChatWriteRoutes, readPmThread, readPmApprovals, readPmUnknownDisposition, admitPmApprovalChannel } from './pm-chat-route';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
 import { SETUP_REPAIR_ROUTE } from '../../core/setup/repair';
@@ -70,6 +72,7 @@ import { handleArchitectureRead } from './architecture-reads';
 import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
 export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
 import { createBoardDayCache } from './board-day-cache';
+import { createFactoryDay, createFactoryDayRead, OPERATOR_FACTORY_DAY_PATH } from './factory-day';
 import { createProgressRead, OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
 export { OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
 import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } from './docs-reads';
@@ -79,7 +82,7 @@ export { OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE };
 import { createOperatorQuestions } from './question-cards';
 import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
 import {
-  createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH, OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
+  createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH,
   OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_SHELL_END_ROUTE, OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
   OPERATOR_CONVERSATION_READ_PATH, OPERATOR_CONVERSATION_OBSERVE_PATH,
 } from './conversation-route';
@@ -102,18 +105,21 @@ export interface OperatorRouteV1 {
   readonly write: boolean;
 }
 
+/** A request of the page of one project. The question list is read for each project, so it shows none. */
+const SHOWN_REPOSITORY = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/(?!questions$)/u;
+
 /** The inventory and each handler share the same path constants. */
 export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'health', method: 'GET', pattern: OPERATOR_HEALTH_PATH, write: false }),
   Object.freeze({ id: 'runtime_status', method: 'GET', pattern: OPERATOR_RUNTIME_STATUS_PATH, write: false }),
   Object.freeze({ id: 'dev_activity', method: 'GET', pattern: OPERATOR_DEV_ACTIVITY_PATH, write: false }),
+  Object.freeze({ id: 'factory_day', method: 'GET', pattern: OPERATOR_FACTORY_DAY_PATH, write: false }),
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
   // A read on POST: the native write token proves the caller, and the body is exactly {}.
   Object.freeze({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false }),
   Object.freeze({ id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false }),
   Object.freeze({ id: 'conversation_observe', method: 'POST', pattern: OPERATOR_CONVERSATION_OBSERVE_PATH, write: false }),
   Object.freeze({ id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false }),
-  Object.freeze({ id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true }),
@@ -152,6 +158,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_unknown_dispose', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_approval_decide', method: 'POST', pattern: OPERATOR_PM_APPROVAL_DECIDE_ROUTE.source, write: true }),
   Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
+  Object.freeze({ id: 'whiteboard_choice', method: 'POST', pattern: OPERATOR_DIRECTION_CHOICE_ROUTE.source, write: true }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
   Object.freeze({ id: 'page_version', method: 'GET', pattern: OPERATOR_PAGE_VERSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'questions', method: 'GET', pattern: OPERATOR_QUESTIONS_ROUTE.source, write: false }),
@@ -367,10 +374,11 @@ export async function startOperatorServer(
     return environmentChat;
   };
   // The collectors start below, after the write routes; a request arrives only after both.
-  const readGithub = (id: string) => devActivity?.read_github(id);
   const readDocsCache = (id: string) => (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(id);
   const readFeatureTreeCache = (id: string) => (options.read_feature_tree ?? featureTree?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const))(id);
-  const whiteboard = createWhiteboardStore({ env: options.env, read_github: readGithub });
+  const whiteboard = createWhiteboardStore({
+    env: options.env, read_github: (id: string) => collectorGithub(id), ...(options.pm_queue === undefined ? {} : { goal_landed: goalFollowUp(options.pm_queue) }),
+  });
   const readSetupCache = (): SetupSnapshotV4 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
   const injectedDriftRead = options.read_architecture_drift;
   const resolveRegisteredRepoPath = (repositoryId: string): string | null => {
@@ -487,6 +495,8 @@ export async function startOperatorServer(
       return;
     }
     const pathname = url.pathname;
+    const shown = SHOWN_REPOSITORY.exec(pathname)?.[1];
+    if (shown !== undefined && pace?.viewed(shown)) devActivity?.wake();
     if (pathname === OPERATOR_HOME_BBS_PATH) {
       if (write) await bbsHome.handle({ request, response, url, headOnly });
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
@@ -547,6 +557,7 @@ export async function startOperatorServer(
         });
         return;
       }
+      if (shown !== undefined) pace?.worked(shown);
       const reply = await handleOperatorWrite({
         request,
         route: writeMatch.route,
@@ -584,6 +595,7 @@ export async function startOperatorServer(
 
     const read = { request, response, url, headOnly };
     if (handleHomeRead(read, home)
+      || readFactoryDay(read)
       || handleArchitectureRead(read, architecture)
       || await readProgress(read)
       || readDocs(read)
@@ -621,11 +633,13 @@ export async function startOperatorServer(
       ? await startDefaultRuntimeService({ ...process.env, ...options.env })
       : null;
   const onDemand = options.on_demand_collectors === true;
+  const env = options.env ?? process.env;
+  const pace = onDemand ? createGithubPace({ env, run: runDevActivityProcess }) : null;
   const devActivity = options.dev_activity_collector && !options.read_dev_activity
     ? startDevActivityCollector({
       env: options.env,
       read_runtime: options.read_runtime_status ?? runtimeService?.read ?? null,
-      ...(onDemand ? { max_concurrency: 1 } : {}),
+      ...(pace === null ? {} : { max_concurrency: 1, github_source: createGithubSource({ env, pace }) }),
     })
     : null;
   const setup = options.setup_collector && !options.read_setup
@@ -649,10 +663,10 @@ export async function startOperatorServer(
       return activity.status === 'unavailable' ? undefined : activity.repositories.find(repository => repository.repository_id === id)?.github ?? null;
     });
   const direction = options.direction_collector && !options.read_direction
-    ? startDirectionCollector({ env: options.env, read_github: collectorGithub, ...(onDemand && devActivity ? { first_cycle_after: devActivity.settled() } : {}) })
+    ? startDirectionCollector({ env: options.env, read_github: collectorGithub, ...(onDemand ? { on_demand: true, waits: whiteboard.waits } : {}) }, ({ id, signal }) => whiteboard.read(id, signal))
     : null;
   const featureTree = options.direction_collector && !options.read_feature_tree
-    ? startFeatureTreeCollector({ env: options.env, read_github: collectorGithub, ...(onDemand ? { on_demand: true } : {}) })
+    ? startFeatureTreeCollector({ env: options.env, read_github: collectorGithub, ...(pace === null ? {} : { on_demand: true, pace }) })
     : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({
@@ -665,7 +679,7 @@ export async function startOperatorServer(
     : null;
   const boardObserver = options.board_cache
     ? null
-    : startBoardObserver({ env: options.env, ...(onDemand ? { on_demand: true, idle_retire_ms: 10_000 } : {}), ...options.board_observer });
+    : startBoardObserver({ env: options.env, ...(pace === null ? {} : { on_demand: true, idle_retire_ms: 10_000, pace }), ...options.board_observer });
   const boardReads: BoardObserverReads = options.board_cache ?? boardObserver!;
   const isClosed = () => closed;
   const home = {
@@ -697,14 +711,20 @@ export async function startOperatorServer(
       }));
     },
   });
+  const factoryDay = createFactoryDay({ env: boardEnvironment, activity: home.activity });
+  const readFactoryDay = createFactoryDayRead(factoryDay);
   const readProgress = createProgressRead(boardReads, dayCache);
   const readDocs = createDocsRead(
     readDocsCache,
     maxConcurrency, timeoutMs, isClosed,
   );
   const collectedDirection = options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const);
-  const latestDirection = (id: string) => whiteboard.latest(id, collectedDirection(id));
-  const readDirection = createDirectionRead(latestDirection);
+  const readDirection = createDirectionRead((id) => {
+    const collected = collectedDirection(id);
+    // The registry decides whether there is such a project; its board is the one of this machine.
+    if (options.read_direction || (collected.state === 'unavailable' && (collected.reason === 'repository_not_found' || collected.reason === 'registry_unavailable'))) return collected;
+    return whiteboard.local(id) ?? collected;
+  });
   const readFeatureTree = createFeatureTreeRead(readFeatureTreeCache);
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
@@ -724,6 +744,7 @@ export async function startOperatorServer(
     const onError = (error: Error) => {
       server.removeListener('listening', onListening);
       runtimeService?.close();
+      factoryDay.close();
       void devActivity?.close();
       void setup?.close();
       void botAccess?.close();
@@ -763,7 +784,8 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureDocs?.close()])]);
+      factoryDay.close();
+      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), whiteboard.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

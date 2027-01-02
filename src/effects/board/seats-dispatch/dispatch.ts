@@ -25,8 +25,8 @@ import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, typ
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { isPathInside } from '../../path-containment';
 import {
-  HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
-  planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, runSeatWithoutApp, withPendingTabPlacements,
+  CORE_LAUNCH_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
+  planHerdrPlacement, recordPendingTabPlacement, optionalRepositorySpace, runSeatWithoutApp, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
@@ -45,23 +45,6 @@ import { claudeRepositoryRefusal } from '../claude-repository-trust';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
-
-class DispatchSpaceMissingError extends DispatchError {
-  readonly code = HERDR_SPACE_MISSING_CODE;
-  constructor(message: string) {
-    super(message);
-    this.name = HERDR_SPACE_MISSING_CODE;
-  }
-}
-
-function withSpaceGuard<T>(fn: () => T): T {
-  try {
-    return fn();
-  } catch (error) {
-    if (error instanceof HerdrSpaceMissingError) throw new DispatchSpaceMissingError(error.message);
-    throw error;
-  }
-}
 
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
@@ -113,9 +96,9 @@ export interface DispatchPorts {
   readonly readIssueDocument?: (issue: number) => DispatchIssueDocumentV1;
   /** Write `.repo-harness/dispatch-input/<leadIssue>.md` safely into the worktree and return its absolute path. */
   readonly writeDispatchInputFile?: (worktreePath: string, leadIssue: number, content: string) => string;
-  /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
-  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
-  /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
+  /** Optional observed Herdr.app view of the repository that holds `folder`. */
+  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'> | null;
+  /** Start the actual seat with `hc run --keep --no-parent --cwd`, with optional view labels. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
@@ -159,7 +142,7 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
     'repo-harness issue claim',
     'Status: active',
     'Role: writer',
-    `Agent: ${route.id}, session ${tab ?? 'unnamed tab'}`,
+    `Agent: ${route.id}, session ${tab ?? 'Core terminal'}`,
     `Runtime: ${launch.runtime}`,
     ...(model === null ? [] : [`Model: ${model}`]),
     ...(launch.harness === undefined ? [] : [`Harness: ${launch.harness}`]),
@@ -286,8 +269,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
-  // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).
-  if (dispatchUnits.length > 0) withSpaceGuard(() => ports.resolveSpace(context.repo_root));
   const pendingByTab = new Map<string, Set<string>>();
   const startedSeats: WorkerSeatId[] = [];
   for (const unit of dispatchUnits) {
@@ -316,11 +297,11 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
       const untrusted = launch.runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
       if (untrusted !== null) throw new DispatchError(`${untrusted} Nothing was started for ${issueList(unit)}.`);
-      // Read the space layout before posting claims so a failing `herdr-app ls` or a missing space leaves no orphaned claim.
-      const space = withSpaceGuard(() => ports.resolveSpace(worktree.path));
-      const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
+      // Optional external layout only; Core can launch without a UI or a matching tab.
+      const space = ports.resolveSpace(worktree.path);
+      const tabs = withPendingTabPlacements(space?.tabs ?? [], pendingByTab);
       const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
-      const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
+      const resolvedTab = preview.action === 'pane.split' ? (preview.tabName ?? launch.tab) : null;
       const claims: { readonly issue: number; readonly url: string }[] = [];
       const configuredModel = context.model(route.id);
       const model = claimModel(route.id, configuredModel);
@@ -381,17 +362,17 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
-          space: space.id, folder: worktree.path, baseTabName: launch.tab, tabs,
+          space: space?.id ?? null, folder: worktree.path, baseTabName: launch.tab, tabs,
           ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
         });
         placed = ports.placePane(placement);
         recordPendingTabPlacement(pendingByTab, placement, placed);
       } catch (error) {
-        if (error instanceof HerdrCoreError && HERDR_APP_NOT_SENT.has(error.reason)) {
+        if (error instanceof HerdrCoreError && CORE_LAUNCH_NOT_SENT.has(error.reason)) {
           releaseClaims(ports, claims);
           throw error;
         }
-        throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the tab before a retry`);
+        throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the terminal before a retry`);
       }
       if (launch.runtime === 'pi') {
         const startup = await waitForPiSeatStartup({
@@ -529,7 +510,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
     ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),
     // Herdr.app runs where the person is. Here the seat gets a terminal of the core, which Herdr.app reads over the machine connection.
-    resolveSpace: input.ports?.resolveSpace ?? (machine === null ? folder => resolveRepositorySpace(folder, { env }) : () => ({ id: machine.name, tabs: [] })),
+    resolveSpace: input.ports?.resolveSpace ?? (machine === null ? folder => optionalRepositorySpace(folder, { env }) : () => null),
     placePane: input.ports?.placePane ?? (machine === null
       ? placement => executeHerdrSeatPlacement(placement, { env })
       : placement => runSeatWithoutApp(placement, { [RH_LABEL.repository]: repositoryId, ...(machine.space === null ? {} : { [HERDR_APP_LABEL.space]: machine.space }) }, { env })),

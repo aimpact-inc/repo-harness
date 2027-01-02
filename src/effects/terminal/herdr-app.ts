@@ -9,7 +9,7 @@ import {
   HerdrCoreError,
   hcReadLocalLiveTerminals,
   hcRun,
-  hcRunForHerdrTab,
+  hcRunSeatTerminal,
   invokeHerdrApp,
   type HcLocalLiveTerminal,
   type HerdrCoreErrorReason,
@@ -39,14 +39,7 @@ export class HerdrSpaceConflictError extends HerdrSpaceMissingError {
   }
 }
 
-/**
- * The Herdr.app commands that place panes; every other path goes through hc. `terminal.keep` gives a running
- * terminal without a pane a pane in the person's window (a new tab, or `place` "right" / "down").
- */
-export type HerdrAppPlacement = 'tab.new' | 'pane.split' | 'pane.close' | 'terminal.keep';
-export type HerdrSeatPlacementCommand = 'tab.new' | 'hc.run';
-
-/** Maximum side-by-side panes packed into one Herdr.app tab before opening `<base> 2`, `<base> 3`, etc. */
+/** Maximum side-by-side panes in an observed optional external tab. */
 export const MAX_PANES_PER_TAB = 3;
 
 export interface HerdrAppTerminal {
@@ -88,15 +81,15 @@ export interface HerdrPlacementPlanInput {
 
 export type HerdrPlacementDecision =
   | { readonly action: 'pane.split'; readonly pane: string; readonly tabId: string; readonly tabName: string | null }
-  | { readonly action: 'tab.new'; readonly name: string | null };
+  | { readonly action: 'standalone' };
 
 export interface HerdrSeatPlacementInput {
-  readonly space: string;
+  readonly space: string | null;
   readonly folder: string;
   readonly argv: readonly string[];
   /** Optional initial prompt for runtimes that accept a positional interactive prompt (`claude`, `pi`, `codex`). Omit for `agy` (`-i`) and `codex exec`. */
   readonly task?: string;
-  /** Only applies to `tab.new`; core tab adoption (`hc.run`) keeps background focus and takes no `focus` flag. */
+  /** An explicit requested view focus is reported separately; Core launch does not promise it. */
   readonly focus?: boolean;
   readonly baseTabName: string | null;
   readonly tabs: readonly HerdrAppTab[];
@@ -106,6 +99,7 @@ export interface HerdrSeatPlacementInput {
 export type HerdrSeatPlacement =
   | {
       readonly command: 'hc.run';
+      readonly kind: 'observed-tab';
       readonly space: string;
       readonly tabId: string;
       readonly pane: string;
@@ -113,25 +107,12 @@ export type HerdrSeatPlacement =
       readonly machine: string | null;
       readonly argv: readonly [string, ...string[]];
       readonly tabName: string | null;
+      readonly focusRequested?: boolean;
     }
-  | { readonly command: 'tab.new'; readonly args: Readonly<Record<string, unknown>>; readonly tabName: string | null };
+  | { readonly command: 'hc.run'; readonly kind: 'standalone'; readonly space: null; readonly tabId: null; readonly pane: null; readonly folder: string; readonly machine: null; readonly argv: readonly [string, ...string[]]; readonly tabName: null; readonly focusRequested?: boolean };
 
-/** The argv of `herdr-app do <command> <json>`: the one source for the call below and for a command the console shows to copy. */
-export function herdrAppCommand(command: HerdrAppPlacement, args: Readonly<Record<string, unknown>>): readonly ['herdr-app', 'do', HerdrAppPlacement, string] {
-  if (command === 'pane.split' && (typeof args.pane !== 'string' || args.pane.trim().length === 0)) {
-    throw new HerdrCoreError('herdr-app', 'invalid_address', undefined, undefined, 'pane.split requires an explicit pane id');
-  }
-  return ['herdr-app', 'do', command, JSON.stringify(args)];
-}
-
-/** Failures that stop a `herdr-app do` placement before it sends a request. Any other failure (a timeout, an unreadable answer) may follow a created tab. */
-export const HERDR_APP_NOT_SENT: ReadonlySet<HerdrCoreErrorReason> = new Set<HerdrCoreErrorReason>(['missing', 'nested', 'invalid_labels', 'invalid_address']);
-
-/** `herdr-app do <command> <json>`: place a tab or pane in the person's window. Returns the created IDs. */
-export function herdrAppDo(command: HerdrAppPlacement, args: Readonly<Record<string, unknown>>, options: HerdrCoreOptions = {}): Record<string, unknown> {
-  const [, ...rest] = herdrAppCommand(command, args);
-  return invokeHerdrApp(rest, options);
-}
+/** Only these failures occur before a Core terminal run request; all other failures may follow a start. */
+export const CORE_LAUNCH_NOT_SENT: ReadonlySet<HerdrCoreErrorReason> = new Set<HerdrCoreErrorReason>(['missing', 'nested', 'invalid_labels', 'invalid_address']);
 
 const isString = (value: unknown): value is string => typeof value === 'string';
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
@@ -544,6 +525,15 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   return candidates[0]!.space;
 }
 
+/** Herdr.app layout is optional presentation. A missing, conflicting or unreadable view is never a launch requirement. */
+export function optionalRepositorySpace(folder: string, options: ResolveRepositorySpaceOptions = {}): Pick<HerdrAppSpace, 'id' | 'tabs'> | null {
+  try { return resolveRepositorySpace(folder, options); }
+  catch (error) {
+    if (error instanceof HerdrSpaceMissingError || error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+}
+
 const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;
 
 function matchesTabBase(tabName: string | null, base: string): boolean {
@@ -552,18 +542,7 @@ function matchesTabBase(tabName: string | null, base: string): boolean {
   return tabName.startsWith(`${base} `) && TAB_SUFFIX.test(tabName.slice(base.length + 1));
 }
 
-function nextTabName(tabs: readonly HerdrAppTab[], base: string): string {
-  const used = new Set(tabs.map(tab => tab.name).filter((name): name is string => name !== null));
-  if (!used.has(base)) return base;
-  let suffix = 2;
-  while (used.has(`${base} ${suffix}`)) suffix += 1;
-  return `${base} ${suffix}`;
-}
-
-/**
- * Choose explicit-ID `pane.split` (into the rightmost pane of an eligible `< 3` pane tab) or `tab.new` (with `<base>`,
- * `<base> 2`, ... fullness suffix). Never produces an untargeted split or relies on focus.
- */
+/** Select only a known eligible external tab or a standalone terminal; never invent a tab ID or name. */
 export function planHerdrPlacement(input: HerdrPlacementPlanInput): HerdrPlacementDecision {
   for (const preferred of input.preferredTerminals ?? []) {
     const tab = input.tabs.find(entry => entry.terminals.some(term => term.terminal === preferred));
@@ -576,9 +555,9 @@ export function planHerdrPlacement(input: HerdrPlacementPlanInput): HerdrPlaceme
     if (existing !== undefined) {
       return { action: 'pane.split', pane: existing.terminals[existing.terminals.length - 1]!.pane, tabId: existing.id, tabName: existing.name };
     }
-    return { action: 'tab.new', name: nextTabName(input.tabs, input.baseTabName) };
+    return { action: 'standalone' };
   }
-  return { action: 'tab.new', name: null };
+  return { action: 'standalone' };
 }
 
 const PERSISTENT_LOGIN_SHELL_SCRIPT = '"$@"; result=$?; [ ! -t 0 ] || exec "$0" -li; exit "$result"';
@@ -630,7 +609,7 @@ export function recordPendingTabPlacement(
   placement: HerdrSeatPlacement,
   result: Record<string, unknown> | void,
 ): void {
-  if (placement.command !== 'hc.run' || result === undefined || typeof result.terminal !== 'string') return;
+  if (placement.kind !== 'observed-tab' || result === undefined || typeof result.terminal !== 'string') return;
   let terminals = pending.get(placement.tabId);
   if (terminals === undefined) {
     terminals = new Set<string>();
@@ -642,7 +621,7 @@ export function recordPendingTabPlacement(
 /**
  * Build the unified seat placement: `hc.run` with `herdr.space` + `herdr.tab` + `--cwd <folder>` when joining an
  * existing `< 3` pane tab (so `hc get --json` reports `terminal.cwd === folder` and the persistent shell starts in
- * `folder`, because `herdr-app do pane.split` takes no directory option), or `herdr-app do tab.new` for a new tab.
+ * `folder`, because `herdr-app do pane.split` takes no directory option), or a standalone Core terminal with no externally invented tab.
  */
 export function buildHerdrSeatPlacement(input: HerdrSeatPlacementInput): HerdrSeatPlacement {
   const decision = planHerdrPlacement({
@@ -650,13 +629,14 @@ export function buildHerdrSeatPlacement(input: HerdrSeatPlacementInput): HerdrSe
     baseTabName: input.baseTabName,
     preferredTerminals: input.preferredTerminals,
   });
-  if (decision.action === 'pane.split') {
+  if (input.space !== null && decision.action === 'pane.split') {
     if (input.folder.length === 0 || input.folder.includes('\0')) {
       throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split cwd is empty or contains a NUL byte');
     }
     const targetTab = input.tabs.find(entry => entry.id === decision.tabId);
     return {
       command: 'hc.run',
+      kind: 'observed-tab',
       space: input.space,
       tabId: decision.tabId,
       pane: decision.pane,
@@ -664,41 +644,32 @@ export function buildHerdrSeatPlacement(input: HerdrSeatPlacementInput): HerdrSe
       machine: targetTab?.machine ?? null,
       argv: prepareSplitArgv(input.argv, input.task),
       tabName: decision.tabName ?? input.baseTabName,
+      ...(input.focus ? { focusRequested: true } : {}),
     };
   }
-  return {
-    command: 'tab.new',
-    args: {
-      ...(decision.name === null ? {} : { name: decision.name }),
-      space: input.space,
-      folder: input.folder,
-      argv: input.argv,
-      ...(input.task === undefined ? {} : { task: input.task }),
-      ...(input.focus === undefined ? {} : { focus: input.focus }),
-    },
-    tabName: decision.name,
-  };
+  if (input.argv.length === 0 || input.folder.length === 0 || input.folder.includes('\0')) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'seat argv or cwd invalid');
+  const argv: [string, ...string[]] = [input.argv[0]!, ...input.argv.slice(1), ...(input.task === undefined ? [] : ['--', input.task])];
+  return { command: 'hc.run', kind: 'standalone', space: null, tabId: null, pane: null, folder: input.folder,
+    machine: null, argv, tabName: null,
+    ...(input.focus ? { focusRequested: true } : {}) };
 }
 
 /**
- * Execute one `HerdrSeatPlacement`: `herdr-app do tab.new` for a new tab, or `hc run --bg --keep --no-parent --cwd`
- * labeled with `herdr.space` and `herdr.tab` for Herdr.app adoption into an existing `< 3` pane tab.
+ * One Core launch: optional existing-tab labels are UI metadata; a standalone terminal needs no Herdr.app.
  */
 export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options: HerdrCoreOptions = {}): Record<string, unknown> {
-  if (placement.command === 'tab.new') return herdrAppDo('tab.new', placement.args, options);
   const validAddress = placement.machine === null ? isHcAddress : isHerdrTerminalAddress;
-  const address = hcRunForHerdrTab(placement, validAddress, options);
-  return { space: placement.space, tab: placement.tabId, terminal: address };
+  const address = hcRunSeatTerminal(placement, validAddress, options);
+  return { space: placement.space, tab: placement.tabId, terminal: address, ...(placement.focusRequested ? { focus: 'unavailable' } : {}) };
 }
 
 /**
- * Start a planned `tab.new` seat in a terminal of this machine's core, without Herdr.app: the start of a seat that
- * another machine asked for. The seat labels itself, as it does in a tab; `labels` only marks the terminal as ours before that.
+ * Start a standalone seat that another machine asked for, labelled before it runs: Herdr.app of that machine shows the
+ * terminal only in the space that `labels` names.
  */
 export function runSeatWithoutApp(placement: HerdrSeatPlacement, labels: HcLabels, options: HerdrCoreOptions = {}): Record<string, unknown> {
-  if (placement.command !== 'tab.new') throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'a seat without Herdr.app joins no tab');
-  const { argv, task, folder } = placement.args as { readonly argv: readonly string[]; readonly task?: string; readonly folder: string };
-  const { address, state } = hcRun({ argv: prepareSplitArgv(argv, task), labels, cwd: folder, noParent: true, keep: true }, options);
+  if (placement.kind !== 'standalone') throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'a seat for another machine joins no tab here');
+  const { address, state } = hcRun({ argv: placement.argv, labels, cwd: placement.folder, noParent: true, keep: true }, options);
   if (state !== 'live') throw new Error('The remote terminal had already ended before launch was confirmed.');
   return { terminal: address };
 }

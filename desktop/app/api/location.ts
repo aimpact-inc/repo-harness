@@ -4,7 +4,6 @@ export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 export const WORKSPACES = [
   { id: "home" },
   { id: "whiteboard" },
-  { id: "chat" },
   { id: "board" },
   { id: "architecture" },
   { id: "docs" },
@@ -14,12 +13,11 @@ export const WORKSPACES = [
 
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
-/** Pages opens from a conversation. Tools is a first-class workspace. */
-export type Workspace = SidebarWorkspace | "pages" | "pm";
+/** A project in the sidebar opens its `pm`. `pages` belong to a project too, and have an address only. */
+export type Workspace = SidebarWorkspace | "pm" | "pages";
 
-export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace | null {
-  return workspace === "pm" || workspace === "pages" ? "chat" : workspace;
-}
+/** The pages that the sidebar marks on the row of the project. */
+export const isProjectWorkspace = (workspace: Workspace): boolean => workspace === "pm" || workspace === "pages";
 
 export interface WorkspaceLocation {
   readonly workspace: Workspace;
@@ -45,6 +43,17 @@ export const DEFAULT_LOCATION: WorkspaceLocation = {
   module: null,
   item: null,
 };
+
+/** The page that the app opens on: what the day came to and what waits for the owner. */
+export const START_LOCATION: WorkspaceLocation = { workspace: "home", module: null, item: null };
+
+/** Milliseconds since 1970. */
+const MOMENT = /^[1-9][0-9]{12}$/u;
+
+/** Home with the replay stopped at a moment, or at rest. */
+export const homeLocation = (at: number | null): WorkspaceLocation =>
+  at === null ? START_LOCATION : { ...START_LOCATION, item: String(Math.round(at)) };
+export const homeMoment = (item: string | null): number | null => (item !== null && MOMENT.test(item) ? Number(item) : null);
 
 export interface BoardPlace {
   readonly repository_id: string;
@@ -80,6 +89,24 @@ export function boardRepository(item: string | null): string | null {
 
 /** Home opens recorded playback; the ordinary board/factory stays live. */
 export const BOARD_REPLAY_LOCATION: WorkspaceLocation = { workspace: "board", module: null, item: "replay" };
+
+/** One project's line of a recorded day, stopped at a moment. */
+export interface ReplayPlace {
+  readonly repository_id: string;
+  /** Milliseconds since 1970. */
+  readonly at: number;
+}
+
+export function replayLocation(place: ReplayPlace): WorkspaceLocation {
+  return { workspace: "board", module: null, item: `replay/${place.repository_id}/${Math.round(place.at)}` };
+}
+
+export function replayPlace(item: string | null): ReplayPlace | null {
+  const [name, repository_id = "", at = "", ...rest] = item?.split("/") ?? [];
+  return name === "replay" && rest.length === 0 && REGISTERED_REPOSITORY_ID.test(repository_id) && MOMENT.test(at)
+    ? { repository_id, at: Number(at) }
+    : null;
+}
 
 export function boardRepositoryLocation(repository_id: string): WorkspaceLocation {
   return { workspace: "board", module: null, item: repository_id };
@@ -140,10 +167,16 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
     if (parameter === "replay" && rest.length === 0) return BOARD_REPLAY_LOCATION;
     if (rest.length === 0 && REGISTERED_REPOSITORY_ID.test(parameter)) return boardRepositoryLocation(parameter);
     const item = [parameter, ...rest].join("/");
+    const replay = replayPlace(item);
+    if (replay !== null) return replayLocation(replay);
     const place = boardPlace(item);
     return place === null ? DEFAULT_LOCATION : boardLocation(place);
   }
   if (rest.length > 0) return DEFAULT_LOCATION;
+  if (name === "home" && parameter !== undefined) {
+    const at = homeMoment(parameter);
+    return at === null ? DEFAULT_LOCATION : homeLocation(at);
+  }
   if (name === "whiteboard") {
     if (parameter === undefined) return { workspace: "whiteboard", module: null, item: null };
     return ENTRY_ID.test(parameter) ? { workspace: "whiteboard", module: null, item: parameter } : DEFAULT_LOCATION;
@@ -167,6 +200,7 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
   if (workspace === "docs" && item !== null) {
     return `docs/${item.split("/").map(encodeURIComponent).join("/")}`;
   }
+  if (workspace === "home" && item !== null) return `home/${item}`;
   if (workspace === "whiteboard" && item !== null) return `whiteboard/${item}`;
   if (workspace === "pages" && item !== null) return `pages/${encodeURIComponent(item)}`;
   return workspace;
@@ -174,7 +208,6 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
 
 /** The conversation of the selected repository. The address names none, so a link cannot choose one. */
 export const PM_LOCATION: WorkspaceLocation = { workspace: "pm", module: null, item: null };
-export const CONVERSATION_LOCATION: WorkspaceLocation = { workspace: "chat", module: null, item: null };
 
 export function workspaceHash(location: WorkspaceLocation): string {
   return `#${workspaceFragment(location)}`;

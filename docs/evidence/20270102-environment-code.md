@@ -24,3 +24,14 @@ Tested checkout `53b2301ef917411fbbc2d787fde36d168c96b0b5` is the actual selecte
 - **scenario-5:** [shard 1, job 164995713256](https://github.com/aimpact-inc/repo-harness/actions/runs/53278516452/job/164995713256) passed `tests/effects/operator-conversation.test.ts`: offline Supervisor at grant, roster and reports returns service failure, not revoked grant. [Desktop job 164995600243](https://github.com/aimpact-inc/repo-harness/actions/runs/53278516433/job/164995600243) passed Code showing actual service failure rather than expired access and returning to Bot. This is headless UI/API evidence, not a stopped physical Herdr instance.
 
 No acceptance claims are made for unrelated Code scenarios or actual installed Desktop/real terminal operation. The references only preserve scoped automated observations for the current definition.
+
+### Code-mode same Herdr observation, #5077
+
+Behavior revision remains `sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434` in the committed definition at `24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf`. [PR #5077](https://github.com/aimpact-inc/repo-harness/pull/5077) head `47ddde79a78310b6d7473834ad75bbe44ed38681` was tested in merge checkout `b4973cca1581fcfc967a27bba81aca6d42e3d26a`; its tree is identical to the merged main above (`b3fa6dd1738b9e160b26c6dffcf5e41f52949814`).
+
+[Desktop Linux 53297130802 / job 165054407091](https://github.com/aimpact-inc/repo-harness/actions/runs/53297130802/job/165054407091) passed 393 of 394 tests, 0 failed, 1 skipped. In `desktop/app/features/conversation/Conversation.test.tsx`:
+
+- **scenario-1:** `Bot and Code share one native lease for the exact selected worker of two on one issue` passed. The selected Worker and unsent PM draft survive Bot → Code → Bot; one read grant and unchanged binding are retained, no shell-open or shell-end occurs on view switches, and leaving both views closes only the read lease. `Code on a different repository releases the old worker and returns to its PM without opening a replacement grant` passed.
+- **scenario-3:** the same exact-binding test also passed refusal of a replacement process under a reused logical thread/seat, without silently selecting another pane or starting a process. `Code while the selected Worker's first read is delayed never opens a different same-name pane` passed, selecting the observed second Worker rather than a default first pane.
+
+These are automated native headless UI tests using a synthetic Supervisor/Herdr bridge. They prove the view and request identity/lifecycle behaviors exercised by the fixtures, not persistence of an actual PID during switching or physical device operation. No real-app acceptance, release, or evidence for scenarios 2, 4 or 5 is added here.

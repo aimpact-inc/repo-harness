@@ -1,9 +1,14 @@
 import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
+import { decodeBbsHome } from "@rh/core/board/bbs";
 import { sha256Hex } from "@rh/core/evidence/sha256";
 import { translate } from "../../i18n";
 import { localTimeWords } from "../../api/reads";
 import { HOME_BOARD } from "../../test-entries/home-board.fixture";
+import { campusLayout } from "../board/campus-layout";
+import { campusTransform } from "../board/campus-paint";
+import { localDay } from "../board/day-api";
+import { localInstant, sampleDay, type SampleDay } from "./home-day.fixture";
 
 const FIRST = "repo_0123456789abcdef";
 const SECOND = "repo_fedcba9876543210";
@@ -21,14 +26,9 @@ const openHome = (post: Post, options: OpenOptions = {}): Promise<App> => open("
   modules: { "repo-harness-native": { "OperatorHost.postWrite": post, "OperatorHost.randomUuid": "request" } },
 });
 const said = (app: App) => app.texts().join("\n");
+const sees = (app: App, words: string) => app.waitUntil(() => said(app).includes(words));
 
 describe("Home on live reads", () => {
-  test("Home opens the distinct recorded replay route without changing project", async () => {
-    const app = await openHome(() => ok(HOME_BOARD));
-    await app.press("id:home-open-replay");
-    await app.waitFor("text:#board/replay");
-  });
-
   test("a local schedule switches from date plus clock to clock only at New Year", () => {
     const next = new Date(2027, 0, 1, 8, 30).getTime();
     expect(localTimeWords(next, new Date(2026, 11, 31, 23, 59).getTime())).toBe("2027-01-01 08:30");
@@ -43,30 +43,22 @@ describe("Home on live reads", () => {
     await app.waitFor(`id:home-wait-${DEPLOY}`);
     await app.press("id:zh");
     const text = said(app);
-    expect(text).toContain("已知 2 件事等你");
+    expect(text).toContain("至少 2 件事等你。");
     expect(text).toContain("部署 · PR #125");
     expect(text).toContain("repo-harness · Ship the console");
-    expect(text).toContain("在总控窗口里说 PR #125 要不要部署");
-    expect(text).toContain("#213 有个问题");
-    // The same-day clock omits the date. The fixed fixture crosses New Year.
-    const nextCheck = localTimeWords(HOME_BOARD.next_check_at!, Date.now());
-    expect(app.shows(`id:home-next-check >> text:${nextCheck}`)).toBe(true);
-    expect(text).toContain("repo-harness-page · Fix the page header");
+    expect(text).toContain("查看 PR #125 是否可以部署");
     for (const word of ["BBS", "UTC", "2027-01-01T", "执行位", "议题", "#board/"]) expect(text).not.toContain(word);
+    // The narrow page shows the oldest wait, and one press shows the others.
+    expect(app.shows(`id:home-wait-${QUESTION}`)).toBe(false);
+    await app.press("id:home-waits-more");
     for (const id of [DEPLOY, QUESTION]) expect(app.count(`id:home-wait-${id} >> role:button`)).toBe(1);
-    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+    expect(app.shows(`id:home-wait-open-${DEPLOY}`)).toBe(true);
 
     const answer = `id:home-wait-open-${QUESTION}`;
     expect(app.layout(answer)!.clipped).toBe(false);
     expect(app.layout(answer)!.height).toBeGreaterThanOrEqual(32);
-    const card = `id:home-repo-open-${FIRST}`;
-    const resting = app.viewStyle(card)!;
-    await app.hover(card);
-    expect(app.viewStyle(card)?.backgroundColor).not.toBe(resting.backgroundColor);
     await app.press(answer);
     await app.waitFor(`text:#board/${SECOND}`);
-    await app.press(card);
-    await app.waitFor(`text:#board/${FIRST}`);
   });
 
   test("shows the oldest wait of all repositories first with its age, and a stale or failed read shows no age", async () => {
@@ -86,7 +78,7 @@ describe("Home on live reads", () => {
     await app.waitFor("text:repo-harness · Ship the console · 40m ago");
     expect(top(QUESTION)).toBeLessThan(top(DEPLOY));
     expect(app.shows(`id:home-wait-${QUESTION} >> text:repo-harness-page`)).toBe(true);
-    expect(app.shows(`id:home-stat-waits >> text:${translate("en", "home.stat.known", { count: 2 })}`)).toBe(true);
+    expect(said(app)).toContain("At least 2");
     expect(said(app)).not.toContain("3h ago");
 
     await app.press("id:refresh");
@@ -95,9 +87,9 @@ describe("Home on live reads", () => {
     expect(app.texts()).not.toContain("0");
 
     await app.press("id:refresh");
-    await app.waitFor("id:home-stat-waits >> text:Oldest 3h ago");
+    await sees(app, "2 waiting for you.");
     await app.press("id:zh");
-    expect(app.shows("id:home-stat-waits >> text:最早一件 3 小时前")).toBe(true);
+    expect(said(app)).toContain("2 件事等你。");
     expect(app.shows(`id:home-wait-${QUESTION} >> text:repo-harness-page · 3 小时前`)).toBe(true);
     expect(app.shows(`id:home-wait-${DEPLOY} >> text:repo-harness · Ship the console · 40 分钟前`)).toBe(true);
     expect(top(QUESTION)).toBeLessThan(top(DEPLOY));
@@ -108,23 +100,12 @@ describe("Home on live reads", () => {
     await app.waitFor(`id:home-wait-${DEPLOY}`);
     await app.press("id:zh");
     const ringed = (id: string) => app.viewStyle(`id:${id}`)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0) === true;
-    for (const id of [
-      "home-open-chat", "home-open-replay", "home-stat-waits", "home-stat-seats", "home-stat-merged",
-      `home-wait-pane-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
-    ]) {
+    for (const id of [`home-wait-open-${DEPLOY}`, `home-wait-open-${QUESTION}`, "home-open-replay"]) {
       await app.keyboard.press("tab");
       expect([id, ringed(id)]).toEqual([id, true]);
     }
     await app.keyboard.press("enter");
-    await app.waitFor(`text:#board/${SECOND}`);
-  });
-
-  test("repository cards of one row have one width", async () => {
-    const app = await openHome(() => ok(HOME_BOARD));
-    await app.waitFor(`id:home-repo-${SECOND}`);
-    const [first, second] = [FIRST, SECOND].map(id => app.layout(`id:home-repo-${id}`)!);
-    expect(first!.width).toBe(second!.width);
-    expect(first!.y).toBe(second!.y);
+    await app.waitFor("text:#board/replay");
   });
 
   test("a card with the same question hash but a different numeric repository is never joined",async()=>{
@@ -181,38 +162,51 @@ describe("Home on live reads", () => {
     // An earlier answer counts, so the row shows the recorded one.
     expect(said(app)).toContain("Answered “Own”");
     expect(app.shows(`id:home-wait-choice-${row}-shared`)).toBe(false);
-    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+    expect(app.shows(`id:home-wait-open-${DEPLOY}`)).toBe(true);
     expect(sent.map(({ path, question_id, choice_id }) => [path, question_id, choice_id])).toEqual(
       Array(2).fill([`/api/v1/repositories/${SECOND}/questions/answers`, id, "shared"]),
     );
   });
 
-  test("an authorization opens the orchestrator window and says why it did not", async () => {
+  test("an authorization opens its actual project without a native conversation grant or action", async () => {
     const calls: string[] = [];
-    let orchestrator: object | null = null;
-    const app = await openHome((path, body) => {
+    const app = await openHome((path, _body) => {
       if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
-      calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
-      if (path.endsWith("/read")) {
-        return ok({ protocol: 3, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [], shells: [] });
-      }
-      return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
+      calls.push(path);
+      return refused(403, "unexpected_write");
     });
-    const button = `id:home-wait-pane-${DEPLOY}`;
+    const button = `id:home-wait-open-${DEPLOY}`;
     await app.waitFor(button);
     await app.press(button);
-    await app.waitFor(`text:${translate("en", "home.open.none", { repository: "repo-harness" })}`);
-    expect(calls).toEqual(["read:", "close:"]);
-    const binding = `binding_${"c".repeat(64)}`;
-    orchestrator = {
-      thread_id: `thread_${"d".repeat(32)}`, binding, seat_ref: null, issue: null, host: "claude",
-      availability: { state: "unavailable", reason: "session_unbound" },
-      messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
-    };
-    await app.press(button);
-    await app.waitUntil(() => calls.length === 5);
-    expect(calls.slice(2)).toEqual(["read:", `focus:${binding}`, "close:"]);
+    await app.waitFor(`text:#board/${FIRST}`);
+    expect(calls).toEqual([]);
     expect(app.shows(`id:home-wait-problem-${DEPLOY}`)).toBe(false);
+  });
+
+  test("a logical PM owner decision opens its project without answering or acquiring a native grant", async () => {
+    const questionId = "owner-decision";
+    const card = questionCard(createAskQuestion({
+      question_id: questionId, repository_id: "77", thread_id: "fixture", issue: 213,
+      question: "Release the result?", boundary: "release", choices: [], created_at: "2026-12-20T03:15:00Z", delivery: "pm_inbox",
+    }));
+    const wait = { ...HOME_BOARD.owner_waits[1]!, id: sha256Hex(questionId), category: "release" as const };
+    // Keep the first repository's genuine wait: its exact owner_waits count
+    // and the aggregate status must still agree with the transported rows.
+    const observed = decodeBbsHome({ ...HOME_BOARD, owner_waits: [HOME_BOARD.owner_waits[0]!, wait] });
+    const calls: string[] = [];
+    const app = await openHome((path, _body) => {
+      if (path === "/api/v1/home/bbs") return ok(observed);
+      calls.push(path);
+      return refused(403, "unexpected_write");
+    }, { network: {
+      [`http://127.0.0.1:43123/api/v1/repositories/${SECOND}/questions`]: {
+        body: { protocol: 1, kind: "operator_questions", repository_id: SECOND, questions: [card] },
+      },
+    } });
+    await app.waitFor("text:Release the result?");
+    await app.press(`id:home-wait-open-77-0-${wait.id}`);
+    await app.waitFor(`text:#board/${SECOND}`);
+    expect(calls).toEqual([]);
   });
 
   test("posts only the private empty read, drops refused data and ignores a late earlier success", async () => {
@@ -229,7 +223,7 @@ describe("Home on live reads", () => {
     await app.press("id:refresh");
     await app.waitFor("text:0 of 2 repositories reported");
     await app.press("id:release");
-    await app.press(`id:home-repo-open-${FIRST}`);
+    await app.wait(50);
     expect(app.shows(row)).toBe(false);
     expect(said(app)).toContain("0 of 2 repositories reported");
     expect(said(app)).not.toContain("private");
@@ -258,11 +252,8 @@ describe("Home on live reads", () => {
     await app.waitFor(`text:${translate("en", "home.problem.service")}`);
     expect(app.texts().filter(text => text === translate("en", "home.problem.service")).length).toBe(1);
     expect(app.texts()).toContain("rh board supervisor");
-    expect(app.texts()).toContain(translate("en", "home.unread"));
+    expect(app.texts()).toContain(translate("en", "home.waits.unseen"));
     expect(app.texts()).not.toContain("0");
-    expect(app.texts()).not.toContain(translate("en", "home.unreported"));
-    await app.press("id:home-repo-open-repo_0000000000000015");
-    await app.waitFor("text:#board/repo_0000000000000015");
   });
 
   test("a board that no repository reported to says so once without a retired attention command", async () => {
@@ -272,27 +263,21 @@ describe("Home on live reads", () => {
     expect(app.texts().filter(text => text.includes("0 of 16")).length).toBe(1);
     expect(app.texts()).not.toContain("rh board attention start --parent <n>");
     expect(said(app)).toContain(translate("en", "home.problem.unreported.body"));
-    expect(app.texts()).toContain(translate("en", "home.unread"));
     expect(app.texts()).not.toContain("0");
-    expect(app.texts()).not.toContain(translate("en", "home.unreported"));
     await app.press("id:zh");
     await app.waitFor("text:16 个仓库里 0 个报上来了");
     expect(said(app)).not.toContain("权限");
   });
 
-  test("a repository that left the registry takes its waits, merges and the shared schedule with it", async () => {
+  test("a repository that left the registry takes its waits with it", async () => {
     const app = await openHome(() => ok(HOME_BOARD));
-    await app.waitFor("id:home-next-check");
+    await app.waitFor(`id:home-wait-${DEPLOY}`);
     await app.press("id:remove");
-    await app.waitUntil(() => !app.shows(`id:home-repo-${FIRST}`));
-    await app.waitFor(`id:home-repo-${SECOND}`);
-    expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(false);
-    expect(app.shows("id:home-next-check")).toBe(false);
+    await app.waitUntil(() => !app.shows(`id:home-wait-${DEPLOY}`));
     for (const hidden of ["#125", "#123"]) expect(said(app)).not.toContain(hidden);
     expect(app.shows(`id:home-wait-open-${QUESTION}`)).toBe(true);
     await app.press("id:registry-error");
     await app.waitFor(`text:${translate("en", "home.problem.registry")}`);
-    expect(app.shows(`id:home-repo-${SECOND}`)).toBe(false);
     expect(app.shows(`id:home-wait-open-${QUESTION}`)).toBe(false);
   });
 
@@ -300,8 +285,7 @@ describe("Home on live reads", () => {
     const empty = { status: "0 repositories, 0 owner waits", repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
     const replies: unknown[] = [empty, { data: HOME_BOARD }];
     const app = await openHome(() => ok(replies.shift()));
-    await app.waitFor(`text:${translate("en", "home.unreported")}`);
-    expect(said(app)).toContain(translate("en", "home.coverage", { reported: 0, total: 2 }));
+    await app.waitFor(`text:${translate("en", "home.waits.unknown")}`);
     await app.press("id:refresh");
     await app.waitFor(`text:${translate("en", "home.problem.failed")}`);
     expect(app.shows(`id:home-wait-${QUESTION}`)).toBe(false);
@@ -312,6 +296,10 @@ describe("Home on live reads", () => {
     await app.press("id:none");
     await app.waitFor(`text:${translate("en", "home.problem.none")}`);
     expect(app.texts()).toContain("rh init");
+    expect(said(app)).toContain(translate("en", "home.empty.title"));
+    await app.press("id:can-add");
+    await app.press("id:home-add-project");
+    await app.waitFor("text:add");
     await app.press("id:offline");
     await app.waitFor(`text:${translate("en", "home.problem.offline")}`);
     expect(app.texts()).toContain(translate("en", "home.problem.offline.body"));
@@ -324,10 +312,203 @@ describe("Home on live reads", () => {
       repositories: HOME_BOARD.repositories.map(card => ({ ...card, owner_waits: card.owner_waits === null ? null : 0 })),
     };
     const app = await openHome(() => ok(reads++ === 0 ? quiet : HOME_BOARD), { clock: {} });
-    await app.waitFor("id:home-next-check");
+    await app.waitUntil(() => reads === 1);
     expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(false);
     await app.clock!.runFor(31_000);
     expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(true);
     expect(reads).toBe(2);
+  });
+});
+
+describe("the day of the factory on Home", () => {
+  const ORIGIN = "http://127.0.0.1:43123";
+  const TODAY = localDay(Date.now()), YESTERDAY = localDay(Date.now(), 1);
+  const PROJECTS = [{ repository_id: FIRST, display_name: "repo-harness" }, { repository_id: SECOND, display_name: "repo-harness-page" }];
+  const NONE = { status: "2 repositories, 0 owner waits", repositories: HOME_BOARD.repositories.map(card => ({ ...card, freshness: "fresh", owner_waits: 0, next_check_at: null, parents: card.parents.map(parent => ({ ...parent, freshness: "fresh" })) })), owner_waits: [], recent_merges: [], next_check_at: null };
+  /** The end of today keeps every sample record in the past of the page. */
+  const openDay = (today: SampleDay, previous: string | null, options: OpenOptions = {}) => openHome(() => ok(NONE), {
+    network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: { body: sampleDay(today, TODAY, localInstant(TODAY, 18), previous, PROJECTS) },
+      [`${ORIGIN}/api/v1/factory/day?date=${YESTERDAY}`]: { body: sampleDay("usual", YESTERDAY, localInstant(YESTERDAY, 23, 59), null, PROJECTS) },
+    },
+    ...options,
+  });
+
+  test("one sentence says what merged and what waits, and the page rests on the present", async () => {
+    const app = await openDay("usual", null);
+    await app.waitFor("id:home-factory");
+    expect(said(app)).toContain("Today: 3 of your merges observed. Nothing waits for you.");
+    expect(app.texts()).toContain("Now");
+    // At rest, the line of words is the newest record.
+    expect(app.texts("id:home-factory-caption").join(" ")).toContain("15:10");
+    expect(app.shows("id:home-waits")).toBe(false);
+    for (const word of ["Coverage", "Missing", "source", "GitHub", "record"]) expect(said(app)).not.toContain(word);
+  });
+
+  test("a press plays the day to its end, and every mark goes to its own moment", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    await app.press("id:home-factory-play");
+    await app.clock!.runFor(1_000);
+    expect(app.texts()).not.toContain("Now");
+    expect(app.shows("id:home-factory-caption")).toBe(true);
+    await app.clock!.runFor(30_000);
+    expect(app.texts()).toContain("Now");
+    await app.press(`id:home-moment-${FIRST}:101:check_failed:101-4`);
+    expect(app.shows("id:home-factory-caption >> text:repo-harness #101 failed its checks")).toBe(true);
+    expect(app.shows("id:home-factory-caption >> text:10:04")).toBe(true);
+  });
+
+  test("a failed check has a mark at its time, and a review without a time has none", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    expect(app.shows(`id:home-moment-${FIRST}:101:check_failed:101-4`)).toBe(true);
+    expect(app.shows(`id:home-moment-${SECOND}:102:review_returned:102-6`)).toBe(false);
+  });
+
+  test("nothing plays by itself", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    await app.clock!.runFor(5_000);
+    expect(app.texts()).toContain("Now");
+  });
+
+  test("an empty morning shows the last day with a record, named as such, and today is one press away", async () => {
+    const app = await openDay("quiet", YESTERDAY);
+    await sees(app, "Yesterday: 3 of yours merged. Nothing seen yet today. Nothing waits for you.");
+    expect(app.texts()).toContain("End");
+    await app.press("id:home-day-today");
+    await sees(app, "Today: nothing seen yet. Nothing waits for you.");
+  });
+
+  test("revalidates the previous day while Home stays mounted and includes a late observed merge", async () => {
+    let reads = 0;
+    const complete = sampleDay("usual", YESTERDAY, localInstant(YESTERDAY, 23, 59), null, PROJECTS);
+    const incomplete = { ...complete, repositories: complete.repositories.map(repo => ({
+      ...repo, merges_complete: false, events: repo.events.filter(event => event.kind !== "merged" || event.pull_request !== 105),
+    })) };
+    const app = await openDay("quiet", YESTERDAY, { clock: {}, network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: { body: sampleDay("quiet", TODAY, localInstant(TODAY, 18), YESTERDAY, PROJECTS) },
+      [`${ORIGIN}/api/v1/factory/day?date=${YESTERDAY}`]: () => ({ body: reads++ === 0 ? incomplete : complete }),
+    } });
+    await sees(app, "Yesterday: at least 2 of yours merged.");
+    await app.clock!.runFor(31_000);
+    await sees(app, "Yesterday: 3 of yours merged.");
+    expect(reads).toBe(2);
+  });
+
+  test("a project that could not be read makes the count a lower bound", async () => {
+    const app = await openDay("partial", null);
+    await sees(app, "Today: at least 3 of yours merged.");
+  });
+
+  test("today says how old its oldest answer of GitHub is, and an earlier day does not", async () => {
+    const current = sampleDay("usual", TODAY, localInstant(TODAY, 18), YESTERDAY, PROJECTS);
+    // A newer answer (17:55) includes a merge after the oldest answer (17:50).
+    const first = current.repositories[0]!;
+    const pr = 999;
+    const event = { id: "later-merge", at: localInstant(TODAY, 17, 53), kind: "merged" as const, pull_request: pr, head_sha: null, source_ref: "pull_request", commit_time: null, detail: null, timed: true };
+    const body = { ...current, repositories: [{ ...first, events: [...first.events, event], pull_requests: [...first.pull_requests, { number: pr, title: "Later merge", issues: [] }] }, ...current.repositories.slice(1)] };
+    const app = await openDay("usual", YESTERDAY, { network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: { body },
+      [`${ORIGIN}/api/v1/factory/day?date=${YESTERDAY}`]: { body: sampleDay("usual", YESTERDAY, localInstant(YESTERDAY, 23, 59), null, PROJECTS) },
+    } });
+    await app.waitFor("id:home-day-read");
+    expect(app.texts("id:home-day-read")).toEqual(["Oldest update 17:50"]);
+    await sees(app, "Today: 4 of your merges observed.");
+    await app.press("id:home-day-earlier");
+    await sees(app, "Yesterday: 3 of yours merged.");
+    expect(app.shows("id:home-day-read")).toBe(false);
+  });
+
+  test("a service that stops answering leaves the last picture with its time, and not as the present", async () => {
+    let answers = true;
+    const body = sampleDay("usual", TODAY, localInstant(TODAY, 18), null, PROJECTS);
+    const app = await openDay("usual", null, { clock: {}, network: {
+      [`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]: () => (answers ? { body } : { status: 503, body: { error: { code: "x", message: "x", next_action: "x" } } }),
+    } });
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:home-factory-clock")).toEqual(["Now"]);
+    answers = false;
+    await app.clock!.runFor(31_000);
+    await app.waitFor("text:The local service does not answer. This is 18:00.");
+    expect(app.texts("id:home-factory-clock")).toEqual(["18:00"]);
+    answers = true;
+    await app.clock!.runFor(31_000);
+    await app.waitUntil(() => app.texts("id:home-factory-clock")[0] === "Now");
+  });
+
+  test("a day that cannot be read says so and shows no picture of a quiet factory", async () => {
+    const app = await openHome(() => ok(NONE), { network: {} });
+    await app.waitFor("id:home-factory-unread");
+    expect(app.shows("id:home-factory")).toBe(false);
+  });
+
+  test("a press on a building opens the conversation with the PM of its project", async () => {
+    const app = await openDay("quiet", null);
+    await app.waitFor("id:home-factory-picture");
+    const size = app.layout("id:home-factory-picture")!;
+    const layout = campusLayout(2, new Map());
+    const { scale, tx, ty } = campusTransform(size.width, size.height, layout, 1, { x: 0, y: 0 });
+    const building = layout.factories[1]!;
+    await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
+    await app.waitFor(`text:pm:${SECOND}`);
+  });
+
+  test("a press on a building during the replay names the moment too", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    await app.press(`id:home-moment-${FIRST}:101:check_failed:101-4`);
+    const size = app.layout("id:home-factory-picture")!;
+    const layout = campusLayout(2, new Map());
+    const { scale, tx, ty } = campusTransform(size.width, size.height, layout, 1, { x: 0, y: 0 });
+    const building = layout.factories[1]!;
+    await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
+    await app.waitFor(`text:replay:${SECOND}:10`);
+  });
+
+  test("one button pauses and continues, and another goes back to now", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:home-factory-play")).toEqual(["Play the day"]);
+    expect(app.shows("id:home-factory-rest")).toBe(false);
+    await app.press("id:home-factory-play");
+    await app.clock!.runFor(5_000);
+    expect(app.texts("id:home-factory-play")).toEqual(["Pause"]);
+    await app.press("id:home-factory-play");
+    expect(app.texts("id:home-factory-play")).toEqual(["Continue"]);
+    const paused = app.texts("id:home-factory-clock");
+    await app.clock!.runFor(3_000);
+    expect(app.texts("id:home-factory-clock")).toEqual(paused);
+    await app.press("id:home-factory-play");
+    await app.clock!.runFor(2_000);
+    expect(app.texts("id:home-factory-clock")).not.toEqual(paused);
+    await app.press("id:home-factory-rest");
+    expect(app.texts("id:home-factory-clock")).toEqual(["Now"]);
+    expect(app.texts("id:home-factory-play")).toEqual(["Play the day"]);
+  });
+
+  test("the line of words has its own place and never covers the picture", async () => {
+    for (const width of [920, 1280]) {
+      const app = await openDay("usual", null, { width, height: 700 });
+      await app.waitFor("id:home-factory-caption");
+      const picture = app.layout("id:home-factory-picture")!, words = app.layout("id:home-factory-caption")!;
+      expect(words.y).toBeGreaterThanOrEqual(picture.y + picture.height);
+    }
+  });
+
+  test("the day adds one read of the local service, and none for each project", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    await app.clock!.runFor(65_000);
+    const paths = new Set(app.requests().map(request => request.url).filter(url => url.includes("/api/v1/")));
+    expect([...paths]).toEqual([`${ORIGIN}/api/v1/factory/day?date=${TODAY}`]);
+  });
+
+  test("the page with every step stays one press away", async () => {
+    const app = await openDay("usual", null);
+    await app.waitFor("id:home-factory");
+    await app.press("id:home-open-replay");
+    await app.waitFor("text:#board/replay");
   });
 });

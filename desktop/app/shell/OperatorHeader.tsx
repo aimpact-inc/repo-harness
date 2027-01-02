@@ -20,7 +20,6 @@ import { RepositoryList } from "./RepositoryList";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
-  chat: "nav.chat",
   pm: "nav.pm",
   board: "nav.board",
   docs: "nav.docs",
@@ -92,7 +91,7 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly host:
           }}
         />
       </Popover>
-      <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+      <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={name => openFolder.create(name, props.store.openProjectPm)} />
       <OpenRepositoryDialog flow={openFolder} />
     </>
   );

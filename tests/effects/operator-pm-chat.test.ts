@@ -71,7 +71,7 @@ const health = (kind: 'git' | 'github', reason: string | null = null) => ({ kind
 function activity(id: string, github: string | null = null): DevActivitySnapshotV2 {
   const pull = (number: number, title: string, state: 'open' | 'merged'): DevActivityPullRequest => ({
     number, title, url: `https://github.com/owner/repo/pull/${number}`, state, is_draft: false, base_branch: 'main', merge_state: 'BLOCKED',
-    ci: state === 'open' ? 'failure' : null, review: state === 'open' ? 'changes_requested' : 'none', updated_at: '2026-12-31T00:00:00Z',
+    ci: state === 'open' ? 'failure' : null, ci_at: null, review: state === 'open' ? 'changes_requested' : 'none', updated_at: '2026-12-31T00:00:00Z',
     merged_at: state === 'merged' ? '2026-12-30T10:00:00Z' : null, closed_at: null, head_sha: null, changed_files: null,
   });
   const item = (branch: string, pull_request: DevActivityPullRequest | null) => ({
@@ -129,8 +129,7 @@ async function start(script: Script) {
     return turn;
   };
   return { id,home,harness,world,github:github.state,prompts,toolNames,turns,say,
-    direction: () => store.latest(id,{state:'ready',snapshot:{protocol:1,kind:'operator_direction',repository_id:id,collected_at:at,
-      issue:{number:41,title:'Direction',url:URL_41,updated_at:at,body:BOARD_TEXT}}}),
+    direction: () => store.local(id)!,
   };
 }
 
@@ -443,32 +442,43 @@ test('nothing goes on the board unseen, private, broken or without its report', 
   for (const input of [say('more '.repeat(5_000)), { why: 'word '.repeat(5_000) }]) expect(await refused(input)).toContain('Change less at once');
   expect(h.github.comments).toEqual([]);
 
-  // Another writer came first: the PM gets the new text and nothing is written.
+  // Somebody changed the same words on GitHub: their words stand, and the words of the PM wait for the owner.
   step = async ({ call }) => {
-    h.github.body = before.replace('The mailbox queues notices.', 'The mailbox holds notices.');
+    h.github.body = before.replace('[Manual trial]', '[Paper trial]');
     const answer = await call('change_board', { edits: [live], ...reason });
     expect(answer.text).toContain('board_changed');
-    expect(answer.text).toContain('The mailbox holds notices.');
+    expect(answer.text).toContain('[Paper trial]');
     return 'compared';
   };
   await h.say('Change it.');
   expect(h.github.comments).toEqual([]);
+  expect(h.direction()).toMatchObject({ snapshot: { local: { waiting: 0, choices: [{ kind: 'both_changed', mine: { title: 'Live trial' }, theirs: { title: 'Paper trial' } }] } } });
+  // The next turn knows about it, and a new change of the same words settles it.
+  step = async ({ call, input }) => {
+    expect(input).toContain('wait for the owner');
+    expect((await call('change_board', { ...reason, edits: [{ old_text: 'Paper trial', new_text: 'Live trial' }] })).isError).toBe(false);
+    return 'settled';
+  };
+  expect(await h.say('Use yours.')).toMatchObject({ changes: [{ report: `${URL_41}#issuecomment-1` }] });
+  expect(h.direction()).not.toMatchObject({ snapshot: { local: expect.anything() } });
 
-  // Somebody changes the board while the report is on its way: their text stays, and the report is taken back.
-  h.github.after = () => { h.github.after = null; h.github.body = h.github.body.replace('holds notices.', 'keeps notices.'); };
-  expect(await refused({})).toContain('board_changed');
+  // Somebody changes other words while the report is on its way: both changes are on the board.
+  h.github.after = () => { h.github.after = null; h.github.body = h.github.body.replace('queues notices.', 'keeps notices.'); };
+  step = async ({ call }) => { expect((await call('change_board', { ...reason, edits: [{ old_text: '[Live trial]', new_text: '[Open trial]' }] })).isError).toBe(false); return 'both'; };
+  await h.say('Call it open.');
   expect(h.github.body).toContain('The mailbox keeps notices.');
-  expect(h.github.comments.splice(0).at(-1)).toBe(`The change in ${URL_41}#issuecomment-1 did not go on the whiteboard.`);
+  expect(h.github.body).toContain('[Open trial]');
 
-  h.github.fail = 'comment';
-  expect(await refused({})).toContain('report_failed');
-  h.github.fail = 'body';
-  expect(await refused({})).toContain('write_failed');
-  expect(h.github.comments.at(-1)).toBe(`The change in ${URL_41}#issuecomment-1 did not go on the whiteboard.`);
-  expect(readBoardText(h.github.body).entries.find(entry => entry.id === 'P14')?.title).toBe('Manual trial');
+  // Somebody changes the same words then: the report is taken back.
+  const count = h.github.comments.length;
+  h.github.after = () => { h.github.after = null; h.github.body = h.github.body.replace('[Open trial]', '[Paper trial]'); };
+  step = async ({ call }) => { expect((await call('change_board', { ...reason, edits: [{ old_text: '[Open trial]', new_text: '[Live trial]' }] })).text).toContain('board_changed'); return 'no'; };
+  expect(await h.say('Call it live.')).toMatchObject({ changes: [] });
+  expect(h.github.comments.slice(count)).toEqual([expect.stringContaining('Whiteboard change'), `The change in ${URL_41}#issuecomment-${count + 1} did not go on the whiteboard.`]);
+  expect(h.github.body).toContain('[Paper trial]');
 });
 
-test('a lost report response is not a pre-effect refusal; a verified lost PATCH response is resolved', async () => {
+test('without an answer of GitHub a change stays on the board here, and its report is never posted twice', async () => {
   let step: Script = () => '';
   const h = await start(turn => step(turn));
   const env = { ...process.env, HOME: h.home, REPO_HARNESS_HOME: h.harness };
@@ -476,25 +486,42 @@ test('a lost report response is not a pre-effect refusal; a verified lost PATCH 
   const refusal = await h.say('Check only.') as PmChatTurnV1;
   expect(readPmToolEffects(h.id, refusal.turn_id, env)).toEqual({ kind: 'none' });
   expect(h.github.comments).toHaveLength(0);
-  const input = { edits: [live], ...reason };
   h.github.fail = 'comment_after_effect';
-  step = async ({ call }) => {
-    expect((await call('change_board', input)).text).toContain('effect_status');
-    expect((await call('change_board', input)).text).toContain('reconcile_required');
-    return 'Unknown.';
-  };
-  const lost = await h.say('Change it.') as PmChatTurnV1;
-  expect(lost.effect_status).toBe('unknown');
-  expect(lost.state).toBe('failed');
-  expect(h.github.comments).toHaveLength(1);
-  expect(readPmToolEffects(h.id, lost.turn_id, env)).toEqual({ kind: 'unknown', references: [] });
+  step = async ({ call }) => { expect(JSON.parse((await call('change_board', { edits: [live], ...reason })).text)).toMatchObject({ changed: true, sent: false, report: URL_41, effect_status: 'unknown' }); return 'Saved.'; };
+  const saved = await h.say('Change it.') as PmChatTurnV1;
+  expect(saved).toMatchObject({ state: 'failed', effect_status: 'unknown', changes: [{ report: URL_41, entries: [{ id: 'P14' }] }] });
+  expect(readPmToolEffects(h.id, saved.turn_id, env)).toEqual({ kind: 'unknown', references: [URL_41] });
   expect(readFileSync(operatorAuditPath(env), 'utf8')).not.toContain(live.new_text);
-  expect(readPmToolEffects(h.id,lost.turn_id,env)).toEqual({kind:'unknown',references:[]});
+  expect(h.direction()).toMatchObject({ snapshot: { issue: { body: expect.stringContaining('[Live trial]') }, local: { waiting: 1 } } });
+  // GitHub answers again: the comment that it has is found by its mark.
   h.github.fail = 'body_after_effect';
-  step = async ({ call }) => { expect((await call('change_board', input)).isError).toBe(false); return 'Verified.'; };
-  const verified = await h.say('Read the board and change it.') as PmChatTurnV1;
-  expect(verified.effect_status).toBeUndefined();
-  expect(readPmToolEffects(h.id, verified.turn_id, env)).toEqual({ kind: 'resolved', references: [`${URL_41}#issuecomment-2`] });
+  h.github.extra = argv => (argv[1]!.includes('/issues/41/comments?') ? { count: 1, found: [`${URL_41}#issuecomment-1`] } : null);
+  step = () => 'Looked.';
+  await h.say('Look again.');
+  expect(h.github.comments).toHaveLength(1);
+  expect(h.github.body).toContain('[Live trial]');
+  expect(h.direction()).not.toMatchObject({ snapshot: { local: expect.anything() } });
+});
+
+test('a body submission without an answer remains unknown in the native PM audit and is not replayed on later turns', async () => {
+  let step: Script = () => '';
+  const h = await start(turn => step(turn));
+  h.github.fail = 'body';
+  step = async ({ call }) => {
+    expect(JSON.parse((await call('change_board', { edits: [live], ...reason })).text)).toMatchObject({ changed: true, sent: false, effect_status: 'unknown', report: URL_41 });
+    return 'Saved locally, GitHub submission unknown.';
+  };
+  const turn = await h.say('Change it.');
+  const env = { ...process.env, HOME: h.home, REPO_HARNESS_HOME: h.harness };
+  expect(turn).toMatchObject({ state: 'failed', effect_status: 'unknown' });
+  expect(readPmToolEffects(h.id, turn.turn_id, env)).toEqual({ kind: 'unknown', references: [URL_41] });
+  expect(h.github.argv.filter(argv => argv.includes('PATCH'))).toHaveLength(1);
+  h.github.fail = null;
+  step = () => 'Looked.';
+  await h.say('Look again.');
+  expect(h.github.argv.filter(argv => argv.includes('PATCH'))).toHaveLength(1);
+  expect(h.github.body).toContain('[Manual trial]');
+  expect(h.direction()).toMatchObject({ snapshot: { local: { waiting: 1, choices: [{ kind: 'body_not_answered' }] } } });
 });
 
 test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {

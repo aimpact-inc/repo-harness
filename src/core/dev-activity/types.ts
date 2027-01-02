@@ -53,6 +53,8 @@ export interface DevActivityPullRequest {
   merge_state: string;
   /** Collected for open PRs only; null for merged and closed PRs. */
   ci: DevActivityCiState | null;
+  /** When `ci` became true by the clock of GitHub; null when GitHub gave no time for it. */
+  ci_at: string | null;
   review: DevActivityReviewState;
   updated_at: string;
   merged_at: string | null;

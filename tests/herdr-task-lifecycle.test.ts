@@ -135,7 +135,7 @@ test('closing task sessions keeps identity, pending-request and process-group cl
   writeFileSync(join(fixture, '.git/info/exclude'), '.ai/harness/runs/\n');
   const stubbornFile = join(fixture, 'stubborn.mjs');
   writeFileSync(stubbornFile, "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});process.send?.('ready');setInterval(()=>{},1000);");
-  const execCommand = `trap '' HUP; trap 'exec ${process.execPath} "${stubbornFile}"' TERM; while :; do sleep 0.2; done`;
+  const execCommand = `trap '' HUP; trap 'exec ${process.execPath} "${stubbornFile}"' TERM; printf ready > "$1"; while :; do sleep 0.2; done`;
   const providerPath = join(fixture, 'provider.mjs');
   writeFileSync(providerPath, `
 import { writeFileSync } from 'node:fs';
@@ -144,8 +144,13 @@ const [role, fixture] = process.argv.slice(2);
 const ready = fixture + '/' + role + '.ready';
 const stubbornCode = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});process.send?.('ready');setInterval(()=>{},1000)";
 const stubborn = ['-e', stubbornCode];
-if (role === 'grouped') writeFileSync(ready + '.child', String(spawn(process.execPath, stubborn, { stdio: 'ignore' }).pid));
-if (role === 'exec-member') writeFileSync(ready + '.child', String(spawn('/bin/sh', ['-c', ${JSON.stringify(execCommand)}], { stdio: 'ignore' }).pid));
+if (role === 'grouped') {
+  const child=spawn(process.execPath, stubborn, { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  writeFileSync(ready + '.child', String(child.pid));
+  await new Promise(resolve => child.once('message', resolve));
+  child.disconnect();
+}
+if (role === 'exec-member') writeFileSync(ready + '.child', String(spawn('/bin/sh', ['-c', ${JSON.stringify(execCommand)}, 'fixture', ready + '.trap'], { stdio: 'ignore' }).pid));
 if (role === 'late-child') process.on('SIGHUP', () => {
   const child = spawn(process.execPath, stubborn, { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   writeFileSync(ready + '.child', String(child.pid));
@@ -260,16 +265,33 @@ setInterval(() => {}, 1000);
     const lostIntent = api.readSessionArtifact<{ intent_id: string }>(join(lost.dir, 'intent.json'));
     expect(JSON.parse(hc(['ls', '--json', '--all', '--label', `${RH_LABEL.request}=${lostIntent.intent_id}`])).terminals).toEqual([]);
 
-    // Process groups: the leader's TERM-resisting child and the exec'd member are ended with the group.
+    // Core 0.1.23 deliberately spares a POSIX child that ignores hangup.
+    // RH may observe that survivor but never signals its process group.
+    // A task cannot release its closeout marker until the survivor is gone.
     const grouped = await startAgent('grouped');
     const groupedChild = Number(readFileSync(join(fixture, 'grouped.ready.child'), 'utf8'));
     expect(run('ps', ['-p', String(groupedChild), '-o', 'pgid='], fixture, env)).toBe(String(grouped.pid));
-    expect(await api.cancelTaskAgent(fixture, spec.task, 'grouped')).toEqual({ status: 'closed', pids: [] });
-    expect([live(grouped.pid), live(groupedChild), gone(grouped.terminalId)]).toEqual([false, false, true]);
+    let releases = 0;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await api.closeTaskAgent(fixture, spec.task, 'grouped', () => { releases++; })).toEqual({ status: 'cleanup_pending', pids: [groupedChild], reason: 'provider_group_alive' });
+      expect([live(grouped.pid), live(groupedChild), gone(grouped.terminalId), existsSync(join(grouped.dir, 'closed.json')), releases]).toEqual([false, true, true, false, 0]);
+    }
+    // Only the isolated fixture owner disposes its synthetic stubborn child.
+    process.kill(groupedChild, 'SIGKILL');
+    await until(() => {
+      const state = spawnSync('ps', ['-o', 'stat=', '-p', String(groupedChild)], { encoding: 'utf8' }).stdout.trim();
+      return state === '' || state.startsWith('Z');
+    });
+    expect(await api.closeTaskAgent(fixture, spec.task, 'grouped', () => { releases++; })).toEqual({ status: 'closed', pids: [] });
+    expect(releases).toBe(1);
     const execMember = await startAgent('exec-member');
     const execChild = Number(readFileSync(join(fixture, 'exec-member.ready.child'), 'utf8'));
-    expect(await api.cancelTaskAgent(fixture, spec.task, 'exec-member')).toEqual({ status: 'closed', pids: [] });
-    expect(live(execChild)).toBe(false);
+    await until(() => existsSync(join(fixture, 'exec-member.ready.trap')));
+    const remaining = await api.cancelTaskAgent(fixture, spec.task, 'exec-member');
+    expect(remaining).toMatchObject({ status: 'cleanup_pending', reason: 'provider_group_alive' });
+    expect(remaining.pids).toContain(execChild);
+    expect(live(execChild)).toBe(true);
+    expect(existsSync(join(execMember.dir, 'closed.json'))).toBe(false);
     // A child born on hangup outlives the leader; cleanup reports it and sends no signal.
     const late = await startAgent('late-child');
     const lateResult = await api.cancelTaskAgent(fixture, spec.task, 'late-child');
