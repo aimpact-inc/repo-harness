@@ -10,7 +10,7 @@ export function boundedHookDiagnostic(text: string): string {
 }
 
 /**
- * The architecture notice at SessionStart, `inbox` and Stop. An unselected
+ * The architecture notice at SessionStart. An unselected
  * plugin gives no notice and no diagnostic. Any other missing provider, an
  * unreadable selection included, gives no notice and one visible diagnostic.
  */
