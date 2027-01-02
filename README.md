@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#quick-start)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#supported-hosts)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -21,13 +21,15 @@
 
 https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
+*The video and illustrations show the product concept, including planned agent integrations. The support table below lists the currently implemented hosts.*
+
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and all six agents picture the same carrot" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and the agents picture the same carrot" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.en.svg" alt="Users show you what is right. Bring back what they say, and the product grows that way: the leaves lean toward users who stand in the sun" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.en.svg" alt="Agents do the trial and error. You look at one picture, agents read the million tokens: under the ground, six agents cut the roots that lead nowhere" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.en.svg" alt="Agents do the trial and error. You look at one picture, agents read the million tokens: under the ground, agents cut the roots that lead nowhere" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.en.svg" alt="Better with every use. Deep roots make it grow well: with each round of feedback the carrot has a deeper root and fuller leaves" width="100%">
 
@@ -135,8 +137,6 @@ hosted service of its own.
 | **Codex** | Yes | Yes | User-level hooks and skills. Approve the hooks with `/hooks` |
 | **Antigravity** | Yes | As backup | User-level hooks and skills, after `rh install --target antigravity` |
 | **Pi** | Yes | Yes | The Repo Harness package for Pi |
-| **DeepSeek Harness** | Supported | | |
-| **Grok** | Supported | | |
 
 The app shows the agents and models that it finds and that can act as the PM. Each
 agent keeps its own permissions and sign-in. Repo Harness does not change them.

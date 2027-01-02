@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#hızlı-başlangıç)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#desteklenen-ajanlar)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#desteklenen-ajanlar)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -21,13 +21,15 @@
 
 https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
+*Video ve çizimler, planlanan ajan entegrasyonları da dahil olmak üzere ürün konseptini gösterir. Aşağıdaki tabloda şu anda uygulanmış ana uygulamalar listelenir.*
+
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.tr.svg" alt="Ham bir fikirden insanların gerçekten ihtiyaç duyduğu ürüne: toprağın altındaki karalama önce taslağa, sonra kullanıcıların sevdiği büyük bir havuca dönüşür" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.tr.svg" alt="Siz yalnızca fikri getirin. Şartname yazmayın, ajanlar ne istediğinizi yine de anlar: bir tohum ekilir, altı ajan da aynı havucu düşünür" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.tr.svg" alt="Siz yalnızca fikri getirin. Şartname yazmayın, ajanlar ne istediğinizi yine de anlar: bir tohum ekilir, ajanlar da aynı havucu düşünür" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.tr.svg" alt="Doğruyu kullanıcılar gösterir. Söylediklerini getirin, ürün o yöne büyüsün: yapraklar güneşte duran kullanıcılara uzanır" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.tr.svg" alt="Deneme yanılma ajanların işi. Siz tek resme bakın, milyon token’ı ajanlar okusun: altı ajan toprağın altında boşa giden kökleri keser" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.tr.svg" alt="Deneme yanılma ajanların işi. Siz tek resme bakın, milyon token’ı ajanlar okusun: ajanlar toprağın altında boşa giden kökleri keser" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.tr.svg" alt="Kullandıkça daha iyi. Kökü derin olan iyi büyür: her geri bildirimde kök derinleşir, yapraklar gürleşir" width="100%">
 
@@ -110,8 +112,6 @@ Sürümler, canlı ortama dağıtımlar, parolalar ve anahtarlar sizde kalır. A
 | **Codex** | Evet | Evet | Kullanıcı düzeyinde hook ve skill’ler. Hook’ları `/hooks` ile onaylayın |
 | **Antigravity** | Evet | Yedek olarak | `rh install --target antigravity` sonrasında kullanıcı düzeyinde hook ve skill’ler |
 | **Pi** | Evet | Evet | Pi için Repo Harness paketi |
-| **DeepSeek Harness** | Destekleniyor | | |
-| **Grok** | Destekleniyor | | |
 
 Uygulama, bulduğu ve PM olabilecek ajan ve modelleri gösterir. Her ajan kendi izinlerini ve oturumunu korur. Repo Harness bunları değiştirmez.
 
