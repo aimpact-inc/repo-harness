@@ -329,7 +329,7 @@ Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.t
 
 One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
 
-- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. The PM of a project that waits stands at the owner's door, and not in its own yard.
+- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. During the replay it opens the line of that project at the same moment. The PM of a project that waits stands at the owner's door, and not in its own yard.
 - **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
 - **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
 - **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
