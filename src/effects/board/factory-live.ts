@@ -57,8 +57,10 @@ export function projectFactoryWorkers(
 /** These identities live only within one snapshot, never across polling cycles. */
 function pathIdentity(path: string): string {
   const value = lstatSync(path, { bigint: true });
+  // A filesystem can immediately allocate the same inode to a recreated directory.
+  // Include creation/change metadata so an old snapshot cannot authorize a new path.
   return value.isDirectory() && !value.isSymbolicLink()
-    ? `directory:${value.dev}:${value.ino}`
+    ? `directory:${value.dev}:${value.ino}:${value.birthtimeNs}:${value.ctimeNs}`
     : `entry:${value.dev}:${value.ino}:${value.ctimeNs}:${value.mtimeNs}:${value.size}`;
 }
 const hasCommonPointer = (common: string): boolean => lstatSync(join(common, 'commondir'), { throwIfNoEntry: false }) !== undefined;

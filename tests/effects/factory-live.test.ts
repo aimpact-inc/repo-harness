@@ -74,7 +74,7 @@ test.skipIf(process.platform === 'win32')('one scoped hc snapshot closes the str
 });
 
 for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(`Factory PM observation follows the registered checkout configuration without provider reads (separate git-dir=${separate})`, async () => {
-  const { realpathSync, mkdirSync } = await import('node:fs');
+  const { realpathSync, mkdirSync, renameSync } = await import('node:fs');
   const { gitExecFileSync } = await import('../../src/effects/git/runner');
   const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
   const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
@@ -119,6 +119,16 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
     expect(setRepoHarnessAccessMode(path, 'read_only', { env }).registered).toBe(true);
     expect(projectFactoryHome(store, bbs, null, env, proof, at).repositories[0]!.pm.state).toBe('unobserved');
     expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    // Keep the former root allocated to make replacement deterministic even on filesystems
+    // that do not recycle inode numbers immediately. A same pathname is not an identity.
+    const beforeRebind = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
+    const former = join(home, 'former-project');
+    renameSync(path, former);
+    gitExecFileSync(['init', '-q', path], { env });
+    expect(projectFactoryHome(store, bbs, null, env, beforeRebind, at).repositories[0]!.pm.state).toBe('unobserved');
+    rmSync(path, { recursive: true, force: true });
+    renameSync(former, path);
+    expect((await read()).state).toBe('queued');
     const beforeDeletion = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
     rmSync(path, { recursive: true, force: true });
     expect(projectFactoryHome(store, bbs, null, env, beforeDeletion, at).repositories[0]!.pm.state).toBe('unobserved');
