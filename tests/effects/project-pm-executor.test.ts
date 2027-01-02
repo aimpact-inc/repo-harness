@@ -17,6 +17,7 @@ import { decodePmGoalInput, goalFingerprint } from '../../src/core/board/pm-goal
 import { pinNote, replaceGoal } from '../../src/core/operator/whiteboard-edit';
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import { LEGACY_PM_RECOVERY_PROMPT, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, type PmWorkInput } from '../../src/core/board/mailbox';
+import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
@@ -528,10 +529,15 @@ test.skipIf(process.platform === 'win32')('an audited exact no-op can distill no
 test.skipIf(process.platform === 'win32')('an exact same binding can recover a pre-write board drift with an audited no-op', async () => {
   const f = await fixture();
   try {
+    // The owner writes the goal on the page while the PM works on the text before it.
+    const page = createWhiteboardStore({ env: f.env, run_process: f.run, read_github: () => 'example/pm' });
     const result = await f.executor(async brain => {
       expect(brain.before_submit?.()).toBe(true);
       const noop = { ...input, edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox queues notices.' }] };
-      f.world.body = replaceGoal(BOARD_TEXT, 'A changed but unrelated goal.', `${repo}/issues/41#issuecomment-99`);
+      const shown = page.local(f.registration);
+      expect(shown?.state).toBe('ready');
+      if (shown?.state === 'ready') expect(await page.change(f.registration, shown.snapshot.issue.body, report => replaceGoal(shown.snapshot.issue.body, 'A changed but unrelated goal.', report),
+        { why: 'The owner edited the goal.', decided_by: 'owner', affects: 'nothing' })).toMatchObject({ ok: true });
       expect(await call(brain, 'change_board', noop)).toMatchObject({ isError: true });
       expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
       expect(JSON.parse(await call(brain, 'change_board', noop) as string)).toEqual({ changed: false, reason: 'same' });
@@ -565,10 +571,10 @@ test.skipIf(process.platform === 'win32')('submitted unknown effect and Stop aft
     const f = await fixture();
     const stop = new AbortController();
     try {
-      if (unknownWrite) f.world.waitForReport = async () => { throw new Error('fixture report response lost'); };
       const result = await f.executor(async brain => {
         expect(brain.before_submit?.()).toBe(true);
-        if (unknownWrite) await call(brain, 'change_board', input);
+        // GitHub gives no answer to a new issue, so nobody knows whether it has it.
+        if (unknownWrite) await call(brain, 'create_issue', { title: 'Keep notices', body: 'Goal: keep notices.' });
         else {
           await call(brain, 'change_board', { ...input, edits: [{ old_text: 'not an entry', new_text: 'Owner decision' }] });
           stop.abort();
@@ -925,7 +931,7 @@ test.skipIf(process.platform === 'win32')('a verified due note can move into the
 });
 
 
-test.skipIf(process.platform === 'win32')('a stopped durable PM attempt waits for an already submitted report to settle or withdraw', async () => {
+test.skipIf(process.platform === 'win32')('a stopped durable PM attempt waits until the change that it made has settled', async () => {
   const f = await fixture();
   const reached = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -950,10 +956,10 @@ test.skipIf(process.platform === 'win32')('a stopped durable PM attempt waits fo
     release.resolve();
     expect(await executing).toMatchObject({state:'unknown',cleanup:'confirmed',reason:'native_stopped_after_submission'});
     await pending;
-    // Stop revokes current scope for any next step. The report was submitted,
-    // so the store completes the compensation rather than silently abandoning it.
-    expect(f.world.body).toContain('The mailbox queues notices.');
-    expect(f.world.comments).toEqual([expect.stringContaining('Whiteboard change'),expect.stringContaining('did not go on the whiteboard')]);
+    // Stop revokes current scope for any next step. The change was on the board of this machine before it,
+    // so GitHub gets the change that the report names.
+    expect(f.world.body).toContain('The mailbox keeps notices.');
+    expect(f.world.comments).toEqual([expect.stringContaining('Whiteboard change')]);
   } finally { release.resolve(); f.close(); }
 });
 

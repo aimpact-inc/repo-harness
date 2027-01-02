@@ -293,4 +293,12 @@ test('the route serves the tree and names a missing one', async () => {
   missing = true;
   const answer = await fetch(url);
   expect([answer.status, (await answer.json() as { error: { code: string } }).error.code]).toEqual([404, 'tree_missing']);
+  // The next start shows the last tree at once, and keeps it while GitHub does not answer.
+  const offline = startFeatureTreeCollector({ env, read_github: () => 'owner/repo', run_process: async () => ({ ok: false, code: 'failed' }) });
+  cleanups.push(() => offline.close());
+  const last = collector.read(id);
+  expect(last.state).toBe('ready');
+  expect(offline.read(id)).toEqual(last);
+  await offline.settled();
+  expect(offline.read(id)).toEqual(last);
 });
