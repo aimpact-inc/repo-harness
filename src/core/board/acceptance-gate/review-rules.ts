@@ -203,8 +203,8 @@ export interface Round3DualFixCheckContextV1 {
 
 /** Resolved carry context of a PR head (failing rows and ordered fix hops). */
 export interface CarriedPassContextV1 {
-  readonly source_round: 1 | 2 | null;
-  readonly target_round: 2 | 3 | null;
+  readonly source_round: 1 | 2 | 3 | 4 | 5 | null;
+  readonly target_round: 2 | 3 | 4 | 5 | null;
   readonly subject_sha: string | null;
   readonly rows: readonly AcceptanceRowV1[];
   readonly fail_rows: readonly AcceptanceRowV1[];
@@ -351,7 +351,37 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
   // Round-1 carry source: 1-hop R1 -> R2, or 2-hop R1 -> R2 -> R3 when round 2 only re-ran and failed the failing role.
   const round1 = rows.filter(item => item.row.round === 1);
   const subjects1 = [...new Set(round1.filter(item => hasAnsweredPass(round1, item.row)).map(item => item.row.subject_sha))];
-  if (subjects1.length !== 1) return NO_CARRY_CONTEXT;
+  if (subjects1.length !== 1) {
+    // Zero-FAIL clean-rebase carry: when all claimed rows have zero unresolved FAILs,
+    // allow prior PASS rows from the newest prior subject to carry to read.head_sha
+    // (still gated by confinedCarriedPasses requiring an observed, non-I1/I2/I3/credentials delta).
+    const hasUnresolvedFail = rows.some(item => item.row.verdict === 'FAIL' && !resolvedFail(item.record, item.row, dispositions));
+    if (hasUnresolvedFail) return NO_CARRY_CONTEXT;
+    const priorPasses = rows.filter(item => item.row.subject_sha !== read.head_sha && item.row.verdict === 'PASS');
+    if (priorPasses.length === 0) return NO_CARRY_CONTEXT;
+    const latestBySubject = new Map<string, string>();
+    for (const item of priorPasses) {
+      const existing = latestBySubject.get(item.row.subject_sha);
+      if (existing === undefined || item.record.created_at > existing) {
+        latestBySubject.set(item.row.subject_sha, item.record.created_at);
+      }
+    }
+    const shaPrev = [...latestBySubject.entries()].sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0))[0]![0];
+    const carriedClean = priorPasses
+      .filter(item => item.row.subject_sha === shaPrev && !hasRoleOnSubject(read.head_sha, item.row))
+      .map(item => item.row);
+    if (carriedClean.length === 0) return NO_CARRY_CONTEXT;
+    const maxSourceRound = Math.min(5, Math.max(1, ...carriedClean.map(row => row.round))) as 1 | 2 | 3 | 4 | 5;
+    const targetRound = (maxSourceRound < 5 ? maxSourceRound + 1 : 5) as 2 | 3 | 4 | 5;
+    return Object.freeze({
+      source_round: maxSourceRound,
+      target_round: targetRound,
+      subject_sha: shaPrev,
+      rows: Object.freeze(carriedClean),
+      fail_rows: Object.freeze([]),
+      hops: Object.freeze([Object.freeze({ from: shaPrev, to: read.head_sha })]),
+    });
+  }
   const sha1 = subjects1[0]!;
   if (sha1 === read.head_sha) return NO_CARRY_CONTEXT;
   const r1FailRows = round1.filter(item => item.row.subject_sha === sha1 && item.row.verdict === 'FAIL');
@@ -544,7 +574,7 @@ export function acceptance(
     if (read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
     const claimedHead = claimedRows(read, head);
     if (rule !== 'none') {
-      if (claimedHead.some(row => row.round > 3)) return { status: 'not_accepted' };
+      if (claimedHead.some(row => row.round > 5)) return { status: 'not_accepted' };
       if (claimedHead.some(row => row.round === 3)) {
         const r3HeadPasses = claimedHead.filter(row => row.round === 3 && row.verdict === 'PASS');
         const r3Seats = new Set(
