@@ -846,6 +846,20 @@ needs:
             record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
             record_path: docs/evidence/20270102-environment-code.md
             kind: automated-test
+          - scenario: scenario-1
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: scenario-3
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 24bcb266eb8857ef9a60d05e9f6222c9db2f0aaf
+            tested_commit: b4973cca1581fcfc967a27bba81aca6d42e3d26a
+            record_commit: 31483453224bf41353a93cedf42cb7736dbd46de
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
         excludes:
           - "另写一套管理终端的后台，终端仍由 herdr-core 管"
           - "代码编辑器"
