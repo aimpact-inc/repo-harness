@@ -20,11 +20,11 @@ Inspects repository state and executes explicit initialization or migration plan
 
 ## Refresh Hints
 
-- `bun run test:files tests/migration-script.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`
+- `bun run test:files tests/cli/adoption-plan.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`
 - `bun src/cli/index.ts init --repo . --dry-run`
 <!-- END CAPABILITY CONTEXT -->
 
-<!-- BEGIN ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.inspection-migration" rendererVersion="archcontext.agent-context-renderer/v2" outputDigest="sha256:46d7a892c7cd80b791a6ddcaa752788994a61299402def786c0fef70129c8fa0" -->
+<!-- BEGIN ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.inspection-migration" rendererVersion="archcontext.agent-context-renderer/v2" outputDigest="sha256:255df54237bfac460e70b4b26980b8b42c341709c6bd9c8a7aad9e7dc5ec9b47" -->
 # Agent Context: Inspection And Migration
 
 - id: `capability.workflow-engine.inspection-migration`
@@ -32,6 +32,6 @@ Inspects repository state and executes explicit initialization or migration plan
 - summary: Inspects repository state and executes explicit initialization or migration plans.
 - source.include: `references/tech-stacks.md`, `scripts/inspect-project-state.ts`, `scripts/init-project.sh`, `scripts/lib/**`, `scripts/AGENTS.md`, `scripts/CLAUDE.md`
 - extensions.lspProfile: `typescript-lsp`
-- extensions.verification: `bun run test:files tests/migration-script.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`, `bun src/cli/index.ts init --repo . --dry-run`
-- extensions digest: sha256:92583c5ca14f4a93ec7d676c5f2f13ed6ce2c72ae5834f1ac63d32a9247cd8cf
+- extensions.verification: `bun run test:files tests/cli/adoption-plan.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`, `bun src/cli/index.ts init --repo . --dry-run`
+- extensions digest: sha256:6bd507ca404873618e47c0d0014ab424b90a4e009786f2dc8f43b7d00cf711f7
 <!-- END ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.inspection-migration" -->
