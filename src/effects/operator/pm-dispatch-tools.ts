@@ -6,7 +6,7 @@ import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/boar
 import { CLAIM_HEADER, issueClaim, protocolComments, isObservedLocalWriteComment, type BoardCommentPageV1 } from '../../core/board/source';
 import { ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
-import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
+import { isReviewSeat, isWorkerSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
 import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
@@ -361,12 +361,18 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     try { receipt = JSON.parse(run.stdout); } catch { receipt = null; }
     const decoded = isRecord(receipt) && receipt.kind === 'repo-harness.dispatch-result' && typeof receipt.text === 'string' && Array.isArray(receipt.started) ? receipt : null;
     const display = decoded === null ? said(run) : String(decoded.text).trim();
-    if (!run.ok || !new RegExp(`^#${number} started on `, 'mu').test(display)) throw new Refusal('not_started', `The instruction is on the issue: ${url}\n${display}`);
-    // The CLI returns claim_url from runDispatch only when startup completed. No need to infer it from a seat's name.
-    const started = decoded?.started as readonly unknown[] | undefined;
-    if (started?.length === 1 && isRecord(started[0]) && started[0].issue === number && typeof started[0].seat === 'string'
-      && typeof started[0].claim_url === 'string' && started[0].claim_url.startsWith(`${itemUrl('issues', number)}#issuecomment-`)) {
-      context.runtime_observed(started[0].claim_url);
+    // The runtime may already have started a worker. Only the CLI's typed, exact worker claim
+    // can settle that operational effect; human-readable output never provides this proof.
+    if (run.not_submitted === true) return { dispatch_state: 'not_started', instruction: url, rh: display };
+    const started = decoded?.started;
+    const claim = Array.isArray(started) && started.length === 1 ? started[0] : null;
+    const prefix = `${itemUrl('issues', number)}#issuecomment-`;
+    if (!run.ok || !isRecord(claim) || claim.issue !== number || typeof claim.seat !== 'string' || !isWorkerSeat(claim.seat)
+      || typeof claim.claim_url !== 'string' || !claim.claim_url.startsWith(prefix)
+      || !/^[1-9][0-9]*$/u.test(claim.claim_url.slice(prefix.length)) || !context.runtime_observed(claim.claim_url)) {
+      // The instruction is a known separate write. Leave runtime_pending unresolved so the shared
+      // tool audit records unknown, and prevents another invocation of this exact dispatch.
+      return { dispatch_state: 'unknown', instruction: url, detail: 'Worker start was not confirmed by an exact claim receipt. Read the actual issue and worker before retrying.', rh_unverified: display };
     }
     context.acted({ kind: 'dispatched', number, url, text: instruction, parent, issues: [] });
     return { started: number, instruction: url, rh: display };
