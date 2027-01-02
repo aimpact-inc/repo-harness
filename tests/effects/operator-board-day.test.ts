@@ -69,6 +69,26 @@ describe('the Line of one day', () => {
     expect(dayLine(value, 6)).toMatchObject([{ agent: null }]);
   });
 
+  test('late events of a replaced head cannot end or restart current activity or replace its maker', () => {
+    const B = 'b'.repeat(40);
+    const event = (hour: number, kind: DayEventV1['kind'], head_sha: string, detail: string | null = null): DayEventV1 => ({
+      id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail,
+    });
+    const value = { ...day([pull(1)]), events: [
+      event(6, 'commit_observed', A), event(7, 'work_started', A, 'codex'),
+      event(8, 'commit_observed', B), event(9, 'work_started', B, 'claude'),
+      event(10, 'check_started', B), event(11, 'check_passed', A),
+      event(12, 'check_passed', B), event(13, 'check_started', A),
+      event(14, 'review_started', B, 'pi'), event(15, 'review_returned', A, 'grok'),
+      event(16, 'review_passed', B, 'pi'), event(17, 'review_started', A, 'grok'),
+      event(18, 'work_started', A, 'grok'),
+    ] };
+    expect(line(value, at(11))).toMatchObject([{ stage: 'test', activity: { name: 'testing', since: at(10) }, maker: 'claude' }]);
+    expect(line(value, at(13))).toMatchObject([{ stage: 'test', activity: null, maker: 'claude' }]);
+    expect(line(value, at(15))).toMatchObject([{ stage: 'review', agent: 'pi', activity: { name: 'reviewing', since: at(14) }, maker: 'claude' }]);
+    expect(line(value, at(18))).toMatchObject([{ stage: 'review', agent: 'pi', activity: null, maker: 'claude' }]);
+  });
+
   test('the worker stays with the card, and an activity ends with the next record of its kind', () => {
     const event = (hour: number, kind: DayEventV1['kind'], head_sha: string | null, detail: string | null = null): DayEventV1 => ({
       id: `${hour}:${kind}`, at: at(hour), kind, pull_request: 1, source_ref: `${hour}`, head_sha, commit_time: null, detail,

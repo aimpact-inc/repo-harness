@@ -1,14 +1,12 @@
-import { dayCardsWithAgent, type BoardDayV1, type DayCardV1, type DayEventKind } from './day';
+import { dayCardsWithAgent, type BoardDayV1, type DayCardV1 } from './day';
 
 export const LINE_STAGES = ['build', 'test', 'review', 'merged'] as const;
 export type LineStage = (typeof LINE_STAGES)[number];
 
 /** What a record says is under way; the next record of that kind ends it. */
 export type LineActivity = 'working' | 'testing' | 'reviewing';
-const ACTIVITY: Readonly<Record<'build' | 'test' | 'review', { readonly kinds: readonly DayEventKind[]; readonly start: DayEventKind; readonly name: LineActivity }>> = {
-  build: { kinds: ['work_started', 'commit_observed', 'opened'], start: 'work_started', name: 'working' },
-  test: { kinds: ['check_started', 'check_failed', 'check_passed'], start: 'check_started', name: 'testing' },
-  review: { kinds: ['review_started', 'review_returned', 'review_passed'], start: 'review_started', name: 'reviewing' },
+const ACTIVITY: Readonly<Record<'build' | 'test' | 'review', LineActivity>> = {
+  build: 'working', test: 'testing', review: 'reviewing',
 };
 
 export interface LineCard extends DayCardV1 {
@@ -41,18 +39,17 @@ export function dayLine(day: Pick<BoardDayV1, 'events' | 'pull_requests'>, count
   const last = events.at(-1);
   if (last === undefined) return [];
   const pulls = new Map(day.pull_requests.map(pr => [pr.number, pr]));
-  return dayCardsWithAgent(events, last.at).flatMap(({ agentEvent, ...card }): LineCard[] => {
+  return dayCardsWithAgent(events, last.at).flatMap(({ agentEvent, activityEvent, makerEvent, ...card }): LineCard[] => {
     const pr = pulls.get(card.pull_request);
     if (pr === undefined || card.stage === 'closed') return [];
     const own = events.filter(event => event.pull_request === card.pull_request);
     const rule = card.stage === 'merged' ? null : ACTIVITY[card.stage];
-    const latest = rule === null ? undefined : own.filter(event => rule.kinds.includes(event.kind)).at(-1);
     return [{
       ...card, stage: card.stage, title: pr.title, issues: pr.issues,
       checks: card.blocked === 'check_failed' ? own.find(event => event.id === card.blocked_by)?.detail ?? null : null,
       agent: agentEvent?.detail ?? null,
-      maker: own.filter(event => event.kind === 'work_started').at(-1)?.detail ?? null,
-      activity: rule !== null && latest?.kind === rule.start ? { name: rule.name, since: latest.at } : null,
+      maker: makerEvent?.detail ?? null,
+      activity: rule !== null && activityEvent !== null ? { name: rule, since: activityEvent.at } : null,
     }];
   }).sort((a, b) => Number(b.blocked !== null) - Number(a.blocked !== null) || Date.parse(b.since) - Date.parse(a.since) || b.pull_request - a.pull_request);
 }

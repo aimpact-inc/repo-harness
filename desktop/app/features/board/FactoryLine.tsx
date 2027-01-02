@@ -120,7 +120,7 @@ function LineCardView(props: {
   const who = () => {
     const { name, reviews } = cast();
     if (name === null) return props.card.stage === "merged" ? "" : t("line.agent.unknown");
-    return reviews ? t("line.agent.review", { name }) : name;
+    return reviews ? t("line.agent.review", { name }) : t("line.agent.maker", { name });
   };
   const age = () => ageWords(props.card.since, Math.max(props.now, Date.parse(props.card.since)));
   return (
@@ -220,6 +220,16 @@ export function FactoryLine(props: {
     };
   });
   const play = createPlayback(timeline);
+  // The latest record is not a live worker heartbeat. Age its activity with the local clock,
+  // without moving the recorded cursor or asking GitHub for another observation.
+  const wall = signal(Date.now());
+  effect(() => {
+    if (props.campus || date() !== null || !play.atEnd() || lifecycle() === "background") return;
+    untracked(() => wall.set(Date.now()));
+    const timer = setInterval(() => wall.set(Date.now()), MINUTE);
+    return () => clearInterval(timer);
+  });
+  const activityAt = computed(() => date() === null && play.atEnd() ? Math.max(play.at(), wall()) : play.at());
   const enter = (id: string, pr?: number) => {
     selected.set(id);
     full.set(false);
@@ -448,7 +458,7 @@ export function FactoryLine(props: {
                         <LineCardView
                           card={place().card}
                           now={ageNow()}
-                          at={play.at()}
+                          at={activityAt()}
                           age={play.age(Date.parse(place().card.since))}
                           followed={followed()}
                           wide={wide()}

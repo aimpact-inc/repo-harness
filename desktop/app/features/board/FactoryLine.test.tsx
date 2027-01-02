@@ -273,6 +273,17 @@ describe("recorded replay from Home", () => {
     for (const art of ["3-claude-working", "4-claude-reviewing", "5-codex-idle", "6-pi-testing", "7-grok-stuck", "8-cat-idle", "9-dsh-idle"]) expect(app.shows(`id:line-art-${art}`)).toBe(true);
   });
 
+  test("latest activity expires on the local clock without moving the recorded cursor", async () => {
+    const launches = [{ kind: "worker", receipt: "w", issues: [], at: at(10, 1), seat: "A", model: null, runtime: "claude", pull_request: 1 }] as const;
+    const { app } = await openLine(() => ok(day(at(12), [pull(1)], launches)));
+    await replay(app);
+    await app.waitFor("id:line-art-1-claude-working");
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+    await app.wait(61_000);
+    expect(app.shows("id:line-art-1-claude-idle")).toBe(true);
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+  });
+
   test("the pictures move only while the window is open and motion is wanted", async () => {
     const launches = [{ kind: "worker", receipt: "w", issues: [], at: at(11), seat: "A", model: null, runtime: "claude", pull_request: 1 }] as const;
     const art = "id:line-art-1-claude-working";
