@@ -55,7 +55,7 @@ if [ "$stage fetch failed" = "${row.scenario}" ] || [ "${row.scenario}" = "provi
     const closed: string[] = [];
     const terminal = {
       address: 't1', name: null, agent: 'claude', state: 'live', status: 'done', status_kind: null, status_msg: null,
-      status_ms: null, turn: 1, cwd: root, foreground_cwd: root, where: null, agent_pid: null, labels: { seat: 'worker-opus-high', pr: '21' },
+      status_ms: null, turn: 1, cwd: root, foreground_cwd: root, where: null, labels: { seat: 'worker-opus-high', pr: '21' },
     } as const;
     const closeout = runBoardCloseout({
       repo_root: root, pr: pr.number, gh_bin: provider, caller_terminal: null, fail_closed_on_ignored: true,

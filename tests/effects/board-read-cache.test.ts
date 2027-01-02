@@ -31,8 +31,8 @@ const unchanged = { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stde
 
 const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
 const host: BoardHostPortsV1 = {
-  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
-  childProcessCounts: unavailable, closeTerminal: unavailable,
+  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable,
+  closeTerminal: unavailable,
 };
 
 function residentGh(root: string) {

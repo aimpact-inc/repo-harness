@@ -28,7 +28,7 @@ function board(issues: readonly number[], parent = 10000): BoardV1 {
     protocol: BOARD_PROTOCOL, kind: BOARD_KIND, observed_at: now, repository: 'org/repo', default_branch: 'main',
     acceptance_merge: 'unknown', parent: issue(parent), plan: { status: 'absent', truncated: false }, merge_hold: { status: 'none' },
     items: issues.map(issue), pull_requests: [], path_owners: { status: 'observed', owners: [] },
-    execution: { status: 'unavailable', reason: privateText }, seat_liveness: { status: 'unavailable', reason: privateText },
+    execution: { status: 'unavailable', reason: privateText },
     daily_run: { status: 'unavailable', reason: privateText },
     tooling: { hc: { status: 'unavailable', reason: privateText }, herdr_app: { status: 'not_pinned' } },
   };

@@ -115,7 +115,6 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     pull_requests: Object.freeze(pullRequests),
     path_owners: input.path_owners,
     execution: input.execution,
-    seat_liveness: input.seat_liveness,
     daily_run: daily,
     tooling: input.tooling,
     ...(decisions.length === 0 ? {} : { decisions }),

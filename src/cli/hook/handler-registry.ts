@@ -1,4 +1,3 @@
-import { isAbsolute } from 'node:path';
 import { WORKTREE_SECTION } from './session-context';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
 import { runStopHandler } from './stop-handler';
@@ -9,13 +8,10 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString } from './hook-input';
-import { isRecord } from '../../core/evidence/is-record';
-import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
-import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, seatLaunchModel } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_HARNESS_ENV } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerHarness, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
-import { recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
@@ -53,7 +49,7 @@ function bindSeatSession(context: HookHandlerContext): MailboxClientResponse | n
   });
 }
 
-function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null, identity: SeatResetIdentity | null): string {
+function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null): string {
   if (context.identity.host === 'codex' && binding?.ok === false) return 'repo-harness: mailbox session not recorded\n';
   const mailboxDiagnostic = binding?.ok === false ? `repo-harness: mailbox session not recorded: ${binding.error}\n` : '';
   const transcriptPath = payloadString(context.payload, 'transcript_path');
@@ -66,21 +62,7 @@ function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClie
       return `repo-harness: agy review session not recorded\n${mailboxDiagnostic}`;
     }
   }
-  const source = payloadString(context.payload, 'source');
-  if (identity === null || !isSeatSessionSource(source)) return mailboxDiagnostic;
-  try {
-    const host: SeatSessionHost = context.identity.host === 'antigravity' || context.identity.host === 'pi' || context.identity.host === 'codex'
-      ? context.identity.host : 'claude';
-    if (transcriptPath !== '') {
-      if (host === 'codex' && (!isAbsolute(transcriptPath) || /\p{Cc}/u.test(transcriptPath))) return 'repo-harness: seat session not recorded\n';
-      const launch = host === 'codex' ? { model: null, effort: null } : seatLaunchModel(context.env);
-      recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...launch }, context.now);
-    }
-    return mailboxDiagnostic;
-  } catch (error) {
-    if (context.identity.host === 'codex') return 'repo-harness: seat session not recorded\n';
-    return `repo-harness: seat session not recorded: ${(error as Error).message}\n${mailboxDiagnostic}`;
-  }
+  return mailboxDiagnostic;
 }
 
 function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool[] | null {
@@ -89,21 +71,6 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
   return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
 }
 
-
-function sessionSeat(context: HookHandlerContext, binding: MailboxClientResponse | null): SeatResetIdentity | null {
-  if (context.identity.host !== 'codex') return seatResetIdentity(context.env);
-  // Codex clears the launch labels. A nested startup can bind successfully but receive the parent's session id.
-  if (!binding?.ok || !isRecord(binding.result)) return null;
-  const { assignment } = binding.result;
-  const seat = context.env[SEAT_ENV];
-  const repository = context.env[SEAT_REPOSITORY_ENV];
-  if (!isRecord(assignment) || assignment.role !== 'orchestrator' || assignment.thread_id !== ORCHESTRATOR_THREAD_ID
-    || assignment.session_id !== context.identity.sessionId
-    || typeof assignment.repository_id !== 'string' || !/^[1-9][0-9]*$/u.test(assignment.repository_id)
-    || (seat !== undefined && seat !== assignment.role)
-    || (repository !== undefined && repository !== assignment.repository_id)) return null;
-  return { seat: assignment.role, repository: assignment.repository_id };
-}
 
 function antigravitySeatBrief(context: HookHandlerContext): SessionContextSection | null {
   const seatValue = context.env[SEAT_ENV];
@@ -132,8 +99,7 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const binding = bindSeatSession(context);
-  const identity = sessionSeat(context, binding);
-  const seatDiagnostic = seatSessionDiagnostic(context, binding, identity);
+  const seatDiagnostic = seatSessionDiagnostic(context, binding);
   const sections: SessionContextSection[] = [WORKTREE_SECTION];
   const seatBrief = antigravitySeatBrief(context);
   if (seatBrief) sections.push(seatBrief);

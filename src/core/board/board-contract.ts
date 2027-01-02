@@ -113,7 +113,7 @@ export interface SeatSubstitution {
  * It is a read model. GitHub and hc stay the authorities; the board keeps
  * their observation time and never writes back.
  */
-export const BOARD_PROTOCOL = 19 as const;
+export const BOARD_PROTOCOL = 20 as const;
 export const BOARD_KIND = 'repo-harness.board' as const;
 
 export type BoardPlanV1 =
@@ -248,38 +248,13 @@ export interface BoardSeatTerminalReadV1 {
   readonly foreground_is_shell?: boolean;
   /** The Herdr.app `where` label; null when no Herdr.app pane shows the terminal. */
   readonly where: string | null;
-  /** The agent's pid: hc's foreground process, else the terminal program (a seat argv can wrap the agent in a login shell); null when hc reports neither. Only the liveness probe reads it. */
-  readonly agent_pid: number | null;
   /** The mailbox lease of this terminal, separate from its pane status. Absent when the host read has no slot reader. */
   readonly execution_slot?: ExecutionSlotState;
   readonly labels: { readonly seat?: string; readonly issue?: string; readonly pr?: string; readonly parent?: string };
 }
 
 /** A read terminal with its branch in place of its directory and no pid: the board carries no machine-local path or process id (ADR-0002). */
-export type BoardSeatTerminalInputV1 = Omit<BoardSeatTerminalReadV1, 'cwd' | 'foreground_cwd' | 'foreground_is_shell' | 'agent_pid'> & { readonly branch: string | null };
-
-/**
- * One liveness probe of a seat that has worked past the stalled bound or a monitored seat that reports no status.
- * `status_ms` is the start of the working status or null for an unreported seat. A22 compares probes of the same status and turn
- * using the progress fingerprint `(screen_hash, child_pids_digest, transcript_bytes)`.
- * `screen_hash` is the digest of the screen tail and is null when that tail is empty or unavailable. A working seat can report
- * the tail as incomplete.
- */
-export interface BoardSeatProbeV1 {
-  readonly address: string;
-  readonly status_ms: number | null;
-  readonly turn: number;
-  readonly children: number;
-  readonly screen_hash: string | null;
-  /** SHA-256 hex digest of sorted direct child PIDs of the seat's agent process; null when child PIDs were not observed. */
-  readonly child_pids_digest: string | null;
-  /** Observed transcript size in bytes for the orchestrator seat, or null when it is unavailable or the seat is another one. */
-  readonly transcript_bytes: number | null;
-}
-
-export type BoardSeatLivenessV1 =
-  | { readonly status: 'observed'; readonly probes: readonly BoardSeatProbeV1[] }
-  | { readonly status: 'unavailable'; readonly reason: string };
+export type BoardSeatTerminalInputV1 = Omit<BoardSeatTerminalReadV1, 'cwd' | 'foreground_cwd' | 'foreground_is_shell'> & { readonly branch: string | null };
 
 /**
  * The host reads that the board needs, as a core contract. The terminal host
@@ -301,14 +276,6 @@ export interface BoardHostPortsV1 {
   readonly closeoutTerminals: BoardHostPortsV1['seatTerminals'];
   /** The installed hc client version, `x.y.z`. */
   readonly hcVersion: () => { readonly status: 'observed'; readonly version: string } | { readonly status: 'unavailable'; readonly reason: string };
-  /** `hc read --lines <lines>` of a seat terminal that the caller resolved from `seatTerminals`, for the liveness probe. */
-  readonly seatRead: (address: string, lines: number) =>
-    | { readonly status: 'observed'; readonly text: string; readonly complete: boolean; readonly why: string | null }
-    | { readonly status: 'unavailable'; readonly reason: string };
-  /** The number of child processes (and direct child PIDs) of each process with children, from one process table read; unavailable where no `ps` runs. */
-  readonly childProcessCounts: () =>
-    | { readonly status: 'observed'; readonly counts: ReadonlyMap<number, number>; readonly child_pids?: ReadonlyMap<number, readonly number[]> }
-    | { readonly status: 'unavailable'; readonly reason: string };
   /** `hc kill`, then `hc rm`, of a seat terminal that the post-merge closeout resolved from `closeoutTerminals` (#2005). */
   readonly closeTerminal: (address: string) =>
     | { readonly status: 'closed' }
@@ -375,8 +342,6 @@ export interface BoardV1 {
   readonly pull_requests: readonly BoardPullRequestV1[];
   readonly path_owners: BoardPathOwnersV1;
   readonly execution: BoardExecutionV1;
-  /** A22 compares probes of working and unreported task seats with the board read before. */
-  readonly seat_liveness: BoardSeatLivenessV1;
   readonly daily_run: BoardDailyRunV1;
   readonly tooling: BoardToolingV1;
   readonly decisions?: readonly DecisionCommentV1[];
@@ -414,7 +379,6 @@ export interface BoardInputV1 {
   readonly required_contexts: ReadonlyMap<string, BoardRequiredContextsV1>;
   readonly path_owners: BoardPathOwnersV1;
   readonly execution: BoardExecutionV1;
-  readonly seat_liveness: BoardSeatLivenessV1;
   readonly daily_run: BoardDailyRunInputV1;
   readonly tooling: BoardToolingV1;
   /** Complete thread reads when the short window cannot establish a visible merge hold. */

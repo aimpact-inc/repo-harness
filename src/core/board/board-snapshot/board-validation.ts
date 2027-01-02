@@ -46,18 +46,6 @@ function isOpenQuestions(value: unknown): boolean {
     && value.questions.every((question: unknown) => isBoardRecord(question) && typeof question.url === 'string' && isTime(question.created_at));
 }
 
-const SHA256_HEX = /^[0-9a-f]{64}$/u;
-
-function isSeatLiveness(value: unknown): boolean {
-  if (!isBoardRecord(value)) return false;
-  if (value.status === 'unavailable') return typeof value.reason === 'string';
-  return value.status === 'observed' && Array.isArray(value.probes) && value.probes.every((probe: unknown) => isBoardRecord(probe) && typeof probe.address === 'string'
-    && (probe.status_ms === null || Number.isSafeInteger(probe.status_ms)) && Number.isSafeInteger(probe.turn) && Number.isSafeInteger(probe.children) && (probe.children as number) >= 0
-    && (probe.screen_hash === null || (typeof probe.screen_hash === 'string' && SHA256_HEX.test(probe.screen_hash)))
-    && (probe.child_pids_digest === null || (typeof probe.child_pids_digest === 'string' && SHA256_HEX.test(probe.child_pids_digest)))
-    && (probe.transcript_bytes === null || (Number.isSafeInteger(probe.transcript_bytes) && (probe.transcript_bytes as number) >= 0)));
-}
-
 function isDecisionComment(value: unknown): boolean {
   if (!isBoardRecord(value) || Array.isArray(value)) return false;
   if (!isNonEmptyString(value.url) || !isTime(value.created_at)) return false;
@@ -107,7 +95,6 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
     && typeof board.repository === 'string'
     && board.parent.repository.toLowerCase() !== board.repository.toLowerCase();
   if (!isMergeHold(board.merge_hold, true, crossRepoParent)) throw new Error('invalid board merge_hold');
-  if (!isSeatLiveness(board.seat_liveness)) throw new Error('invalid board seat_liveness');
   const decisions: unknown = board.decisions;
   if (decisions !== undefined && (!Array.isArray(decisions) || decisions.length === 0 || !decisions.every(isDecisionComment))) {
     throw new Error('invalid board decisions');

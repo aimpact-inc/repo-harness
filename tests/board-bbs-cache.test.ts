@@ -68,7 +68,7 @@ function observation(observer: BbsObserver, size: number, overrides: Partial<Bbs
     protocol: BOARD_PROTOCOL, kind: BOARD_KIND, observed_at: '2026-12-20T01:00:00.000Z', repository: 'example/one',
     default_branch: 'main', acceptance_merge: 'unknown', parent: issue(PARENT), plan: { status: 'absent', truncated: false },
     merge_hold: { status: 'none' }, items: numbers(size).map(issue), pull_requests: [],
-    path_owners: { status: 'observed', owners: [] }, execution: unavailable, seat_liveness: unavailable, daily_run: unavailable,
+    path_owners: { status: 'observed', owners: [] }, execution: unavailable, daily_run: unavailable,
     tooling: { hc: unavailable, herdr_app: { status: 'not_pinned' } },
   };
   return {

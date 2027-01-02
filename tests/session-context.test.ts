@@ -7,9 +7,10 @@ import { tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
-import { SEAT_MAILBOX_KEY_ENV, seatSessionPath } from "../src/core/board/seats-dispatch/seat-reset";
+import { SEAT_MAILBOX_KEY_ENV } from "../src/core/board/seats-dispatch/seat-reset";
 import { historicalOrchestratorAddress } from "./helpers/mailbox-service-fixture";
 import * as mailbox from "../src/effects/board/mailbox-client";
+import { MailboxStore } from "../src/effects/board/mailbox-store";
 import * as seatKey from "../src/effects/seat-mailbox-key";
 import { MailboxDaemon, seedHistoricalAssignment } from "./helpers/mailbox-service-fixture";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
@@ -115,7 +116,7 @@ describe("SessionStart host envelope", () => {
     } finally { f.cleanup(); }
   });
 
-  test("a cleared or new Claude reset seat session writes the new-session signal; resume and compact write nothing (#1972, #2625, #3797)", () => {
+  test("historical Claude SessionStart never creates or overwrites the retired local session record", () => {
     const f = fixture("session-seat-signal");
     const bin = join(f.home, "bin");
     mkdirSync(bin, { recursive: true });
@@ -130,22 +131,17 @@ describe("SessionStart host envelope", () => {
       env: { ...process.env, HOME: f.home, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
     });
     try {
-      start("resume");
-      expect(existsSync(signal)).toBe(false);
-      start("clear");
-      // The record holds the launch model of the seat env (#2633).
-      expect(JSON.parse(readFileSync(signal, "utf8"))).toEqual({ session_id: "s-1", transcript_path: "/x/new.jsonl", source: "clear", started_at: now.toISOString(), model: "fable", effort: "high", host: "claude" });
-      start("compact");
-      expect(JSON.parse(readFileSync(signal, "utf8")).source).toBe("clear");
-      expect(start("startup").diagnostics ?? "").toBe("");
-      expect(JSON.parse(readFileSync(signal, "utf8")).source).toBe("startup");
-      // A seat directory that is a regular file: one diagnostic line, and the context does not change.
-      const written = start("startup");
-      rmSync(dirname(signal), { recursive: true });
-      writeFileSync(dirname(signal), "");
-      const failed = start("startup");
-      expect([failed.exitCode, failed.sessionContexts, failed.systemMessage]).toEqual([0, written.sessionContexts, written.systemMessage]);
-      expect(failed.diagnostics).toMatch(/^repo-harness: seat session not recorded: EEXIST[^\n]*\n$/u);
+      for (const source of ["resume", "clear", "compact", "startup"]) {
+        const result = start(source);
+        expect(result.exitCode).toBe(0);
+        expect(existsSync(signal)).toBe(false);
+      }
+      mkdirSync(dirname(signal), { recursive: true, mode: 0o700 });
+      writeFileSync(signal, "historical exact bytes");
+      for (const source of ["clear", "startup"]) {
+        expect(start(source).exitCode).toBe(0);
+        expect(readFileSync(signal, "utf8")).toBe("historical exact bytes");
+      }
     } finally {
       rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
       f.cleanup();
@@ -331,7 +327,7 @@ describe("orchestrator card", () => {
   const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
   const address=historicalOrchestratorAddress(repository);
   const assignment = { ...address, assignment_id: "a1", session_id: "card" };
-  const sessionPath = seatSessionPath({ seat: "orchestrator", repository });
+  const sessionPath = join("/tmp/repo-harness-seats", repository, "orchestrator", "session.json");
   const bytes = (text: string) => Buffer.byteLength(text, "utf-8");
   const noticeSection = (length: number) => ({ id: "architecture-debt", priority: 2, mandatory: true, content: "n".repeat(length), source: "rh arch debt --json" });
 
@@ -348,9 +344,9 @@ describe("orchestrator card", () => {
     }).sessionContexts!;
   }
 
-  /** Use the historical SQLite assignment and Codex hook env in place of the retired orchestrator launch. */
+  /** Use a real Worker SQLite assignment and native Codex hook environment. */
   function codexHook(f: Fixture, daemon: MailboxDaemon) {
-    const { key } = seedHistoricalAssignment(daemon.paths.databasePath, { ...address, hc_address: "t1" });
+    const { key } = seedHistoricalAssignment(daemon.paths.databasePath, { repository_id: repository, role: "worker", thread_id: "issue:45", hc_address: "t1" });
     return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(process.execPath, [
       HOOK_ENTRY, "SessionStart", "--route", "default",
     ], {
@@ -386,7 +382,7 @@ describe("orchestrator card", () => {
     }
   });
 
-  test("no orchestrator card is injected, and Codex still records the bound session on startup", async () => {
+  test("no coordinator card or local diagnostic record is created, and native Codex Worker bind remains", async () => {
     const f = fixture("session-card");
     const daemon = new MailboxDaemon(f.home);
     try {
@@ -394,7 +390,6 @@ describe("orchestrator card", () => {
       const runCodex = codexHook(f, daemon);
       const id = "019b3804-1a01-7830-b520-7db00cf1fe3d";
       const rollout = join(f.home, ".codex/sessions/2026/01/01", `rollout-2026-01-01T00-00-00-${id}.jsonl`);
-      const before = Date.now();
       for (const host of HOSTS) {
         const agy = host === "antigravity";
         const result = host === "codex" ? runCodex(id, "startup", rollout) : spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
@@ -411,17 +406,17 @@ describe("orchestrator card", () => {
         expect(context, host).toBe(`${WORKTREE}${rest}`);
         expect(context, host).not.toContain("[OrchestratorCard]");
       }
-      const record = JSON.parse(readFileSync(sessionPath, "utf8"));
-      expect(record).toEqual({ host: "codex", source: "startup", session_id: id, transcript_path: rollout,
-        started_at: expect.any(String), model: null, effort: null });
-      expect(Date.parse(record.started_at)).toBeGreaterThanOrEqual(before);
-      expect(Date.parse(record.started_at)).toBeLessThanOrEqual(Date.now());
-      if (process.platform !== "win32") expect(lstatSync(sessionPath).mode & 0o777).toBe(0o600);
+      expect(existsSync(sessionPath)).toBe(false);
+      // Active Worker binding is consumed from Supervisor, never a local diagnostic file.
+      const store = new MailboxStore(daemon.paths.databasePath);
+      try {
+        expect(store.findActiveAssignment(repository, "issue:45", "worker")?.session_id).toBe(id);
+      } finally { store.close(); }
       const nested = runCodex("child", "startup", join(f.home, "child.jsonl"));
       expect(nested.status, nested.stderr).toBe(0);
       expect(sessionStartContextOf(nested).split("\n")).toEqual([WORKTREE]);
       expect(sessionStartContextOf(runCodex(id, "resume"))).not.toContain("[OrchestratorCard]");
-      expect(JSON.parse(readFileSync(sessionPath, "utf8"))).toEqual(record);
+      expect(existsSync(sessionPath)).toBe(false);
     } finally {
       await daemon.stop();
       rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -466,7 +461,7 @@ describe("orchestrator card", () => {
     } finally { f.cleanup(); }
   });
 
-  test("Codex labels cannot replace a missing, failed or mismatched session binding", () => {
+  test("Codex keeps current native binding without producing any retired coordinator diagnostic", () => {
     const f = fixture("session-card-binding");
     try {
       const expected = ["worktree"];
@@ -488,11 +483,13 @@ describe("orchestrator card", () => {
       }
       expect(existsSync(sessionPath)).toBe(false);
       expect(ids({}, { ok: true, result: { assignment } })).toEqual(expected);
-      const saved = readFileSync(sessionPath, "utf8");
-      for (const fields of [{ role: "worker" }, { session_id: "parent" }]) {
+      expect(existsSync(sessionPath)).toBe(false);
+      mkdirSync(dirname(sessionPath), { recursive: true });
+      writeFileSync(sessionPath, "historical exact bytes");
+      for (const fields of [{ role: "worker" }, { session_id: "parent" }, {}]) {
         codexSections(f, label, { ok: true, result: { assignment: { ...assignment, ...fields } } },
           { ...payload, transcript_path: join(f.home, "foreign.jsonl") });
-        expect(readFileSync(sessionPath, "utf8")).toBe(saved);
+        expect(readFileSync(sessionPath, "utf8")).toBe("historical exact bytes");
       }
     } finally {
       rmSync(dirname(dirname(sessionPath)), { recursive: true, force: true });
@@ -500,7 +497,7 @@ describe("orchestrator card", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("Codex refuses linked session files and directories without exposing either path", async () => {
+  test.skipIf(process.platform === "win32")("retired coordinator paths including links are left untouched by native Codex start", async () => {
     const f = fixture("session-card-links");
     const daemon = new MailboxDaemon(f.home);
     const directory = dirname(sessionPath);

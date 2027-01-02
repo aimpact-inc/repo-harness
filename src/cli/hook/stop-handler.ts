@@ -1,6 +1,6 @@
 /** Stop reports WorkerMeter advisories; it never grants publication permission. */
 import { createHash } from 'crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { closeSync, fstatSync, openSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
@@ -9,15 +9,26 @@ import { payloadString, payloadValue, type HookIdentity, type HookPayload } from
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
   workerMeterDirectory, workerMeterIdentity,
-  seatResetTranscriptBytes, type WorkerMeterIdentity,
+  type WorkerMeterIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
-import { readTranscriptBytes } from "../../effects/board/seats-dispatch/seat-reset-store";
+
+/** Byte size of a readable regular Worker transcript. */
+function readTranscriptBytes(path: string): number {
+  const fd = openSync(path, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    return stat.size;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 const MIB = 1024 * 1024;
 
 /** WorkerMeter transcript watermark (16 MiB); workers do not reset. */
-export const SEAT_RESET_SOFT_WARN_BYTES = Math.floor(seatResetTranscriptBytes("claude") / 2);
+export const WORKER_METER_TRANSCRIPT_BYTES = 16 * MIB;
 
 /** Single-authority WorkerMeter soft elapsed threshold (half of the A12 no-PR ceiling = 60 min). */
 export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
@@ -334,7 +345,7 @@ function workerMeter(
     const elapsedMs = rawElapsedMs !== null && Number.isFinite(rawElapsedMs) && rawElapsedMs >= 0 ? rawElapsedMs : null;
     const transcriptBytes = readWorkerTranscriptBytes(transcript, sessionId, relaunch, env);
     const elapsedTriggered = elapsedMs !== null && elapsedMs >= WORKER_METER_ELAPSED_MS;
-    const bytesTriggered = transcriptBytes !== null && transcriptBytes >= SEAT_RESET_SOFT_WARN_BYTES;
+    const bytesTriggered = transcriptBytes !== null && transcriptBytes >= WORKER_METER_TRANSCRIPT_BYTES;
     if (!elapsedTriggered && !bytesTriggered) return { notices: [] };
     const scope = workerMarkerScope(transcript, sessionId, identity.startedAtMs);
     if (scope === null) return { notices: [] };

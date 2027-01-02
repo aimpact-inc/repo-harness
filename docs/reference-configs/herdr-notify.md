@@ -171,7 +171,7 @@ A bound Worker or reviewer reads its own repository projection with `rh board co
 
 The native Desktop app reads the cross-repository home summary only through `POST /api/v1/home/bbs` over the existing native authenticated Operator transport. The request has no query and an empty JSON object body; a request with `Origin` or `Sec-Fetch-Site` is refused with `origin_not_allowed`. The Operator holds one local, temporary, read-only summary grant from the Supervisor for registered repositories with observed BBS journals. The grant lasts at most five minutes, lives only in the Operator process, never reaches JavaScript or a seat, and ends on expiry, revocation, registration or observation change, or Operator close. Each read reauthorizes the current scope and reads the board again. Refusals use fixed text and a truthful unavailable state with no cached summary, key, path or message body.
 
-With `--repository-id`, `seats argv` sets the seat/repository and configured model and effort identifiers. The launch clears inherited seat identifiers before assigning its own. SessionStart records the host, source, transcript path, model and effort in `session.json`.
+With `--repository-id`, `seats argv` sets the seat/repository and configured model and effort identifiers. The launch clears inherited seat identifiers before assigning its own. SessionStart binds the native seat and its actual host session through the Supervisor. It no longer writes the retired coordinator `session.json`.
 
 ### Retired native coordinator
 

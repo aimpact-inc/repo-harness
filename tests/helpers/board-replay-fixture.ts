@@ -5,7 +5,6 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from './repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './board-rest-fixture';
 import { FIXED_SEATS, workerSeats } from './seat-config-fixture';
 import { itemHoldState, itemSeatUnknown, itemStage } from '../../desktop/app/features/board/board-facts';
-import { STALLED_WORKING_MS } from '../../src/core/board/attention-constants';
 import { supervisorObservationWindowMs } from '../../src/effects/board/supervisor-loop';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
@@ -16,8 +15,6 @@ import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/as
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
 import { admitAttentionWatch } from '../../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
-import { childPidsDigest } from '../../src/effects/board/board-snapshot/collect-seat-observations';
-import { recordSeatSession } from '../../src/effects/board/seats-dispatch/seat-reset-store';
 import { decodeBoard, projectBoard, seatTerminal } from '../../src/core/board/board-snapshot/board';
 import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../../src/core/board/board-contract';
 import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from '../../src/core/board/plan-block';
@@ -26,7 +23,7 @@ import type { PullRequestReadinessV2 } from '../../src/core/publication/merge-re
 import { collectPullRequestMergeReadiness } from '../../src/effects/publication/merge-readiness';
 import {
   collectBoard, collectBoardThrough,
-  seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
+  seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../../src/effects/board/collect';
 import {
   BOARD_GH_CONCURRENCY, BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError,

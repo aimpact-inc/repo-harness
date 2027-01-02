@@ -10,7 +10,6 @@ import {
   type BoardPullRequestReadV1,
 } from '../../core/board/source';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
-import { sha256Hex } from '../../core/evidence/sha256';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { collectPullRequestReadinessEvidence } from '../publication/merge-readiness';
@@ -66,16 +65,7 @@ export type BoardCollectAsyncInput = Omit<BoardCollectInput, 'gh_runner'> & { re
 
 /** Each terminal with the current branch of its directory, read with git in that directory. The directory stays here. */
 export function seatTerminalsWithBranches(terminals: readonly BoardSeatTerminalReadV1[]): readonly BoardSeatTerminalInputV1[] {
-  return terminals.map(({ cwd, foreground_cwd: _fgCwd, foreground_is_shell: _fgShell, agent_pid: _agentPid, ...terminal }) => ({ ...terminal, branch: seatBranch(cwd) }));
-}
-
-const SPINNER_FRAMES = /[\u2800-\u28FF]/gu;
-/** Elapsed-time counters such as `12s`, `1m 05s`, `2h`, `340ms` and `03:12`; they move while a stream hangs. Token counters such as `↓ 2.1k` stay. */
-const ELAPSED_COUNTERS = /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h)\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/gu;
-
-/** The hash of a seat screen without its Braille spinner frames and elapsed-time counters, which change while the agent makes no progress. */
-export function seatScreenHash(text: string): string {
-  return sha256Hex(text.replace(SPINNER_FRAMES, '').replace(ELAPSED_COUNTERS, ''));
+  return terminals.map(({ cwd, foreground_cwd: _fgCwd, foreground_is_shell: _fgShell, ...terminal }) => ({ ...terminal, branch: seatBranch(cwd) }));
 }
 
 /**
@@ -244,9 +234,7 @@ function finalizeBoard(args: {
     args.parent.repository.database_id,
     new Set(args.parent.sub_issues.map(issue => String(issue.number))),
     new Set(args.linked.map(read => String(read.number))),
-    args.observedAt,
     seatTerminalsWithBranches,
-    seatScreenHash,
   );
   return projectBoard({
     observed_at: args.observedAt,
