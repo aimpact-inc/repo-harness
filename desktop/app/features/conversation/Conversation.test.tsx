@@ -1157,7 +1157,7 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
   const { app, bodies, chooseRepository, openLink } = await openConsole({
     read: ({ repository_id }) => ok(page(repository_id!, { workers: [
-      thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("worker-message", "Worker result A")] }),
+      thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
     ] })),
   }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
   await chooseRepository(FIRST);
