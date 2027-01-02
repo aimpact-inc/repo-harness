@@ -323,7 +323,7 @@ describe("the day of the factory on Home", () => {
   test("one sentence says what merged and what waits, and the page rests on the present", async () => {
     const app = await openDay("usual", null);
     await app.waitFor("id:home-factory");
-    expect(said(app)).toContain("Today: your factory merged 3. Nothing waits for you.");
+    expect(said(app)).toContain("Today: 3 of yours merged. Nothing waits for you.");
     expect(app.texts()).toContain("Now");
     // At rest, the line of words is the newest record.
     expect(app.texts("id:home-factory-caption").join(" ")).toContain("15:10");
@@ -354,7 +354,7 @@ describe("the day of the factory on Home", () => {
 
   test("an empty morning shows the last day with a record, named as such, and today is one press away", async () => {
     const app = await openDay("quiet", YESTERDAY);
-    await sees(app, "Yesterday: your factory merged 3. Nothing seen yet today. Nothing waits for you.");
+    await sees(app, "Yesterday: 3 of yours merged. Nothing seen yet today. Nothing waits for you.");
     expect(app.texts()).toContain("End");
     await app.press("id:home-day-today");
     await sees(app, "Today: nothing seen yet. Nothing waits for you.");
@@ -362,7 +362,7 @@ describe("the day of the factory on Home", () => {
 
   test("a project that could not be read makes the count a lower bound", async () => {
     const app = await openDay("partial", null);
-    await sees(app, "Today: your factory merged at least 3.");
+    await sees(app, "Today: at least 3 of yours merged.");
   });
 
   test("a service that stops answering leaves the last picture with its time, and not as the present", async () => {

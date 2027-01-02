@@ -317,7 +317,7 @@ One sentence on top says what the day came to and how many things wait. The day 
 What the page may say:
 
 - Every movement is a record at its recorded time. A check or a review has the time at which the app saw it, because its read gives no other. A state that the app found already there has no time, so it gives no mark and no movement.
-- The count is what this app saw of the owner's own pull requests (`your factory merged 3`). It is not the work of other authors. Without an answer of GitHub that covers the shown time, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
+- The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the shown time, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
 - A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
 - A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
 - A wait shows in the replay from its recorded start. A wait without one shows only at the present.
