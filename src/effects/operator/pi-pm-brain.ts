@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,7 +50,7 @@ export class PiPmTurnObservation {
   private ended = false;
   private stopped = false;
   private last: { stop: string; text: string } | null = null;
-  constructor(private readonly request: string, private readonly context: string) {}
+  constructor(private readonly request: string, private readonly context: string, private readonly imageCount = 0) {}
   invoke(): void { this.invoked = true; }
   record(record: Record<string, unknown>): 'waiting' | 'completed' | 'unknown' {
     if (record.type === 'extension_ui_request' && ['confirm', 'select', 'input', 'editor'].includes(String(record.method))) this.stopped = true;
@@ -66,7 +66,9 @@ export class PiPmTurnObservation {
     if (record.type === 'message_end' && isRecord(record.message)) {
       const message = record.message;
       if (message.role === 'user') {
-        const content = message.content;
+        const parts = message.content;
+        const content = Array.isArray(parts) ? parts.filter(item => !isRecord(item) || item.type !== 'image') : parts;
+        if ((Array.isArray(parts) && Array.isArray(content) ? parts.length - content.length : 0) !== this.imageCount) this.stopped = true;
         const text = typeof content === 'string' ? content : Array.isArray(content) && content.every(item => isRecord(item) && item.type === 'text' && typeof item.text === 'string') ? content.map(item => (item as Record<string, unknown>).text).join('') : null;
         if (!this.invoked || this.matching || text !== this.context) this.stopped = true;
         else this.matching = true;
@@ -121,7 +123,10 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
     const { server } = served;
     const promptId = input.attempt_id;
     const stateId = randomUUID();
-    const observed = new PiPmTurnObservation(promptId, input.context);
+    const images = await Promise.all((input.images ?? []).map(async ({ path }) => ({
+      type: 'image', mimeType: Bun.file(path).type, data: (await readFile(path)).toString('base64'),
+    })));
+    const observed = new PiPmTurnObservation(promptId, input.context, images.length);
     const lines = new PiPmRpcLines();
     const state = Promise.withResolvers<Record<string, unknown> | null>();
     const finished = Promise.withResolvers<'completed' | 'unknown'>();
@@ -168,7 +173,7 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
         else if (input.before_submit !== undefined && !input.before_submit()) result = prior('pm_scope_changed');
         else {
           invoked = true; observed.invoke(); // Before writing: transport failure cannot prove non-submission.
-          send({ id: promptId, type: 'prompt', message: input.context });
+          send({ id: promptId, type: 'prompt', message: input.context, ...(images.length ? { images } : {}) });
           const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeout_ms ?? DEFAULT_TURN_MS)]);
           const outcome = await Promise.race([finished.promise, pending(deadline)]);
           result = { outcome: outcome === 'completed' ? 'completed' : 'unknown', cleanup: 'unknown', reply: publicPmText(observed.reply), reason: outcome === 'completed' ? 'native_settled' : 'native_outcome_unknown' };

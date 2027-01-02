@@ -117,17 +117,17 @@ export function recordPiEntry(source: string, env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * Each ownership store that only a release before the direct-upgrade floor (0.46.0) leaves on a host, with its writer.
+ * Each ownership store that only a release before the direct-upgrade floor (0.45.0) leaves on a host, with its writer.
  * Every entry point must refuse each one before any write (#4505).
  */
 export const PRE_FLOOR_HOSTS: Readonly<Record<string, (env: NodeJS.ProcessEnv) => void>> = {
   ...Object.fromEntries([1, 2, 3, 4].map((protocol) => [`a protocol ${protocol} install state`, (env: NodeJS.ProcessEnv) =>
     writeStore(installStateFixturePath(env), { protocol, ...versions(['architecture']), selection: ['architecture'], transaction_id: 'pre-floor',
       applied_at: '2026-09-01T00:00:00.000Z', previous: null, ...(protocol === 4 ? { pi_packages: [] } : { ownership_manifest: [] }) })])),
-  'a protocol 5 install state of 0.45.0': (env) => {
+  'a protocol 5 install state of 0.44.1': (env) => {
     recordPluginSelection(env, ['architecture']);
     const path = installStateFixturePath(env);
-    writeFileSync(path, readFileSync(path, 'utf-8').replaceAll(`"${versions([]).core.version}"`, '"0.45.0"'));
+    writeFileSync(path, readFileSync(path, 'utf-8').replaceAll(`"${versions([]).core.version}"`, '"0.44.1"'));
   },
   'a protocol 4 ledger': (env) => {
     recordPluginSelection(env, ['architecture']);

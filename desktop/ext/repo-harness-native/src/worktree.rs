@@ -214,6 +214,18 @@ pub async fn choose_editor() -> NativeActionResult {
     }
 }
 
+pub async fn choose_attachments(title: String, button_label: String) -> NativeActionResult {
+    let paths = match file_dialog().title(title).button_label(button_label).open_files().await {
+        Ok(paths) if paths.is_empty() => return NativeActionResult::cancelled(),
+        Ok(paths) => paths,
+        Err(err) => return NativeActionResult::err("open_failed", "Choose the files again.", err),
+    };
+    match serde_json::to_string(&paths) {
+        Ok(json) => NativeActionResult::success(Some(json)),
+        Err(err) => NativeActionResult::err("open_failed", "Choose files with Unicode names.", err.to_string()),
+    }
+}
+
 pub async fn choose_repository(title: String, button_label: String) -> NativeActionResult {
     match file_dialog().title(title).button_label(button_label).open_folder().await {
         Ok(Some(path)) => NativeActionResult::success(Some(path.to_string_lossy().into_owned())),

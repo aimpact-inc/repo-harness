@@ -253,6 +253,7 @@ export interface OperatorServerOptions {
   };
   /** The one durable PM client. Missing service never starts a resident host. */
   readonly pm_queue?: PmSupervisorClient;
+  readonly prepareConversation?: (signal: AbortSignal) => Promise<void>;
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -337,6 +338,7 @@ export async function startOperatorServer(
   const writeToken = createOperatorWriteToken();
   const bbsHome = createOperatorBbsHome({ env: options.env, token: writeToken, max_concurrency: maxConcurrency });
   const conversation = createOperatorConversationRoute({
+    prepareConversation: options.prepareConversation,
     env: options.env, token: writeToken, max_concurrency: maxConcurrency, timeout_ms: timeoutMs,
   });
   const readAgentRuntimes = (): AgentRuntimesCacheV1 =>

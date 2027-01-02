@@ -33,11 +33,11 @@ interface OarPmPorts {
   readonly registry: { get(id: string): RuntimePort | undefined };
   readonly capabilities: (runtime: RuntimePort, installation: AvailableInstallation) => ReturnType<OarProcessBundle['installedSessionCapabilities']>;
   readonly serve: typeof serveHostTools;
-  readonly prompt: (session: Session, context: string, options: { inputId: string; signal: AbortSignal; timeoutMs: number }) => Promise<PromptRun>;
+  readonly prompt: (session: Session, context: string, options: { inputId: string; signal: AbortSignal; timeoutMs: number; images?: PmBrainInput['images'] }) => Promise<PromptRun>;
   readonly open_ms?: number;
   readonly cleanup_ms?: number;
 }
-/** Only a user-requested native listing. No model prompt, install, or new credentials. */
+/** First open and manual connection share the native listing. No inference runs here. */
 export async function discoverPmBrainChoices(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
   sdk?: OarProcessBundle): Promise<readonly PmBrainChoice[]> {
   sdk ??= await loadOarProcessBundle();
@@ -247,7 +247,7 @@ export async function runOarPmBrain(input: PmBrainInput, ports?: OarPmPorts): Pr
         else {
           invoked = true;
           const turn = AbortSignal.any([input.signal, ask.signal, AbortSignal.timeout(input.timeout_ms ?? 15 * 60_000)]);
-          const run = await within(ports.prompt(owned, input.context, { inputId: input.attempt_id, signal: turn, timeoutMs: input.timeout_ms ?? 15 * 60_000 }), turn);
+          const run = await within(ports.prompt(owned, input.context, { images: input.images, inputId: input.attempt_id, signal: turn, timeoutMs: input.timeout_ms ?? 15 * 60_000 }), turn);
           if (run?.kind==='ended' && holds.size>0) {
             // A turn cannot complete around an outstanding approval. A verified answer callback may still be writing its durable receipt.
             if([...holds.values()].some(entry=>!entry.answering))markedAsk();

@@ -9,6 +9,7 @@ import { runOarPmBrain } from './oar-pm-brain';
 export interface PmBrainInput extends PmConfiguredBrain {
   readonly cwd: string;
   readonly context: string;
+  readonly images?: readonly { readonly path: string }[];
   readonly system_prompt: string;
   readonly attempt_id: string;
   readonly tools: readonly HostTool[];

@@ -1,5 +1,5 @@
 /** The oldest installation supported by the single install/update chain. */
-export const DIRECT_UPGRADE_FLOOR = '0.46.0';
+export const DIRECT_UPGRADE_FLOOR = '0.45.0';
 
 export function beforeUpgradeFloor(version: string): boolean {
   return Bun.semver.order(version, DIRECT_UPGRADE_FLOOR) < 0;

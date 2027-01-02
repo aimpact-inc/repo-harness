@@ -4,6 +4,7 @@ export interface PendingAdmission {
   readonly id: string;
   readonly text: string;
   readonly quotes: readonly string[];
+  readonly images?: readonly string[];
 }
 
 /** Only explicit server refusals known to prove no input admission permit changing the UUID. */

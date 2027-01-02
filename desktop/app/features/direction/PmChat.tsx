@@ -1,3 +1,4 @@
+import { OperatorHost } from "repo-harness-native";
 import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { cleanup, signal, List, Scroll, openUrl, platform, Text, View } from "nsh";
@@ -439,8 +440,21 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       ||receipt.pm_id!==current.pm_id||receipt.state!=="unknown"||receipt.settlement?.state!=="unknown")return null;
     return receipt.settlement;
   };
-  const tooLong = () => pmChatTooLong(chat.draft());
-  const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
+  const choosing = signal(false);
+  const pickerFailed = signal(false);
+  const attach = async () => {
+    choosing.set(true);
+    pickerFailed.set(false);
+    try {
+      const result = await OperatorHost.chooseAttachments(t("pm.attach"), t("pm.add"));
+      if (result.cancelled || !visible) return;
+      if (!result.ok || !result.value) { pickerFailed.set(true); return; }
+      chat.setFiles([...chat.files(), ...JSON.parse(result.value)]);
+    } catch { if (visible) pickerFailed.set(true); }
+    finally { if (visible) choosing.set(false); }
+  };
+  const tooLong = () => pmChatTooLong(chat.message());
+  const canSend = () => !choosing() && !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && chat.message() !== ""));
   const send = () => void chat.send().then((sent) => { if (sent && visible) props.onSelect?.(null); });
   const approvalCards=()=>{
     const all=chat.approvals();
@@ -527,9 +541,11 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
         {(entry) => <Turn entry={entry()} onSelect={props.onSelect} canSelectQuote={canSelectQuote} chat={chat} />}
       </List>
       <If when={chat.unread()}>
-        <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
+        <If when={!chat.needsSetup()}>
+          <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
+        </If>
         <If when={chat.repositoryId !== null && chat.view() === null}>
-          <PmConnectCard repositoryId={chat.repositoryId!} onConnected={chat.refresh} />
+          <PmConnectCard auto={chat.needsSetup()} repositoryId={chat.repositoryId!} onConnected={chat.refresh} />
         </If>
       </If>
       <Each of={chat.quotes()} key={(id) => id}>
@@ -576,6 +592,19 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       <If when={chat.pending() !== null && !chat.busy()}>
         <Text testID="pm-admission-unknown" class="text-xs text-warning-text">{t("pm.thread.admissionUnknown")}</Text>
       </If>
+      <If when={pickerFailed()}><Text class="text-xs text-danger-text">{t("pm.attachFailed")}</Text></If>
+      <Each of={chat.files()} key={path => path}>
+        {(path, index) => (
+          <View class="flex-row items-center gap-1 min-w-0">
+            <Icon name="file" class="text-muted-foreground" />
+            <Text class="flex-1 min-w-0 text-xs text-foreground line-clamp-1">{path().split(/[\\/]/).pop()}</Text>
+            <Button testID={`pm-remove-file-${index()}`} size="icon-sm" variant="ghost"
+              accessibilityLabel={t("pm.removeFile", { name: path() })}
+              disabled={chat.busy() || chat.pending() !== null}
+              onPress={() => chat.setFiles(chat.files().filter(file => file !== path()))}><Icon name="x" /></Button>
+          </View>
+        )}
+      </Each>
       <InputGroup invalid={tooLong()} disabled={chat.busy()}>
         <InputGroupTextarea
           testID="pm-input"
@@ -588,7 +617,13 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           class="min-h-16 max-h-40"
           onChange={(event) => chat.setDraft(event.value)}
         />
-        <InputGroupAddon align="block-end" class="justify-end">
+        <InputGroupAddon align="block-end" class="justify-between">
+          <Tooltip content={t("pm.attach")}>
+            <Button testID="pm-attach" variant="ghost" size="icon-sm" accessibilityLabel={t("pm.attach")}
+              disabled={choosing() || chat.busy() || chat.pending() !== null} onPress={() => void attach()}>
+              <Icon name="plus" />
+            </Button>
+          </Tooltip>
           <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t(chat.pending() !== null ? "pm.thread.retryAdmission" : "pm.send")}</Button>
         </InputGroupAddon>
       </InputGroup>

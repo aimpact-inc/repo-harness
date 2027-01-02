@@ -1,3 +1,4 @@
+import { BrandMark } from "../components/BrandMark";
 import { ARRANGEMENTS, CodeDock } from "../features/conversation/code-dock";
 import { computed, signal, Text, View, type Accessor } from "nsh";
 import { TitleBar } from "nsh/base";
@@ -111,7 +112,12 @@ export function OperatorHeader(props: OperatorHeaderProps) {
       class="border-b border-hairline bg-background items-center"
       style={{ minHeight: LAYOUT.titleBarHeight }}
     >
-      <View class="flex-row items-center pl-2" style={{ width: clusterWidth(), flexShrink: 0 }}>
+      <View class="flex-row items-center pl-2" style={{ width: props.store.code() ? Math.max(80, clusterWidth()) : clusterWidth(), flexShrink: 0 }}>
+        <If when={props.store.code() !== null}>
+          <Button testID="code-back-to-bot" variant="ghost" size="icon-sm" accessibilityLabel="Bot" onPress={() => props.store.setCode(null)}>
+            <BrandMark class="size-6" />
+          </Button>
+        </If>
         <Tooltip content={t("rail.toggle")} placement="bottom">
           <Button
             testID="nav-rail-toggle"

@@ -236,13 +236,14 @@ process.exit(r.status??1);
     expect(await read(a.id,signal())).toBeNull();
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
 
-    // Registry revocation and repurposed origins refuse before another provider call.
+    // A read-only registration keeps the display but cannot admit input.
     expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
-    expect(await read(a.id,signal())).toBeNull();
+    expect(await read(a.id,signal())).not.toBeNull();
+    expect(await verifiedPmInputScope(a.id,env,signal())).toBeNull();
     expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/beta/same-name.git'],{env});
     expect(await read(a.id,signal())).toBeNull();
-    expect(calls().length).toBe(11);
+    expect(calls().length).toBe(12);
 
     // Actual Board wake helper now uses the same read-only observation, not
     // the independently verified write scope. Seed through real admission.

@@ -559,6 +559,30 @@ describe("Sidebar", () => {
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.chat")]);
     expect(app.accessibility("id:rail-chat-t4")?.selected).toBe(true);
   });
+  test("opening an unconfigured PM selects the installed default without a settings click", async () => {
+    const revision = "sha256:" + "a".repeat(64);
+    const applied: unknown[] = [];
+    const app = await openShell(HOME_BOARD, {
+      nativeUuid: "00000000-0000-4000-8000-000000000001",
+      nativeWrite: (path, body) => {
+        if (path.endsWith("/pm-chat/read")) return { status: 503, body: JSON.stringify({ error: { code: "pm_project_unverified" } }) };
+        if (path.endsWith("/pm-configuration/read")) return { status: 200, body: JSON.stringify({
+          settings: { registration_id: FIRST, repository_id: "101", github: "owner/repo", config_revision: revision, pm_config_revision: null, pm: null },
+          choices: [{ harness: "codex", model: "local-default", preferred: true }],
+        }) };
+        if (path.endsWith("/pm-configuration/apply")) {
+          applied.push(JSON.parse(body));
+          return { status: 503, body: "{}" };
+        }
+        return null;
+      },
+    });
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitUntil(() => applied.length > 0);
+    expect(applied).toEqual([{ expected_revision: revision, brains: [{ harness: "codex", model: "local-default" }],
+      request_id: "00000000-0000-4000-8000-000000000001" }]);
+  });
+
   test("project name opens logical PM and shares the selected scope with Whiteboard; arrow only changes workers",async()=>{
     const writes:{path:string;body:Record<string,unknown>}[]=[];
     const grantCalls:string[]=[];

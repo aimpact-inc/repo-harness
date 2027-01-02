@@ -76,6 +76,11 @@ impl OperatorHost {
         worktree::choose_editor().await
     }
 
+    /// Select local images and documents for the current PM message.
+    pub async fn choose_attachments(title: String, button_label: String) -> NativeActionResult {
+        worktree::choose_attachments(title, button_label).await
+    }
+
     /// Opens a native folder picker and returns the path of the chosen repository.
     pub async fn choose_repository(title: String, button_label: String) -> NativeActionResult {
         worktree::choose_repository(title, button_label).await

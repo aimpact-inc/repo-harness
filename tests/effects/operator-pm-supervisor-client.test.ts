@@ -26,7 +26,7 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
         calls.push({ ...request });
         if (request.registration_id !== 'repo_abc') return { ok: false, error: 'pm_project_unverified' };
         if (request.op === 'pm_input_accept') {
-          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z');
+          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[], ...(request.images ? { images: request.images as string[] } : {}) }), '2027-01-01T00:00:00Z');
           return { ok: false, error: 'mailbox_client_timeout' }; // actual store committed; transport lost the receipt
         }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string | undefined) };
@@ -59,6 +59,14 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
     expect(decodePmInputReceipt({ ...receipt, state: 'completed' })).toBeNull();
     expect(decodePmThreadView({ ...view, entries: [{ ...view.entries[0]!, receipt: { ...receipt, repository_id: '202' } }] })).toBeNull();
     expect(JSON.stringify(view)).not.toContain('payload_sha256');
+    const image = { text: 'Inspect\n@"/tmp/screen shot.png"', quotes: [], images: ['/tmp/screen shot.png'] };
+    const imageId = randomUUID();
+    const attached = route.decode(image, ['repo_abc']);
+    expect((await runOperatorWrite(imageId, attached, env)).status).toBe(409);
+    expect(calls.at(-1)?.images).toEqual(image.images);
+    expect((await runOperatorWrite(imageId, attached, env)).status).toBe(202);
+    expect(calls.at(-1)?.expected_payload_sha256).toBe(sha256Prefixed(canonicalize(image)));
+    expect(() => route.decode({ ...image, images: ['/tmp/not-selected.png'] }, ['repo_abc'])).toThrow();
   } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -174,7 +182,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
         if (request.op === 'pm_input_accept') {
           accepted++;
           return { ok: true, result: store.acceptPmInput(scope, request.request_id as string,
-            canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z') };
+            canonicalize({ text: request.text as string, quotes: request.quotes as string[], ...(request.images ? { images: request.images as string[] } : {}) }), '2027-01-01T00:00:00Z') };
         }
         if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string) };

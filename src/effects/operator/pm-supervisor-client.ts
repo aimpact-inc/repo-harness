@@ -69,6 +69,7 @@ export function createPmSupervisorClient(options: {
   async function threadWithApprovals(registration:string,beforeSeq:number|null,signal?:AbortSignal,pending?:{id:string;digest:string}) {
     const result=await request({op:'pm_thread_view',registration_id:registration,before_seq:beforeSeq,include_approvals:true,
       ...(pending?{pending_status:{request_id:pending.id,expected_payload_sha256:pending.digest}}:{})},signal);
+    if (!result.ok && result.error === 'pm_project_unverified') throw refusal(result.error);
     const raw=result.ok?result.result:null;
     if(!isRecord(raw)||Object.keys(raw).sort().join()!==(pending?'approvals,pending_receipt,thread':'approvals,thread'))throw new Error('pm_thread_unavailable');
     const thread=decodePmThreadView(raw.thread), approvals=decodePmApprovalList(raw.approvals);
@@ -85,7 +86,7 @@ export function createPmSupervisorClient(options: {
     return {
       operation: 'pm_chat_message', target: `pm_chat:${registration}`, input: message as unknown as JsonValue,
       async execute(id) {
-        const result = await request({ op: 'pm_input_accept', registration_id: registration, request_id: id, text: message.text, quotes: message.quotes });
+        const result = await request({ op: 'pm_input_accept', registration_id: registration, request_id: id, ...message });
         if (!result.ok) {
           const denied = refusal(result.error);
           if (denied !== null) throw denied;

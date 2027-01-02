@@ -316,6 +316,23 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(true);
   });
 
+  test("adds local image and document references, removes one and sends the other", async () => {
+    const app = await open("./Direction.fixture.tsx", { ...OPEN, modules: {
+      "repo-harness-native": { "OperatorHost.chooseAttachments": () => ({
+        ok: true, cancelled: false, value: JSON.stringify(["/tmp/a.png", "/tmp/plan v2.pdf"]),
+      }) },
+    } });
+    await app.waitFor("id:pm-attach");
+    await app.press("id:pm-attach");
+    await app.waitFor("id:pm-remove-file-1");
+    await app.press("id:pm-remove-file-0");
+    await app.waitUntil(() => !app.shows("id:pm-remove-file-1"));
+    await app.press("id:pm-send");
+    await app.waitUntil(() => app.texts().join(" ").includes("/tmp/plan v2.pdf"));
+    expect(app.texts().join(" ")).not.toContain("a.png");
+    expect(app.shows("id:pm-remove-file-0")).toBe(false);
+  });
+
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
     const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");

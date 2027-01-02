@@ -1146,7 +1146,7 @@ test("a worker jump preserves the open conversation and its unsent message", asy
   await app.press("id:worker-to-code");
   await app.waitFor(`id:code-panel-${threadId("2")}`);
   expect(app.shows(`id:code-panel-${threadId("4")}`)).toBe(false);
-  await app.press("id:mode-bot");
+  await app.press("id:code-back-to-bot");
   await app.waitFor("id:worker-to-code");
   expect(app.value("id:conversation-input")).toBe("Keep this draft");
   expect(bodies("close")).toEqual([]);

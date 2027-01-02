@@ -226,7 +226,7 @@ export function CodeArea(props: Props) {
     <View testID="code-area" class="flex-1 min-h-0">
       <If when={available()} else={
         <View class="flex-1 items-center justify-center gap-3">
-          <Text class="text-sm text-muted-foreground">{t(props.chat.problem() ? "code.ended" :
+          <Text class="text-sm text-muted-foreground">{t(props.chat.problem() ? `conversation.problem.${props.chat.problem()!.state}` :
             !props.chat.conversation() ? "code.checking" : missing() ? "code.gone" : "code.empty")}</Text>
           <If when={props.chat.problem() !== null}>
             <Button size="sm" onPress={props.chat.reconnect}>{t("code.retry")}</Button>

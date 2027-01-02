@@ -1845,7 +1845,8 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
     }
   }, 15_000);
 
-  test('update mode moves the managed archctx link of the previous pin to the candidate pin that Bun nested under the candidate', () => {
+  test.each([false, true])('update moves a stale Bun archctx link to the bundled pin (Desktop: %s)', desktop => {
+    const executable = process.execPath;
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-managed-update-nested-'));
     const source = join(tmp, 'source');
@@ -1861,6 +1862,11 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       const topArchctx = join(globalRoot, 'node_modules', 'archctx');
       const nestedArchctx = join(globalRoot, 'node_modules', 'repo-harness', 'node_modules', 'archctx');
       const candidateManifest = readFileSync(join(topArchctx, 'package.json'), 'utf8');
+      if (desktop) {
+        mkdirSync(join(source, 'bin'), { recursive: true });
+        symlinkSync(executable, join(source, 'bin', 'bun'));
+        process.execPath = join(source, 'bin', 'bun');
+      }
       const candidateManifestCopy = join(tmp, 'archctx-candidate.json');
       writeFileSync(candidateManifestCopy, candidateManifest);
       // Parent state: the global manifest and the top-level package hold the previous pin, and the managed link points to it.
@@ -1912,6 +1918,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       expect(again.steps.find((step) => step.step === 'verify managed runtime dependencies'), JSON.stringify(again.steps.filter(step => step.status === 'failed'))).toMatchObject({ status: 'ok' });
       expect(readFileSync(bunLog, 'utf8').match(/add -g archctx@/g)).toHaveLength(1);
     } finally {
+      process.execPath = executable;
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 15_000);
@@ -2671,6 +2678,21 @@ exit 0
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('a Desktop refresh advances an unchanged protocol 5 selection from 0.45 without discarding the previous selection', () => {
+    const home = mkdtempSync(join(tmpdir(), 'rh-desktop-refresh-'));
+    const env = { ...sanitizedChildEnv(home), HOME: home };
+    try {
+      recordExplicitFullSelection(home, []);
+      const path = installStateFixturePath(env);
+      const initial = JSON.parse(readFileSync(path, 'utf8'));
+      writeFileSync(path, JSON.stringify({ ...initial, core: { version: '0.45.0' } }));
+      const update = runTransactionalRuntimeRefresh({ cwd: home, env, updateMode: true, installCli: false },
+        () => ({ exitCode: 0, steps: [], lines: [], stdout: '', stderr: '' }));
+      expect(update.exitCode).toBe(0);
+      expect(readInstallState(env)).toMatchObject({ core: initial.core, selection: [], previous: initial.previous });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
 
   test('CLI update refreshes user-level runtime without touching the current repo', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-'));

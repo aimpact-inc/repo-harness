@@ -270,7 +270,9 @@ export const PM_CHAT_QUOTE_ID = /^(?:[A-Za-z][A-Za-z0-9-]{0,63}|feature:[a-z0-9-
 export const PM_CHAT_CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/u;
 const failPm = (what: string): never => { throw new Error(`pm chat invalid: ${what}`); };
 const { obj: pmObj, array: pmArray, match: pmMatch } = decodeReaders(failPm);
+export const isPmImagePath = (path: string) => /\.(?:png|jpe?g|gif|webp)$/iu.test(path);
 export interface PmChatMessage {
+  readonly images?: readonly string[];
   readonly text: string;
   /** Ids of entries or features, or the goal. */
   readonly quotes: readonly string[];
@@ -280,11 +282,20 @@ export interface PmChatMessage {
 export const LEGACY_PM_RECOVERY_PROMPT = 'Run the one-time legacy PM recovery for this project.';
 /** The closed message decoder. The text length is a separate rule with its own answer. */
 export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): PmChatMessage {
-  const { text, quotes } = pmObj(fields, ['text', 'quotes'], 'message');
+  const keys = Object.hasOwn(fields, 'images') ? ['text', 'quotes', 'images'] : ['text', 'quotes'];
+  const { text, quotes, images } = pmObj(fields, keys, 'message');
   if (typeof text !== 'string' || text.trim() === '' || PM_CHAT_CONTROL.test(text)) return failPm('text');
   const ids = pmArray(quotes, 'quotes').map(id => pmMatch(id, PM_CHAT_QUOTE_ID, 'quote'));
   if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) failPm('quotes');
-  return { text, quotes: ids };
+  if (images === undefined) return { text, quotes: ids };
+  const references = new Set(text.split('\n'));
+  const paths = pmArray(images, 'images').map(path => {
+    if (typeof path !== 'string' || !/^(?:\/|[a-z]:[\\/]|\\\\)/iu.test(path) || !isPmImagePath(path)
+      || PM_CHAT_CONTROL.test(path) || !references.has('@' + JSON.stringify(path))) return failPm('image');
+    return path;
+  });
+  if (!paths.length || new Set(paths).size !== paths.length) return failPm('images');
+  return { text, quotes: ids, images: paths };
 }
 
 /** An internal observation, never an owner-authored message. No raw note text is persisted here. */

@@ -8,6 +8,7 @@ import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, previewRuntimeBlocks, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { assertNoResidualHistoricalOwnershipClaims, retireClaudeHookAdapters } from './installer/install-profile';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { adoptReleasedHooks } from './installer/released-hook-adoption';
@@ -21,7 +22,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { refreshInstallStateVersions, applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -276,6 +277,8 @@ export function runTransactionalRuntimeRefresh(
             applyInstallSelection(state.selection, resolved.record, transactionEnv, new Date(), transaction, {
               kept: resolved.kept.map(entry => entry.id), refused: refusedPaths(result),
             });
+          } else if (state.core.version !== PACKAGE_VERSION && options.updateMode) {
+            refreshInstallStateVersions(transactionEnv);
           }
           result = { ...result, lines: [...selectionLines(resolved), ...commandPluginRepairLines(state.selection), ...result.lines] };
         }

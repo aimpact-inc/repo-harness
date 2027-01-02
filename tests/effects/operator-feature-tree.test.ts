@@ -126,6 +126,24 @@ test('preserves a released baseline while an actual iteration waits for release,
   expect(findFeature((await ready({ ...hub(), files: ['my-app-other.sha256', 'my-application.zip'] })).needs, 'window')!.node).toMatchObject({ state: 'waiting', released: null });
 });
 
+test('an optional ancestry timeout leaves time to verify the branch and tag', async () => {
+  const run = runner(hub());
+  let proofBudget = 0;
+  let tagBudget = 0;
+  const result = await readFeatureTree({ id: 'repo-a', github: 'owner/repo', env: { ...process.env, REPO_HARNESS_HOME: tmpdir() }, signal: new AbortController().signal, now: new Date(),
+    run: (command, argv, options) => {
+      if (argv[1]?.includes('...' + RELEASE + '?')) {
+        proofBudget = options.timeout_ms;
+        return Promise.resolve({ ok: false, code: 'failed' });
+      }
+      if (argv[1]?.includes('per_page=1&')) tagBudget = options.timeout_ms;
+      return run(command, argv, options);
+    } });
+  expect(result.state).toBe('ready');
+  expect(proofBudget).toBeGreaterThan(0);
+  expect(tagBudget).toBeGreaterThan(proofBudget);
+});
+
 test('reads the 21st labelled merge and closing references instead of inferring complete from page one', async () => {
   const state = hub();
   const map = label('map', { merged: [pull('old'), ...Array.from({ length: 19 }, (_, i) => pull(`side${i}`, 'side'))] });

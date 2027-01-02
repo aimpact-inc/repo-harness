@@ -27,6 +27,7 @@ export function createOperatorConversationRoute(options: {
   readonly max_concurrency: number;
   readonly timeout_ms: number;
   readonly ports?: ConversationPorts;
+  readonly prepareConversation?: (signal: AbortSignal) => Promise<void>;
 }) {
   const service = createOperatorConversation(options);
   let sequence = 0;

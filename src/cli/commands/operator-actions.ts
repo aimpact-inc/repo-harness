@@ -7,6 +7,7 @@ import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { SETUP_HOSTS } from '../../core/setup/types';
 import { globalRuntimeContextHosts, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../../effects/host-config/install-state';
+import { ensureSupervisor } from '../../effects/board/supervisor-start';
 import { PACKAGE_ROOT } from '../installer/package-root';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
@@ -154,11 +155,13 @@ function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, 
  * and tests collectors; the server stops them on close.
  */
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
+  // Desktop enters via a restricted shim. Only the packaged full CLI serves board supervisor.
+  const cliArgv = [process.execPath, resolve(PACKAGE_ROOT, 'src/cli/index.ts')];
+  const env = options.env ?? process.env;
   const server = await startOperatorServer({
     ...options,
-    // Desktop's entry is only an operator/worktrees facade. The same installed
-    // package includes the full CLI that owns `board supervisor`; keep its Bun.
-    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env: options.env ?? process.env, cliArgv: [process.execPath, resolve(PACKAGE_ROOT, 'src', 'cli', 'index.ts')] }),
+    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env, cliArgv }),
+    prepareConversation: signal => ensureSupervisor(env, { cliArgv, signal }),
     language_settings: createOperatorLanguageSettings(options.env),
     runtime_collector: true,
     dev_activity_collector: true,

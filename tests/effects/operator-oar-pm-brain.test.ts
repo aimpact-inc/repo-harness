@@ -110,7 +110,13 @@ test('actual pinned OAR registry has dynamic installed adapters; no provider ope
 test('actual adapter invokes only fresh exact isolated session with authenticated tool handshake and exact cleanup', async () => {
   const f = fixture();
   let before = 0;
-  const result = await runPmBrain({ ...input(), before_submit: () => { before++; return true; } }, { pi: async () => { throw Error('wrong Brain route'); }, oar: selected => runOarPmBrain(selected, f.ports) });
+  const images = [{ path: '/fixture/screenshot.png' }];
+  const prompt = f.ports.prompt;
+  const ports: typeof f.ports = { ...f.ports, async prompt(session, text, opts) {
+    expect(opts.images).toEqual(images);
+    return prompt(session, text, opts);
+  } };
+  const result = await runPmBrain({ ...input(), images, before_submit: () => { before++; return true; } }, { pi: async () => { throw Error('wrong Brain route'); }, oar: selected => runOarPmBrain(selected, ports) });
   expect(before).toBe(1);
   expect(result).toEqual({ outcome: 'completed', cleanup: 'confirmed', reason: 'native_settled', reply: 'Fixture reply.' });
   expect(f.world.opts).toMatchObject({ cwd: '/fixture', model: 'fixture-model', appendSystemPrompt: 'fixture system',

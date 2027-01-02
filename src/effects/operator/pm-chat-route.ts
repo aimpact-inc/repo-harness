@@ -208,7 +208,11 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
         ? await queue.threadWithApprovals(id,before as number|null,controller.signal,expected??undefined)
         : await queue.thread(id,before as number|null,controller.signal);
     if (!controller.signal.aborted) sendJson(response, 200, view as unknown as JsonValue);
-  } catch {
+  } catch (error) {
+    if (!response.destroyed && error instanceof OperatorWriteRefusal) {
+      sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action));
+      return;
+    }
     if (!response.destroyed) sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread could not be read.', 'Check the project Supervisor and try again.'));
   } finally { response.off('close', abort); }
 }

@@ -1,4 +1,4 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { automaticPmBrain, decodePmConfigurationDiscovery, decodePmConfigurationResult, pmConfigurationPath, type PmBrainChoice, type PmConfigurationDiscovery } from "@rh/core/operator/pm-configuration";
 import { postDecodedWrite } from "../../api/write-result";
@@ -7,7 +7,7 @@ import { Button, Card } from "../../ui";
 
 const INVALID = new Set(["config_invalid", "config_is_link", "config_binding_mismatch", "pm_identity_conflict"]);
 
-export function PmConnectCard(props: { readonly repositoryId: string; readonly onConnected: () => void }) {
+export function PmConnectCard(props: { readonly auto: boolean; readonly repositoryId: string; readonly onConnected: () => void }) {
   const busy = signal(false), found = signal<PmConfigurationDiscovery | null>(null);
   const status = signal<OperatorMessageKey | null>(null);
   let ended = false;
@@ -39,7 +39,7 @@ export function PmConnectCard(props: { readonly repositoryId: string; readonly o
     } finally { if (!ended) busy.set(false); }
   };
   const connect = async () => {
-    if (busy()) return;
+    if (ended || busy()) return;
     busy.set(true);
     status.set(null);
     found.set(null);
@@ -76,9 +76,16 @@ export function PmConnectCard(props: { readonly repositoryId: string; readonly o
     } catch { if (!ended) status.set("pm.connect.failed"); }
     finally { if (!ended) busy.set(false); }
   };
+  let started = false;
+  effect(() => {
+    if (props.auto && !started) {
+      started = true;
+      void Promise.resolve().then(connect);
+    }
+  });
   return (
     <Card size="sm" class="gap-2">
-      <Button testID="pm-connect" size="sm" disabled={busy()} onPress={() => void connect()}>{t("pm.connect.action")}</Button>
+      <Button testID="pm-connect" size="sm" loading={busy()} disabled={busy()} onPress={() => void connect()}>{t("pm.connect.action")}</Button>
       <If when={status()}>{(message) => <Text class="text-xs text-muted-foreground">{t(message())}</Text>}</If>
       <If when={found()}>{(discovery) => <View class="gap-1">
         <Each of={discovery().choices} key={choice => JSON.stringify([choice.harness, choice.model])}>

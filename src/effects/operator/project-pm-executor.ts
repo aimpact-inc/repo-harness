@@ -430,6 +430,7 @@ ${body}`, quotes: [] };
         let result: PmBrainResult;
         try { result = await brain({
           ...choice, cwd: project.checkout, context: prompt, system_prompt: system,
+          images: message.images?.map(path => ({ path })),
           ...(choice.approvals === 'host' ? { holdApproval: (offer, live, approvalSignal) => options.holdPmApproval!(row, registrationId, offer, live, approvalSignal) } : {}),
           attempt_id: attempt, tools: [...tools, ...(questionTool?[questionTool]:[]), distilled], signal, env,
           before_submit: () => { active = current() && !signal.aborted; return active; },

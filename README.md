@@ -77,7 +77,7 @@ rh init
 Init ends with a `=== Migration Report ===` and an `--- External Tooling ---`
 readiness block. Open an agent in the repo and give it an issue.
 
-> **Updating:** 0.46.0 and later use the current install/update chain.
+> **Updating:** 0.45.0 and later use the current install/update chain.
 > Older versions require a fresh install in a clean host environment. Keep the
 > existing host and project data for review; no automatic migration is supported.
 

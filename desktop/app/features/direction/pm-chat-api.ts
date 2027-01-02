@@ -1,5 +1,5 @@
 import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalDecision, type PmApprovalReceipt, type PmApprovalTarget } from "@rh/core/board/pm-native-approval";
-import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
+import { isPmImagePath, PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { decodePmUnknownDispositionPreview, decodePmUnknownDispositionTarget, PM_UNKNOWN_DISPOSITION, type PmUnknownDispositionPreview, type PmUnknownDispositionTarget, decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
@@ -20,13 +20,13 @@ import { nextPmDisplayPoll, type PmDisplayPoll } from "./pm-chat-poll";
 /** The calls of the chat; tests give their own. */
 export interface PmChatPorts {
   /** Null when the conversation cannot be read now. */
-  readonly read: (before: number | null, signal: AbortSignal, pending: PendingAdmission | null) => Promise<{thread:PmThreadView;approvals:readonly PmApprovalReceipt[];pending_receipt?:PmInputReceipt|null} | null>;
+  readonly read: (before: number | null, signal: AbortSignal, pending: PendingAdmission | null) => Promise<{thread:PmThreadView;approvals:readonly PmApprovalReceipt[];pending_receipt?:PmInputReceipt|null} | "unconfigured" | null>;
   readonly unknownPreview:(target:PmStopTarget)=>Promise<PmUnknownDispositionPreview|null>;
   readonly unknownDispose:(operationId:string,target:PmUnknownDispositionTarget)=>Promise<OperatorWriteAnswer<PmInputReceipt>>;
   readonly unknownStatus:(operationId:string,target:PmUnknownDispositionTarget)=>Promise<PmInputReceipt|null>;
   readonly decideApproval: (operationId: string, target: PmApprovalTarget) => Promise<OperatorWriteAnswer<PmApprovalReceipt>>;
   readonly requestId: () => string;
-  readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
+  readonly send: (requestId: string, text: string, quotes: readonly string[], images?: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
   readonly stop: (operationId: string, target: PmStopTarget) => Promise<OperatorWriteAnswer<PmInputReceipt>>;
   readonly changeGoal: (before: string, goal: string) => Promise<OperatorWriteAnswer<WhiteboardGoalV1>>;
 }
@@ -37,7 +37,13 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
     read: async (before, abort, pending) => {
       // The native token stays in Rust. This read is not a write admission and carries no request UUID.
       if (abort.aborted) return null;
-      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({include_approvals:true,...(before===null?{}:{before_seq:before}),...(pending?{pending:{request_id:pending.id,text:pending.text,quotes:pending.quotes}}:{})}));
+      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({
+        include_approvals: true,
+        ...(before === null ? {} : { before_seq: before }),
+        ...(pending ? { pending: { request_id: pending.id, text: pending.text, quotes: pending.quotes, images: pending.images } } : {}),
+      }));
+      if (!abort.aborted && reply.status === 503 && !pending && before === null
+        && JSON.parse(reply.body).error?.code === "pm_project_unverified") return "unconfigured";
       if(reply.status!==200||abort.aborted)return null;
       const raw=JSON.parse(reply.body);
       if(typeof raw!=='object'||raw===null||Object.keys(raw).sort().join()!==(pending?'approvals,pending_receipt,thread':'approvals,thread'))return null;
@@ -66,7 +72,7 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
       return receipt;
     },operationId),
     requestId: () => OperatorHost.randomUuid(),
-    send: (requestId, text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted, requestId),
+    send: (requestId, text, quotes, images) => postDecodedWrite(`${path}/messages`, { text, quotes, ...(images ? { images } : {}) }, decodePmChatAccepted, requestId),
     stop: (operationId, target) => postDecodedWrite(`${path}/abort`, { ...target }, raw => {
       const receipt = decodePmInputReceipt(raw);
       if (!receipt || !matchesPmStopTarget(receipt, target) || receipt.stop_requested_at === null) throw new Error('pm_stop_unverified');
@@ -107,7 +113,11 @@ export interface PmChat {
   readonly before: Accessor<number | null>;
   readonly pending: Accessor<PendingAdmission | null>;
   readonly unread: Accessor<boolean>;
+  readonly needsSetup: Accessor<boolean>;
   readonly draft: Accessor<string>;
+  readonly files: Accessor<readonly string[]>;
+  readonly setFiles: (files: readonly string[]) => void;
+  readonly message: Accessor<string>;
   /** The entries that the next message points at. */
   readonly quotes: Accessor<readonly string[]>;
   /** A local HTTP request or goal write is on its way, not a running PM attempt. */
@@ -138,7 +148,7 @@ export interface PmChat {
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
-const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null; readonly disposition:PendingDisposition|null }>();
+const drafts = new Map<string, { readonly draft: string; readonly files: readonly string[]; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null; readonly disposition:PendingDisposition|null }>();
 
 const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => {
   const result = receipt.settlement;
@@ -154,6 +164,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const pending = signal<PendingAdmission | null>(kept?.pending ?? null);
   const pendingDisposition=signal<PendingDisposition|null>(kept?.disposition??null);
   const unread = signal(false);
+  const needsSetup = signal(false);
   const approvals = signal<readonly PmApprovalReceipt[]>([]);
   const approvalsUnread = signal(true);
   const observedAt = signal<number | null>(null);
@@ -162,6 +173,8 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const pendingApproval=signal<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>({});
   const clearApproval=(relayId:string)=>{const next={...untracked(()=>pendingApproval())};delete next[relayId];pendingApproval.set(next);};
   const draft = signal(kept?.draft ?? "");
+  const files = signal<readonly string[]>(kept?.files ?? []);
+  const message = () => [pmChatText(draft()), ...files().map(path => `@${JSON.stringify(path)}`)].filter(Boolean).join("\n");
   const quotes = signal<readonly string[]>(kept?.quotes ?? []);
   const goalDraft = signal<GoalDraft | null>(kept?.goal ?? null);
   const goalFollowUp = signal<boolean | null>(kept?.goalFollowUp ?? null);
@@ -173,10 +186,11 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const stopIds = new Map<string, string>();
   let failedStop: PmStopTarget | null = null;
 
-  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
+  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), files: files(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
   const acknowledge = () => {
     pending.set(null);
     draft.set("");
+    files.set([]);
     quotes.set([]);
     failure.set(null);
   };
@@ -187,10 +201,12 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     const own = new AbortController();
     reading = own;
     const waiting = untracked(() => pending());
-    const joined = await ports.read(untracked(() => before()), own.signal, waiting).catch(() => null);
+    const answer = await ports.read(untracked(() => before()), own.signal, waiting).catch(() => null);
+    if (own.signal.aborted || ended) return;
+    const joined = answer === "unconfigured" ? null : answer;
+    if (answer !== null) needsSetup.set(answer === "unconfigured");
     const next=joined?.thread??null;
     const requests=joined?.approvals??null;
-    if (own.signal.aborted || ended) return;
     const last = untracked(() => view());
     const changed = JSON.stringify(next) !== JSON.stringify(last)
       || JSON.stringify(requests) !== JSON.stringify(untracked(() => approvals()));
@@ -264,7 +280,9 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
   const proveDisposition=(receipt:PmInputReceipt,own:PendingDisposition)=>receipt.repository_id===own.repository_id&&receipt.pm_id===own.pm_id&&matchesUnknownDecision(receipt,own.id,own.target);
   return {
-    repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, view, needsSetup, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    files, message,
+    setFiles: (next) => { if (!ended && !untracked(() => pending() || busy())) set(() => files.set([...new Set(next)])); },
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
@@ -279,15 +297,16 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       let request = untracked(() => pending());
       if (request === null) {
         if (untracked(() => unread() || view() === null)) return false;
-        const text = pmChatText(untracked(() => draft()));
+        const text = untracked(message);
         if (text === "" || pmChatTooLong(text)) return false;
-        try { request = { id: ports.requestId(), text, quotes: [...untracked(() => quotes())] }; }
+        const images = untracked(files).filter(isPmImagePath);
+        try { request = { id: ports.requestId(), text, ...(images.length ? { images } : {}), quotes: [...untracked(() => quotes())] }; }
         catch { failure.set({ state: "unreachable" }); return false; }
         set(() => pending.set(request));
       }
       const own = request;
       return write(async () => {
-        const answer = await ports.send(own.id, own.text, own.quotes);
+        const answer = await ports.send(own.id, own.text, own.quotes, own.images);
         return answer.state === "ok" && answer.value.turn_id !== own.id ? { state: "unreadable" } as const : answer;
       }, () => {
         if (untracked(() => pending()?.id) === own.id) acknowledge();

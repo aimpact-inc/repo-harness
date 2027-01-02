@@ -1357,7 +1357,7 @@ function executeRequest(
     case 'pm_input_status':
     case 'pm_input_cancel_stale': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
-      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_goal_accept' ? ['source','board_issue','report','goal_sha256'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes', 'images'] : op === 'pm_goal_accept' ? ['source','board_issue','report','goal_sha256'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
       const registrationId = stringField(request, 'registration_id');
       const requestId = parseOperatorRequestId(request.request_id);
       if (!requestId) throw new MailboxServiceError('mail_request_invalid');
@@ -1380,7 +1380,7 @@ function executeRequest(
       }
       if (op === 'pm_input_accept') {
         let message: ReturnType<typeof decodePmChatMessage>;
-        try { message = decodePmChatMessage({ text: request.text, quotes: request.quotes }); }
+        try { message = decodePmChatMessage({ text: request.text, quotes: request.quotes, ...(request.images === undefined ? {} : { images: request.images }) }); }
         catch { throw new MailboxServiceError('mail_request_invalid'); }
         if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new MailboxServiceError('mail_request_invalid');
         // The durable RH-owned input is not a filter on native conversation or tools.

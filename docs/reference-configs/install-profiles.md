@@ -335,7 +335,7 @@ unique. Each plugin version equals the core version. `selection` is required:
 `local`: releases before the cloud profile wrote none. The key does not change
 the protocol, because parents and candidates from 0.35.2 on hand off the same
 protocol 5 file and ignore the key. Any other shape fails
-with `install_state_invalid`. An older protocol, or a version before 0.46.0,
+with `install_state_invalid`. An older protocol, or a version before 0.45.0,
 fails with `install_state_protocol_retired` (see "Oldest direct upgrade").
 
 Host path ownership lives in the host-config ledger
@@ -382,7 +382,7 @@ global package.
 |---|---|---|
 | `install_state_missing` | `update` found no install state. | `rh install` |
 | `install_state_home_missing` | Neither `HOME` nor `USERPROFILE` is an absolute path, so a command that needs the install selection cannot read it. `--version` and `--help` still run. | Set `HOME` (or `USERPROFILE` on Windows) to an absolute path. |
-| `install_state_protocol_retired` | A release before 0.46.0 wrote the state. | A fresh install in a clean host environment. |
+| `install_state_protocol_retired` | A release before 0.45.0 wrote the state. | A fresh install in a clean host environment. |
 | `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or `context.capability_source: archcontext` without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
@@ -447,7 +447,7 @@ a separate exact retirement operation are available.
 
 ## Oldest Direct Upgrade
 
-0.46.0 is the oldest installation supported by the current install/update
+0.45.0 is the oldest installation supported by the current install/update
 chain. An installation is unsupported when its recorded version is older, its
 install state or ledger uses protocol 1 to 4, or a retired ownership receipt
 contains an active or interrupted configuration change.
