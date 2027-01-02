@@ -127,13 +127,13 @@ A hazard is a change that runs or exposes code, secrets, data or network access 
 <!-- review-hazards:list:begin -->
 Path-visible hazard evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.
 
-| Hazard | Paths that R3 reads |
+| Hazard | Path evidence |
 | --- | --- |
 | Changes a workflow or other CI configuration under `.github/`. | `.github/**` |
 | Changes a release, publish, update or install script, or a package script that runs at install or release. | None (`path_visible: false`) |
 | Reads credentials, such as tokens, keys, `~/.ssh`, `~/.npmrc` or credential environment variables. | None (`path_visible: false`) |
 
-R3 and the tier skip a `ci-config` hit on a modified file that matches `.github/workflows/*.yml` or `.github/workflows/*.yaml` when every YAML key that the diff changes is on or under `jobs.*.timeout-minutes`, `jobs.*.steps.*.timeout-minutes`, `on.*.paths` or `on.*.paths-ignore` (`*` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.
+Risk classification skips a `ci-config` hit on a modified file that matches `.github/workflows/*.yml` or `.github/workflows/*.yaml` when every YAML key that the diff changes is on or under `jobs.*.timeout-minutes`, `jobs.*.steps.*.timeout-minutes`, `on.*.paths` or `on.*.paths-ignore` (`*` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.
 <!-- review-hazards:list:end -->
 
 ### Review by risk
@@ -150,7 +150,7 @@ Risk follows the actual diff, not the author, model family, line count or whethe
 <!-- review-high-list:list:begin -->
 Path-visible High evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.
 
-| High signal | Paths that R5 reads |
+| High signal | Path evidence |
 | --- | --- |
 | Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | None (`path_visible: false`) |
 | Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite. | `src/effects/board/closeout.ts`, `src/cli/installer/uninstall.ts`, `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts` |
