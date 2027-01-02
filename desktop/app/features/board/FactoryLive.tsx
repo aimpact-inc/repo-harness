@@ -1,10 +1,11 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Badge, Button, Card, Spinner, type BadgeVariant } from "../../ui";
+import { Badge, Button, Card, Tabs, TabsList, TabsTrigger, Spinner, type BadgeVariant } from "../../ui";
 import type { HomeRepository, HomeView } from "../home/home-view";
 import type { BoardRepositoryOption, BoardSeatsRead } from "./board-api";
-import { factoryLiveRows } from "./factory-live";
+import { factoryLiveRows, type FactoryProjectFact } from "./factory-live";
+import { FactoryLiveCampus } from "./FactoryLiveCampus";
 
 const badgeTone: Readonly<Record<HomeRepository["state"], BadgeVariant>> = {
   active: "secondary", idle: "ghost", waits: "warning", running: "success", stuck: "danger",
@@ -14,6 +15,19 @@ const badgeTone: Readonly<Record<HomeRepository["state"], BadgeVariant>> = {
 function observationLabel(row: HomeRepository | null): string {
   if (row === null || row.count === null && (row.state === "active" || row.state === "waits" || row.state === "running" || row.state === "stuck")) return t("factory.live.unknown");
   return t(`factory.live.state.${row.state}` as OperatorMessageKey, { count: row.count ?? 0 });
+}
+
+function FactoryFactDetails(props:{readonly facts:FactoryProjectFact|null}) {
+  return <View class="gap-1">
+    <Text testID="factory-live-pm-state" class="text-xs text-foreground">{t(`factory.live.pm.${props.facts?.pm.state ?? "unobserved"}` as OperatorMessageKey)}</Text>
+    <If when={props.facts?.pm.observed_at}>{at=><Text class="text-xs text-muted-foreground">{t("factory.live.lastObserved",{time:localTimeWords(at(),Date.now())})}</Text>}</If>
+    <Text testID="factory-live-workers-state" class="text-xs text-muted-foreground">{props.facts?.workers_observed_at ? t("factory.live.workersCount",{count:props.facts.workers.filter(worker=>worker.state==="observed").length}) : t("factory.live.workersUnknown")}</Text>
+    <If when={props.facts?.workers_observed_at}>{at=><Text class="text-xs text-muted-foreground">{t("factory.live.terminalsRead",{time:localTimeWords(at(),Date.now())})}</Text>}</If>
+    <Each of={props.facts?.workers ?? []} key={worker=>worker.id}>{worker=><View testID="factory-live-worker" class="flex-row gap-2 items-center flex-wrap">
+      <Text class="flex-1 text-xs text-foreground">{[worker().seat,worker().agent,worker().issue!==null?`#${worker().issue}`:null].filter(Boolean).join(" · ") || t("factory.live.unknownAgent")}</Text>
+      <Text class="text-xs text-muted-foreground">{t(`factory.live.worker.${worker().state}` as OperatorMessageKey)}{worker().status?` · ${worker().status}`:""}</Text>
+    </View>}</Each>
+  </View>;
 }
 
 /** A genuine present-tense projection. No day events, inferred worker sprites,
@@ -26,6 +40,7 @@ export function FactoryLive(props: {
   readonly seats: BoardSeatsRead | null;
   readonly onLine: (repositoryId: string) => void;
 }) {
+  const campusView=signal<"map"|"list">("map");
   const rows = computed(() => factoryLiveRows(props.repositories, props.home));
   const shown = computed(() => props.campus ? rows() : rows().filter(row => row.repo.id === props.repositoryId));
   const seats = () => props.seats?.state === "ok" ? props.seats.seats : null;
@@ -41,6 +56,13 @@ export function FactoryLive(props: {
       <If when={shown().length === 0}>
         <Text class="text-sm text-muted-foreground">{t("campus.empty")}</Text>
       </If>
+      <If when={props.campus}>
+        <Tabs value={campusView()} onValueChange={next=>campusView.set(next==="list"?"list":"map")}>
+          <TabsList accessibilityLabel={t("factory.live.map")}><TabsTrigger value="map" testID="factory-live-show-map">{t("factory.live.map")}</TabsTrigger><TabsTrigger value="list" testID="factory-live-show-list">{t("factory.live.list")}</TabsTrigger></TabsList>
+        </Tabs>
+        <If when={campusView()==="map"}><FactoryLiveCampus rows={rows()} onOpen={props.onLine} /></If>
+      </If>
+      <If when={!props.campus||campusView()==="list"}>
       <View class="gap-2">
         <Each of={shown()} key={row => row.repo.id}>
           {(row) => <Card size="sm" testID={`factory-live-repo-${row().repo.id}`} class="gap-2">
@@ -51,12 +73,14 @@ export function FactoryLive(props: {
                 <Button size="sm" variant="ghost" testID={`factory-live-open-${row().repo.id}`} onPress={() => props.onLine(row().repo.id)}>{t("factory.live.inspect")}</Button>
               </If>
             </View>
+            <FactoryFactDetails facts={row().facts} />
             <If when={row().observation?.observed}>
               {(time) => <Text class="text-xs text-muted-foreground">{t("factory.live.lastObserved", { time: time() })}</Text>}
             </If>
           </Card>}
         </Each>
       </View>
+      </If>
       <If when={!props.campus && props.repositoryId !== null}>
         <Card size="sm" testID="factory-live-seats" class="gap-2">
           <Text class="font-semibold text-foreground">{t("factory.live.terminals")}</Text>

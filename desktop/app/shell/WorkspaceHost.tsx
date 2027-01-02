@@ -33,6 +33,7 @@ export interface WorkspaceHostProps {
   readonly store: OperatorStore;
   readonly origin: string | null;
   readonly home: HomeView;
+  readonly onFactoryLiveActive?: (active:boolean)=>void;
   readonly threads: ThreadFacts;
   readonly quota: QuotaController;
   readonly questions: QuestionFeedView;
@@ -170,6 +171,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             refreshTick={props.store.refreshTick()}
             questions={props.questions}
             home={props.home}
+            onFactoryLiveActive={props.onFactoryLiveActive}
             onOpen={props.store.navigate}
           />
         </If>

@@ -86,12 +86,12 @@ export function createOperatorBbsHome(options: {
     return pending;
   };
 
-  const read = async (): Promise<BbsHomeV1> => {
+  const read = async (factory: boolean): Promise<BbsHomeV1> => {
     if (closed) throw refusal('server_closing');
     if (isSeatContext(env)) throw refusal('home_caller_forbidden');
     const grant = await lease();
     if (closed) throw refusal('server_closing');
-    const response = await mailboxClientRequestAsync(env, grant.key, { op: 'bbs_home' });
+    const response = await mailboxClientRequestAsync(env, grant.key, { op: factory ? 'factory_home' : 'bbs_home' });
     if (closed) throw refusal('server_closing');
     if (!response.ok && accessRefused(response.error)) {
       // This request ends here. Only a new authenticated request can ask the Supervisor again.
@@ -122,15 +122,16 @@ export function createOperatorBbsHome(options: {
       sendRefusal(request, response, status, body as unknown as OperatorErrorResponseV1, false, close ? { Connection: 'close' } : {});
       return;
     }
-    if (Object.keys(admission.fields).length > 0) {
-      sendRefusal(request, response, 400, errorBody('invalid_body', 'The request body must be an empty JSON object.', 'Send {}.'));
+    const fields = Object.keys(admission.fields);
+    if (fields.length > 0 && (fields.length !== 1 || fields[0] !== 'factory' || admission.fields.factory !== true)) {
+      sendRefusal(request, response, 400, errorBody('invalid_body', 'The request body must be an empty JSON object or a live factory read.', 'Send {} or {"factory":true}.'));
       return;
     }
     try {
       if (active >= options.max_concurrency) throw refusal('busy');
       active += 1;
       let home: BbsHomeV1;
-      try { home = await read(); }
+      try { home = await read(admission.fields.factory === true); }
       finally { active -= 1; }
       sendJson(response, 200, home);
     } catch (error) {

@@ -1,14 +1,29 @@
 import "../../theme/fonts";
-import { cleanup, mount, signal, View } from "nsh";
+import { cleanup, mount, signal, Text, View } from "nsh";
 import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
 import { BoardPage } from "./BoardPage";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { HomeView } from "../home/home-view";
 import type { BoardSeatsRead } from "./board-api";
 import { createQuestionFeed, type QuestionFeedSnapshot } from "../questions/question-feed";
 import { fetchQuestions } from "../questions/questions-api";
 
 const shown = signal(true);
+const many=signal(false),missing=signal(false),opened=signal<string|null>(null);
+const registered:readonly OperatorRepositoryV1[]=[
+  { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
+  { repository_id: "repo_fedcba9876543210", display_name: "Mobile", access_mode: "read_write" },
+  { repository_id: "repo_1111111111111111", display_name: "Offline", access_mode: "read_write" },
+];
+const more=Array.from({length:22},(_,i):OperatorRepositoryV1=>({repository_id:`repo_${String(i+1).padStart(16,"0")}`,display_name:`Project ${i+4}`,access_mode:"read_write"}));
+const at="2027-01-01T12:00:00.000Z";
+const factory=(unknown:boolean):NonNullable<HomeView["factory"]>=>({observed_at:at,repositories:[{
+  repository_id:"1",operator_repository_id:registered[0]!.repository_id,
+  pm:unknown?{state:"unobserved",observed_at:null}:{state:"running",observed_at:at},
+  workers:unknown?[]:[{id:"t1",seat:"worker-codex",agent:"Codex",issue:1,status:"working",state:"observed",observed_at:at}],
+  workers_observed_at:unknown?null:at,
+}]});
 const home: HomeView = {
   updated: "12:00", gap: null, reading: false, waiting: null, running: null, stats: [], waits: [], nextCheck: null, merges: [],
   repositories: [
@@ -31,22 +46,18 @@ mount(() => {
   return (
   <View class="flex-1 bg-background">
     <If when={shown()}>
-      <Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button>
+      <View class="flex-row gap-2"><Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); shown.set(false); }}>中文</Button><Button size="sm" testID="factory-many" onPress={()=>many.set(true)}>25 projects</Button><Button size="sm" testID="factory-source-off" onPress={()=>missing.set(true)}>Source unavailable</Button><Text testID="factory-opened" class="text-foreground">{opened()??""}</Text></View>
     </If>
     <BoardPage
-      locationItem={null}
-      repositories={[
-        { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
-        { repository_id: "repo_fedcba9876543210", display_name: "Mobile", access_mode: "read_write" },
-        { repository_id: "repo_1111111111111111", display_name: "Offline", access_mode: "read_write" },
-      ]}
+      locationItem={opened()}
+      repositories={many()?[...registered,...more]:registered}
       selectedRepoId={null}
       origin="http://127.0.0.1:43123"
       refreshTick={1}
-      home={home}
+      home={{...home,factory:factory(missing())}}
       initialSeats={seats}
       questions={{scope:()=>scope,rows:()=>snapshot().rows,reload:feed.reload}}
-      onOpen={() => {}}
+      onOpen={next=>opened.set(next.item)}
     />
   </View>
   );

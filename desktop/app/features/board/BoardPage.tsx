@@ -139,6 +139,7 @@ export interface BoardPageProps {
   readonly refreshTick: number;
   readonly questions: QuestionFeedView;
   readonly home?: HomeView;
+  readonly onFactoryLiveActive?: (active:boolean)=>void;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
@@ -165,6 +166,11 @@ export function BoardPage(props: BoardPageProps) {
     null,
   );
   const place = computed<BoardPlace | null>(() => boardPlace(props.locationItem));
+  // One Home feed changes cadence only while a current-facts Factory view is visible.
+  effect(() => {
+    props.onFactoryLiveActive?.(place() === null && view() !== "list" && factoryMode() === "live");
+    return () => props.onFactoryLiveActive?.(false);
+  });
 
   const repoOptions = computed<readonly BoardRepositoryOption[]>(() =>
     props.repositories.map((r) => ({

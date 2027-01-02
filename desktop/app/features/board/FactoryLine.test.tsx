@@ -1,3 +1,5 @@
+import { liveCampusHits } from "./campus-live-draw";
+import type { FactoryLiveRow } from "./factory-live";
 import { campusLayout } from "./campus-layout";
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
 import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
@@ -30,7 +32,7 @@ const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) =>
 
 describe("the Line on Progress", () => {
   test("the campus keeps the factory blocks clear of busy agent platforms, the test center and launch pad", () => {
-    for (const count of [1, 3, 4, 5, 8, 12]) {
+    for (const count of [1, 3, 4, 5, 8, 12, 25, 52]) {
       const layout = campusLayout(count, new Map([["claude", 8], ["other", 8]]));
       expect(layout.factories.length).toBe(count);
       for (const name of ["pi", "dsh", "grok"] as const) expect(layout.stations.has(name)).toBe(true);
@@ -49,10 +51,13 @@ describe("the Line on Progress", () => {
     const { app, asked } = await openLine(() => ok(day(at(12))));
     await app.press("id:board-view-campus");
     expect(app.shows("id:factory-live")).toBe(true);
+    expect(app.shows("id:factory-live-map")).toBe(true);
+    await app.press("id:factory-live-show-list");
     expect(app.texts("id:factory-live-repo-repo_0123456789abcdef").join(" ")).toContain(translate("en", "factory.live.state.active", { count: 2 }));
     expect(app.texts("id:factory-live-repo-repo_fedcba9876543210").join(" ")).toContain(translate("en", "factory.live.state.stale"));
     expect(app.texts("id:factory-live-repo-repo_1111111111111111").join(" ")).toContain(translate("en", "factory.live.unknown"));
     expect(app.shows("id:campus-map")).toBe(false);
+    expect(app.texts("id:factory-live-pm-state")).toContain(translate("en","factory.live.pm.running"));
     expect(asked.count).toBe(0);
     await app.press("id:board-view-line");
     expect(app.shows("id:factory-live-seats")).toBe(true);
@@ -61,6 +66,32 @@ describe("the Line on Progress", () => {
     await app.press("id:factory-mode-replay");
     await app.waitFor("id:line-card-1");
     expect(asked.count).toBe(1);
+  });
+
+  test("live canvas fits all 25 registered projects, refreshes facts and opens a building without reading replay", async () => {
+    const {app,asked}=await openLine(()=>ok(day(at(12))),{width:1280,height:1600});
+    await app.press("id:board-view-campus");
+    await app.press("id:factory-many");
+    expect(app.texts("id:factory-live-count")).toContain(translate("en","factory.live.allProjects",{count:25}));
+    expect(app.shows("id:campus-next")).toBe(false);
+    await app.press("id:factory-live-plus");
+    await app.drag("id:factory-live-map",{x:30,y:20});
+    await app.press("id:factory-live-fit");
+    await app.press("id:factory-live-show-list");
+    expect(app.texts("id:factory-live-repo-repo_0123456789abcdef").join(" ")).toContain(translate("en","factory.live.pm.running"));
+    await app.press("id:factory-source-off");
+    expect(app.texts("id:factory-live-repo-repo_0123456789abcdef").join(" ")).toContain(translate("en","factory.live.pm.unobserved"));
+    expect(app.texts("id:factory-live-repo-repo_0123456789abcdef").join(" ")).toContain(translate("en","factory.live.workersUnknown"));
+    expect(app.shows("id:factory-live-worker")).toBe(false);
+    await app.press("id:factory-live-show-map");
+    const size=app.layout("id:factory-live-map")!;
+    const ids=["repo_0123456789abcdef","repo_fedcba9876543210","repo_1111111111111111",...Array.from({length:22},(_,i)=>`repo_${String(i+1).padStart(16,"0")}`)];
+    const rows:FactoryLiveRow[]=ids.map(id=>({repo:{id,label:id},observation:null,facts:null}));
+    const hit=liveCampusHits(rows,size.width,size.height,1,{x:0,y:0})[18]!;
+    await app.press("id:factory-live-map",{position:{x:hit.x,y:hit.y}});
+    expect(app.texts("id:factory-opened")).toContain(ids[18]!);
+    expect(app.shows("id:factory-live-seats")).toBe(true);
+    expect(asked.count).toBe(0);
   });
 
   test("campus isolates an offline repository and opens the chosen line at the paused minute", async () => {

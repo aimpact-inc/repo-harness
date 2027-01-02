@@ -230,6 +230,22 @@ describe("Home on live reads", () => {
     expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
   });
 
+  test("only active Factory opts into 3-second local observations then restores the ordinary read",async()=>{
+    const bodies:string[]=[];
+    const app=await openHome((path,body)=>{if(path==="/api/v1/home/bbs")bodies.push(body);return ok(HOME_BOARD);});
+    await app.waitUntil(()=>bodies.length===1);
+    expect(bodies).toEqual(["{}"]);
+    await app.press("id:factory-active");
+    await app.waitUntil(()=>bodies.includes('{"factory":true}'));
+    await app.wait(3200);
+    expect(bodies.filter(body=>body==='{"factory":true}').length).toBeGreaterThanOrEqual(2);
+    await app.press("id:factory-active");
+    await app.waitUntil(()=>bodies.at(-1)==="{}");
+    const count=bodies.length;
+    await app.wait(3200);
+    expect(bodies.length).toBe(count);
+  });
+
   test("a stopped message service is named one time with its command, and nothing reads zero", async () => {
     const app = await openHome(() => refused(503, "supervisor_not_running"));
     await app.press("id:many");
