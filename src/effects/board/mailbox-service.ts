@@ -1,5 +1,5 @@
 import { HC_MACHINE_NAME } from '../../core/terminal/herdr-machine-state';
-import { projectFactoryHome, readFactoryTerminals } from './factory-live';
+import { projectFactoryHome, readFactoryPmCheckouts, readFactoryTerminals } from './factory-live';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
@@ -1199,10 +1199,13 @@ async function desktopRequest(
   }
   const source = request.op === 'factory_home' ? await readFactoryTerminals(env, signal) : null;
   signal.throwIfAborted();
-  // A factory snapshot waited on a local subprocess: recheck the verified grant after it.
-  if (request.op === 'factory_home' && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
+  // Read only local Git coordinates first; a PM document is read only after the
+  // same mandatory fresh BBS verification (including effective remotes).
+  const checkouts = request.op === 'factory_home'
+    ? await readFactoryPmCheckouts(access.port.home(repository_ids), env, signal) : null;
+  if (checkouts !== null && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
   const home = access.port.home(repository_ids);
-  const reply = request.op === 'factory_home' ? { ...home, factory: projectFactoryHome(store, home, source, env) } : home;
+  const reply = checkouts !== null ? { ...home, factory: projectFactoryHome(store, home, source, env, checkouts) } : home;
   if (!access.grantScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
   return reply;
 }

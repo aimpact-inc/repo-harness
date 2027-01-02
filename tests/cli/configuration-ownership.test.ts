@@ -228,10 +228,12 @@ test('refresh retires the old managed edit hook but preserves a user edit hook',
 }));
 
 test('the hook adoption accepts only exact released guard and marker combinations', () => {
-  const currentMarker = '{ [ -f "$repo/.ai/harness/policy.json" ] || [ -f "$repo/.ai/harness/workflow-contract.json" ]; }';
+  const currentMarker = '[ -f "$repo/.ai/harness/policy.json" ]';
+  const bridgeMarker = '{ [ -f "$repo/.ai/harness/policy.json" ] || [ -f "$repo/.ai/harness/workflow-contract.json" ]; }';
   const formerMarker = '[ -f "$repo/.ai/harness/workflow-contract.json" ]';
   const cases = [
     { label: 'current guarded', transform: (command: string) => command, proved: true },
+    { label: 'bridge guarded', transform: (command: string) => command.replace(currentMarker, bridgeMarker), proved: true },
     { label: 'current unguarded', transform: (command: string) => command.replace(/(^: repo-harness-managed-hook-v1; ).*?(repo=\$\()/, '$1$2'), proved: true },
     { label: 'former unguarded', transform: (command: string) => command.replace(/(^: repo-harness-managed-hook-v1; ).*?(repo=\$\()/, '$1$2').replace(currentMarker, formerMarker), proved: true },
     { label: 'hybrid guarded with former marker', transform: (command: string) => command.replace(currentMarker, formerMarker), proved: false },

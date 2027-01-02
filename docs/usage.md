@@ -128,10 +128,10 @@ bun test
 ### Success looks like this
 
 In a new repository, init writes `.ai/harness/policy.json` and a managed
-`.gitignore` block. Hooks installed by repo-harness 0.44.0 and newer recognize
-the policy alone. Upgrade any older host with `rh update` and start a fresh
-session before using the repository. An existing former marker is preserved;
-a marker-only repository must run `rh init --repo <path>` to install its policy.
+`.gitignore` block. The policy is the only current opt-in marker. Install the current version and
+start a fresh session. A repository with only an obsolete generated marker is
+not adopted; initialize it to write the current policy. Existing user files
+remain untouched.
 It also creates `.ai/context/capabilities.json` for a registry repository.
 The repository owns `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `package.json`.
 Init leaves them alone. Existing scripts and `private` keep their values.
