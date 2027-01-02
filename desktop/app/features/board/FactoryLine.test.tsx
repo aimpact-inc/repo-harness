@@ -50,6 +50,16 @@ describe("recorded replay from Home", () => {
     expect(summary).not.toContain("Required / CI");
     expect(summary).not.toContain(HEAD);
   });
+  test("historical summary separates Line and Campus counts and never substitutes zero for an unreadable worker source", () => {
+    const observed = { ...day(at(12)), coverage: { status: "measured" as const, merged: 10, github_facts: 9, work_start: 8, complete: 7 } };
+    const measured = recordedActivitySummary(observed, false, "Project");
+    expect(measured).toContain(translate("en", "factory.replay.coverageLine", { facts: 9, merged: 10 }));
+    expect(measured).toContain(translate("en", "factory.replay.coverageCampus", { starts: 8, complete: 7, merged: 10 }));
+    const unknown = recordedActivitySummary({ ...observed, coverage: { ...observed.coverage, work_start: null, complete: null } }, false, "Project");
+    expect(unknown).toContain(translate("en", "factory.replay.coverageLine", { facts: 9, merged: 10 }));
+    expect(unknown).toContain(translate("en", "factory.replay.coverageCampusUnknown"));
+    expect(unknown).not.toContain("0/10");
+  });
   test("the campus keeps the factory blocks clear of busy agent platforms, the test center and launch pad", () => {
     for (const count of [1, 3, 4, 5, 8, 12, 25, 52]) {
       const layout = campusLayout(count, new Map([["claude", 8], ["other", 8]]));
