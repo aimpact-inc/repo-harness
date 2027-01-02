@@ -1,4 +1,6 @@
 import type { PmContinuation } from '../../src/effects/operator/pm-continuation';
+import { renderDispatchInputDocument } from '../../src/core/board/seats-dispatch/dispatch-input';
+import { renderReviewInputDocument } from '../../src/core/board/acceptance-gate/review-input';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { queuePmWorkerNotice } from '../../src/effects/board/mailbox-service';
 import type { PmWorkerNotice } from '../../src/core/board/pm-worker-notice';
@@ -9,6 +11,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
+import { readBoardText } from '../../src/core/operator/whiteboard';
 import type { DirectionSnapshotV1 } from '../../src/core/operator/direction';
 import type { FeatureTreeCache } from '../../src/effects/operator/feature-tree-collector';
 import { type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
@@ -34,14 +37,14 @@ interface Item { id: number; body: string; labels: string[]; state: string; pare
 interface Pull { state: string; merged: boolean; head: string; body: string }
 
 /** GitHub with issues, pull requests and their comments, rh with scripted answers, and the terminals of the workers. */
-async function start() {
+async function start(withBoard = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'pm-dispatch-')));
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const id = repoHarnessRepoIdFor(home);
   const at = '2026-12-30T00:00:00.000Z';
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: home, source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
   const item = (number: number, more: Partial<Item> = {}): [number, Item] => [number, { id: 1000 + number, body: `Body of ${number}.`, labels: [], state: 'open', parent: null, comments: [], ...more }];
-  const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
+  const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'], ...(withBoard && {body:BOARD_TEXT}) }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
   const mailbox=new MailboxStore(':memory:');cleanups.push(()=>mailbox.close());
   const world = { features: { state: 'unavailable', reason: 'tree_missing' } as FeatureTreeCache, labels: new Set<string>(), labelsReadable: true, omitFeatureOnCreate: false, continuation:null as PmContinuation|null,continuationCurrent:true,issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
@@ -61,6 +64,9 @@ async function start() {
   const run: DevActivityProcessRunner = async (_command, argv) => {
     const [, , method, path] = argv as string[];
     const reply = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
+    const boardIssue = () => ({number:41,title:'Direction',url:REPO+'/issues/41',
+      updated_at:new Date(Date.UTC(2026,11,30,0,0,world.clock)).toISOString(),body:issues.get(41)!.body});
+    if (withBoard && argv[1]?.startsWith('repos/owner/repo/issues?state=open&labels=')) return reply([boardIssue()]);
     const [, number, rest] = /^repos\/owner\/repo\/(?:issues|pulls)\/(\d+)(.*)$/u.exec(path!) ?? [];
     if (method === 'GET') {
       if (path!.startsWith('repos/owner/repo/labels')) {
@@ -88,6 +94,9 @@ async function start() {
       return reply({ id: input.sub_issue_id });
     }
     if (rest === '/comments') return reply({ url: post(Number(number), input.body) });
+    if (withBoard && method === 'PATCH' && Number(number) === 41) {
+      issues.get(41)!.body=input.body;world.clock+=1;return reply(boardIssue());
+    }
     Object.assign(issues.get(Number(number))!, input);
     return reply({ number: Number(number) });
   };
@@ -96,7 +105,9 @@ async function start() {
   const issue = { number: 41, title: 'Direction', url: `${REPO}/issues/41`, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT };
   const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue };
   const turns: PmChatTurnV1[] = [];
-  const store = { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready' as const, snapshot }) };
+  const sharedStore = createWhiteboardStore({ env, read_github: () => 'owner/repo', run_process:run });
+  cleanups.push(()=>sharedStore.close());
+  const store = withBoard ? sharedStore : {...sharedStore, read:async()=>({state:'ready' as const,snapshot})};
   const ports = {
     run_rh: async (argv: readonly string[]) => {
       if (argv.join(' ') === 'board seats --json') return ok(JSON.stringify({ protocol: 1, kind:'repo-harness.board-seats', observed_at:at, repository_id:'1',
@@ -278,6 +289,79 @@ test('the PM specifies one work intent with its evidence focus; neither route no
     expect(JSON.parse((await h.use('dispatch_issue', { ...order, work_intent })).said).started).toBe(7);
     expect(h.world.issues.get(7)?.labels).toEqual(['bug', 'tier:low']);
     expect(h.world.argv).toEqual([['board', 'dispatch', '--parent', '5', '--issues', '7', '--dry-run'], ['board', 'dispatch', '--parent', '5', '--issues', '7', '--json']]);
+  }
+});
+
+test('one actual PM-issued contract reaches the Worker and Reviewer with the same effective intent and evidence boundary', async () => {
+  const cases = [
+    ['feature', 'Create a new user-visible summary.', 'Deliver the intended user outcome'],
+    ['refactor', 'Replace the old export path without a shim.', 'no compatibility layer by default'],
+    ['fix', 'Correct the observed missing final newline.', 'preserve unrelated contracts'],
+  ] as const;
+  for (const [work_intent, goal, focus] of cases) {
+    const h = await start(true);
+    let decisionReport = '';
+    await h.turn(async call => {
+      await call('read_board',{});
+      const decision=JSON.parse(await call('change_board',{
+        edits:[{old_text:'- **P14** [Assumed] M2 · [Manual trial](https://example.com/p14): The contract can be tested without live push.',
+          new_text:'- **P14** [Decided · Owner] M2 · [Export accepted](https://example.com/p14): '+goal}],
+        why:'The owner approved the current product outcome.',decided_by:'owner',affects:'#7',
+      }));
+      expect(decision).toMatchObject({changed:true});expect(decision.sent).toBeUndefined();
+      decisionReport=decision.report;
+      return 'Decision recorded.';
+    });
+    expect(decisionReport).toMatch(/^https:\/\/github.com\/owner\/repo\/issues\/41#issuecomment-[0-9]+$/u);
+    expect(h.world.issues.get(41)!.comments.find(each=>each.url===decisionReport)?.body).toContain(goal);
+    expect(readBoardText(h.body(41)).entries.find(entry=>entry.id==='P14')).toMatchObject({title:'Export accepted',decidedBy:'owner'});
+    let claim = '';
+    h.world.rh = argv => {
+      if (argv.includes('--dry-run')) return ok('#7 ready on worker-a: normal\n');
+      claim = h.writer(7);
+      return ok(JSON.stringify({kind:'repo-harness.dispatch-result',text:'#7 started on worker-a: normal\n',
+        started:[{issue:7,seat:'worker-a',claim_url:claim}]}));
+    };
+    const dispatched = await h.use('dispatch_issue', {
+      ...order, work_intent, goal: {text:goal, source:decisionReport},
+    });
+    expect(JSON.parse(dispatched.said).started).toBe(7);
+    // Real current Worker assignment, independent of any retired role launch.
+    expect(claim).not.toBe('');
+    let scopeUrl: string | null = null;
+    if (work_intent === 'refactor') {
+      const change = await h.use('change_issue', {
+        number:7, work_intent, modules:['desktop.direction'], why:'Owner confirms only the replacement path.',
+      });
+      scopeUrl = JSON.parse(change.said).url;
+      expect(JSON.parse(change.said).admitted).toEqual([7]);
+      expect(h.mailbox.listAllMessages()[0]?.body).toContain(scopeUrl!);
+      expect(h.mailbox.listAllMessages()[0]?.body).toContain('not confirmation');
+    }
+    const issue = h.world.issues.get(7)!;
+    const page = {truncated:false, comments:issue.comments.map(({association,...comment})=>({...comment,author_association:association}))};
+    // Both consumers read exactly the comments produced by PM tools, not hand-authored replicas.
+    const worker = renderDispatchInputDocument({
+      lead_issue:7, bundle_issues:[7], parent:5, route_class:'normal', tier:'low', branch:'fixture', claim_urls:[{issue:7,url:claim}], adr_paths:[],
+      plan:{protocol:3,kind:'repo-harness.plan',merge_order:[7],holds:[],seat_limits:{worker:1}},
+      issues:[{status:'observed',issue:7,title:'Export fixture',body:issue.body,comments:page}],
+    });
+    const reviewer = renderReviewInputDocument({
+      pr:12, round:1, head_sha:HEAD, closed_issues:[7],
+      issue_reads:[{status:'observed',issue:7,title:'Export fixture',body:issue.body,comments:{status:'observed',page}}],
+      pr_body:{status:'observed',text:'Closes #7'},
+    });
+    expect(worker).toContain('Effective observed work intent: '+work_intent);
+    expect(reviewer).toContain('Current work intent: "'+work_intent+'"');
+    for (const rendered of [worker,reviewer]) {
+      expect(rendered).toContain(goal);
+      expect(rendered).toContain(focus);
+      expect(rendered).toContain(decisionReport);
+      if(scopeUrl) expect(rendered).toContain(scopeUrl);
+    }
+    expect(worker).not.toContain('Observed scope confirmation (worker identity unverified):');
+    expect(reviewer).not.toContain('Observed scope confirmations (evidence only):');
+    expect(issue.labels).toEqual(['bug','tier:low']);
   }
 });
 

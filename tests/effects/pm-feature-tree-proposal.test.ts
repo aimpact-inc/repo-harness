@@ -195,7 +195,7 @@ test('real shared PM audit admits exact typed owner proposal once and retains un
 // GitHub transport is simulated here, but each object, commit, ref, diff and
 // ancestry response comes from the isolated real Git repository. Only the
 // explicit fixture landing action can advance its canonical main.
-test('typed PM creates a settled Greenfield outcome, links actual committed evidence and preserves Brownfield identity', async()=>{
+test('typed PM delivers a Greenfield outcome, links executed evidence, replaces the old path and verifies a Brownfield fix', async()=>{
   const home=mkdtempSync(join(tmpdir(),'pm-feature-journey-'));
   const repo=join(home,'project'); mkdirSync(repo); mkdirSync(join(repo,'docs'));
   const env={...process.env,HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh'),GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(home,'gitconfig')};
@@ -327,19 +327,40 @@ test('typed PM creates a settled Greenfield outcome, links actual committed evid
     const definition=landed(draft,initial.base_commit);
     expect(node(file(definition)).evidence).toEqual([]);
 
-    // A real run record is made available to the project; the writer never
-    // fabricates PASS. This string is fixture evidence, not product acceptance.
+    // A miniature synthetic product, executed from committed files. The PM writer
+    // may attach actual observed evidence, not a fabricated successful test result.
+    const legacyPath='export-legacy.mjs', currentPath='export.mjs';
+    const recordPath='docs/export-check.md';
+    const output=join(home,'output');mkdirSync(output);
+    const runExport=(path:string,text:string,checksum=false)=>{
+      rmSync(join(output,'summary.txt'),{force:true});rmSync(join(output,'summary.sha256'),{force:true});
+      const execution=spawnSync(process.execPath,[join(repo,path),text,output],{cwd:repo,env,encoding:'utf8'});
+      expect(execution.status).toBe(0);
+      const summary=readFileSync(join(output,'summary.txt'),'utf8');
+      const expected=createHash('sha256').update(summary).digest('hex');
+      const actual=checksum?readFileSync(join(output,'summary.sha256'),'utf8'):null;
+      expect(summary).toBe(text);
+      return {command:path,code:execution.status,summary,checksum:actual,expected:checksum?expected:null};
+    };
+    const commitFiles=(message:string)=>{git(['add','-A']);git(['commit','-m',message]);return sha();};
+    const recordRun=(tested:string,observations:unknown)=>{
+      const text=JSON.stringify({scope:'synthetic executed fixture, not real user/model acceptance',tested_commit:tested,observations})+'\n';
+      writeFileSync(join(repo,recordPath),text);
+      const record=commitFiles('Record executed export evidence');
+      expect(file(record,recordPath)).toBe(text);return record;
+    };
     git(['reset','--hard',definition]);
-    writeFileSync(join(repo,'docs/export-check.md'),'Synthetic observed export result at '+definition+'\n');
-    git(['add','docs/export-check.md']);git(['commit','-m','Commit fixture evidence']);
-    const record=sha(),revision=node(file(definition)).behavior_revision;
+    writeFileSync(join(repo,legacyPath),"import {writeFileSync} from 'node:fs'; import {join} from 'node:path'; writeFileSync(join(process.argv[3], 'summary.txt'), process.argv[2]);\n");
+    const featureCode=commitFiles('Implement the synthetic export boundary');
+    const observedFeature=runExport(legacyPath,'project summary');
+    const record=recordRun(featureCode,[observedFeature]),revision=node(file(definition)).behavior_revision;
     owner='Attach the observed verification evidence.';
     const attachTurn=turn(),current=await read(attachTurn);
     expect(current.base_commit).toBe(record);expect(node(current.text).behavior_revision).toBe(revision);
     const refs=`        evidence:
-          - {scenario: export-file, revision: ${revision}, tree_commit: ${definition}, tested_commit: ${definition}, record_commit: ${record}, record_path: docs/export-check.md, kind: automated-test}
+          - {scenario: export-file, revision: ${revision}, tree_commit: ${definition}, tested_commit: ${featureCode}, record_commit: ${record}, record_path: docs/export-check.md, kind: automated-test}
 `;
-    expect(file(record,'docs/export-check.md')).toBe('Synthetic observed export result at '+definition+'\n');
+    expect(JSON.parse(file(record,recordPath))).toMatchObject({tested_commit:featureCode,observations:[{code:0,summary:'project summary'}]});
     const attachment=landed(await propose(attachTurn,current,current.text+refs,'structural'),record);
     const observed=await read(turn());
     expect(observed.base_commit).toBe(attachment);expect(node(observed.text).evidence[0]).toMatchObject({revision,tree_commit:definition,record_commit:record});
@@ -358,7 +379,39 @@ test('typed PM creates a settled Greenfield outcome, links actual committed evid
     expect(after.base_commit).toBe(changed);expect(final.id).toBe('export');expect(final.behavior_revision).toBe(newRevision);
     expect(final.evidence[0]?.revision).toBe(revision);
     expect(featureText(findFeature(withStates(parseFeatureTree(after.text),new Map(),null),'export')!)).toContain('historical definition');
-    expect(git(['ls-tree','--name-only','-r',changed]).trim().split('\n').sort()).toEqual(['docs/export-check.md',PATH].sort());
-    expect(writes).toHaveLength(12);
+
+    // Owner-approved rebuild: replace the implementation, remove the old entry,
+    // verify the new user result and the negative retirement boundary.
+    git(['reset','--hard',changed]);rmSync(join(repo,legacyPath));
+    const replacement="import {writeFileSync} from 'node:fs'; import {join} from 'node:path'; import {createHash} from 'node:crypto'; const text=process.argv[2]; writeFileSync(join(process.argv[3], 'summary.txt'), text); writeFileSync(join(process.argv[3], 'summary.sha256'), createHash('sha256').update(text.trim()).digest('hex'));\n";
+    writeFileSync(join(repo,currentPath),replacement);
+    const rewrite=commitFiles('Replace the legacy export path without compatibility');
+    const retirement=spawnSync(process.execPath,[join(repo,legacyPath),'project summary',output],{cwd:repo,env,encoding:'utf8'});
+    expect(retirement.status).not.toBe(0);
+    expect(git(['ls-tree','--name-only','-r',rewrite]).trim().split('\n')).not.toContain(legacyPath);
+    const ordinary=runExport(currentPath,'project summary',true);expect(ordinary.checksum).toBe(ordinary.expected);
+
+    // Reproduce the existing checksum edge failure before repair. This is a
+    // fix to the same approved behavior, not a new intent or changed scenario.
+    const failing=runExport(currentPath,'project summary\n',true);
+    expect(failing.checksum).not.toBe(failing.expected);
+    writeFileSync(join(repo,currentPath),replacement.replace('text.trim()', 'text'));
+    const fixed=commitFiles('Hash the exact saved bytes');
+    const fixedEdge=runExport(currentPath,'project summary\n',true);
+    expect(fixedEdge.checksum).toBe(fixedEdge.expected);
+    const fixedOrdinary=runExport(currentPath,'project summary',true);
+    expect(fixedOrdinary).toEqual(ordinary);
+    expect(node(file(fixed)).behavior_revision).toBe(newRevision);
+    const fixedRecord=recordRun(fixed,{retired_path:legacyPath,retired_exit_code:retirement.status,before_commit:rewrite,before:failing,after:[fixedEdge,fixedOrdinary]});
+    owner='Attach the exact current export verification and retirement evidence.';
+    const currentTurn=turn(),currentSource=await read(currentTurn);
+    const fixedRef=`          - {scenario: export-file, revision: ${newRevision}, tree_commit: ${changed}, tested_commit: ${fixed}, record_commit: ${fixedRecord}, record_path: ${recordPath}, kind: automated-test}\n`;
+    const currentEvidence=landed(await propose(currentTurn,currentSource,currentSource.text+fixedRef,'structural'),fixedRecord);
+    const verified=await read(turn()),verifiedNode=node(verified.text);
+    expect(verified.base_commit).toBe(currentEvidence);expect(verifiedNode.behavior_revision).toBe(newRevision);
+    expect(verifiedNode.evidence.map(each=>each.revision)).toEqual([revision,newRevision]);
+    expect(featureText(findFeature(withStates(parseFeatureTree(verified.text),new Map(),null),'export')!)).toContain('matching definition');
+    expect(git(['ls-tree','--name-only','-r',currentEvidence]).trim().split('\n').sort()).toEqual([recordPath,PATH,currentPath].sort());
+    expect(writes).toHaveLength(16);
   } finally {rmSync(home,{recursive:true,force:true});}
 });
