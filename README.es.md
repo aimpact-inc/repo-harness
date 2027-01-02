@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.es.svg" alt="De una idea en bruto al producto que la gente necesita: bajo tierra, un garabato pasa a ser un boceto y luego una gran zanahoria que gusta a los usuarios" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.es.svg" alt="Tú solo trae la idea. Sin escribir requisitos, los agentes te entienden igual: se planta una semilla y tres agentes imaginan la misma zanahoria" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.es.svg" alt="Tú solo trae la idea. Sin escribir requisitos, los agentes te entienden igual: se planta una semilla y los seis agentes imaginan la misma zanahoria" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.es.svg" alt="Tus usuarios te guían. Trae lo que dicen y el producto crece hacia ahí: las hojas se inclinan hacia los usuarios, que están al sol" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.es.svg" alt="Los agentes prueban por ti. Tú miras una imagen, ellos leen el millón de tokens: bajo tierra, los agentes cortan las raíces que no llevan a nada" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.es.svg" alt="Los agentes prueban por ti. Tú miras una imagen, ellos leen el millón de tokens: bajo tierra, seis agentes cortan las raíces que no llevan a nada" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.es.svg" alt="Mejor con cada uso. Con raíces profundas, crece bien: con cada opinión, la raíz baja más y las hojas se llenan" width="100%">
 

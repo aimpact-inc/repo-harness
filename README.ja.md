@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.ja.svg" alt="粗いアイデアを、本当に必要とされる製品へ。地中の落書きが下書きになり、ユーザーに喜ばれる大きなニンジンに育つ" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.ja.svg" alt="アイデアを出すだけ。仕様書がなくても、エージェントに意図が伝わる。種を一つ植えると、三つのエージェントが同じニンジンを思い浮かべる" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.ja.svg" alt="アイデアを出すだけ。仕様書がなくても、エージェントに意図が伝わる。種を一つ植えると、六つのエージェントが同じニンジンを思い浮かべる" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.ja.svg" alt="正解はユーザーが教える。声とニーズを持ち帰れば、製品はそちらへ育つ。葉は日の光の中にいるユーザーのほうへ伸びる" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.ja.svg" alt="試行錯誤はエージェントに。あなたは一枚の絵を見る。100万トークンは任せる。エージェントが地中で行き止まりの根を切る" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.ja.svg" alt="試行錯誤はエージェントに。あなたは一枚の絵を見る。100万トークンは任せる。六つのエージェントが地中で行き止まりの根を切る" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.ja.svg" alt="使うほど良くなる。根が深いほど、よく育つ。フィードバックのたびに根は深く、葉は豊かになる" width="100%">
 

@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/9faadef9-9df4-42bb-a2a0-46da9730c7b8
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.zh.svg" alt="把粗糙的想法，变成用户真正需要的产品：地下的一团涂鸦变成草图，再长成用户喜欢的大萝卜" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.zh.svg" alt="你只管提想法，不用写需求文档，agent 也懂你要什么：种下一颗种子，三个 agent 想到的是同一根萝卜" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.zh.svg" alt="你只管提想法，不用写需求文档，agent 也懂你要什么：种下一颗种子，六个 agent 想到的是同一根萝卜" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.zh.svg" alt="用户告诉你对不对，把他们的意见和需求带回来，产品就往那边长：枝叶朝着阳光里的用户伸过去" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.zh.svg" alt="试错和实现交给 agent，你看一张图，百万 token 的上下文交给 agent 去读：agent 在地下剪掉走不通的根" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.zh.svg" alt="试错和实现交给 agent，你看一张图，百万 token 的上下文交给 agent 去读：六个 agent 在地下剪掉走不通的根" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.zh.svg" alt="越用越对，扎根扎得深，才长得好：每多一轮反馈，萝卜的根更深，叶子更茂盛" width="100%">
 

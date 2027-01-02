@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.fr.svg" alt="D’une idée brute au produit dont vos utilisateurs ont besoin : sous terre, un gribouillis devient un croquis, puis une grande carotte que les utilisateurs aiment" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.fr.svg" alt="Apportez juste l’idée. Pas de cahier des charges, les agents vous comprennent : une graine est plantée et trois agents imaginent la même carotte" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.fr.svg" alt="Apportez juste l’idée. Pas de cahier des charges, les agents vous comprennent : une graine est plantée et les six agents imaginent la même carotte" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.fr.svg" alt="Vos utilisateurs vous guident. Rapportez leurs avis, et le produit pousse dans ce sens : les feuilles se tournent vers les utilisateurs, debout dans le soleil" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.fr.svg" alt="Les agents font les essais. Vous regardez une image, ils lisent le million de tokens : sous terre, les agents coupent les racines qui ne mènent nulle part" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.fr.svg" alt="Les agents font les essais. Vous regardez une image, ils lisent le million de tokens : sous terre, six agents coupent les racines qui ne mènent nulle part" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.fr.svg" alt="Meilleur à chaque usage. Racines profondes, belle plante : à chaque retour, la racine descend et le feuillage s’étoffe" width="100%">
 

@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.tr.svg" alt="Ham bir fikirden insanların gerçekten ihtiyaç duyduğu ürüne: toprağın altındaki karalama önce taslağa, sonra kullanıcıların sevdiği büyük bir havuca dönüşür" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.tr.svg" alt="Siz yalnızca fikri getirin. Şartname yazmayın, ajanlar ne istediğinizi yine de anlar: bir tohum ekilir, üç ajan da aynı havucu düşünür" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.tr.svg" alt="Siz yalnızca fikri getirin. Şartname yazmayın, ajanlar ne istediğinizi yine de anlar: bir tohum ekilir, altı ajan da aynı havucu düşünür" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.tr.svg" alt="Doğruyu kullanıcılar gösterir. Söylediklerini getirin, ürün o yöne büyüsün: yapraklar güneşte duran kullanıcılara uzanır" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.tr.svg" alt="Deneme yanılma ajanların işi. Siz tek resme bakın, milyon token’ı ajanlar okusun: ajanlar toprağın altında boşa giden kökleri keser" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.tr.svg" alt="Deneme yanılma ajanların işi. Siz tek resme bakın, milyon token’ı ajanlar okusun: altı ajan toprağın altında boşa giden kökleri keser" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.tr.svg" alt="Kullandıkça daha iyi. Kökü derin olan iyi büyür: her geri bildirimde kök derinleşir, yapraklar gürleşir" width="100%">
 

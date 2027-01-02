@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and three agents all picture the same carrot" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and all six agents picture the same carrot" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.en.svg" alt="Users show you what is right. Bring back what they say, and the product grows that way: the leaves lean toward users who stand in the sun" width="100%">
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.en.svg" alt="Agents do the trial and error. You look at one picture, agents read the million tokens: under the ground, agents cut the roots that lead nowhere" width="100%">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.en.svg" alt="Agents do the trial and error. You look at one picture, agents read the million tokens: under the ground, six agents cut the roots that lead nowhere" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.en.svg" alt="Better with every use. Deep roots make it grow well: with each round of feedback the carrot has a deeper root and fuller leaves" width="100%">
 
