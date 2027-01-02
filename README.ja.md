@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#クイックスタート)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#対応エージェント)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#対応エージェント)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -64,9 +64,9 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 アプリの表示は英語と中国語です。下のボタン名は英語表示のものです。
 
-1. **Repo Harness** を開き、PM を選びます。パソコンで見つかったエージェントが並びます。次のプロジェクトからも同じ PM で始まります。
-2. コードを書く担当とレビューする担当を選びます。今のままでよければ **Keep the current team** を押します。
-3. 手元のプロジェクトは **Open repository**、ゼロから始めるなら **New project** を選びます。Repo Harness を初めて使うフォルダーなら **Set up and open** を押します。加わるのは `.ai` フォルダーと `.gitignore` の数行だけで、コードは変わりません。
+1. **Repo Harness** を開き、既存のプロジェクトなら **Open repository**、新しいローカル Git プロジェクトなら **New project** を選びます。設定を求められたら **Set up and open** を押します。コードは変わらず、リモートの作成や技術スタックのインストールも行いません。
+2. 利用可能なランタイムとモデルから、このプロジェクトの PM を選びます。他のプロジェクトはこの設定を引き継ぐことも、個別に選ぶこともできます。
+3. コードを書く担当とレビューする担当を選びます。今のままでよければ **Keep the current team** を押します。この手順でエージェントは起動しません。
 4. 欲しいものを伝えます。**Draft the first message** を押すと、最初のメッセージが用意されます。読んで、必要なら直して送ります。
 
 PM はプロジェクトを読み、すでにあるものを伝え、あなたの判断が要ることだけを尋ねます。
@@ -109,8 +109,8 @@ PM はプロジェクトを読み、すでにあるものを伝え、あなた�
 | **Codex** | はい | はい | ユーザー単位の hooks と skills。`/hooks` で承認 |
 | **Antigravity** | はい | 予備として | `rh install --target antigravity` の後、ユーザー単位の hooks と skills |
 | **Pi** | はい | はい | Pi 用の Repo Harness パッケージ |
-| **DeepSeek Harness** | 対応 | | |
-| **Grok** | 対応 | | |
+
+DeepSeek Harness と Grok のシート対応は予定段階で、まだ利用できません。イラストには予定中のエージェントも含まれます。
 
 PM になれるエージェントとモデルは、アプリが見つけたものを表示します。権限とログインは各エージェントのもので、Repo Harness は変えません。
 

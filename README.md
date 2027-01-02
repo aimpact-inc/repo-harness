@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#quick-start)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#supported-hosts)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -73,13 +73,14 @@ instruction, follow it. Codex runs the new hooks only after you approve them wit
 
 ### 2. Open your first project
 
-1. Open **Repo Harness** and pick your PM. The app lists the agents that it finds on
-   your computer. Your later projects start with the same PM.
-2. Choose who writes the code and who checks it, or press **Keep the current team**.
-3. Choose **Open repository** for a project folder that you have, or **New project** to
-   start from an empty one. If the folder is new to Repo Harness, press
-   **Set up and open**. The setup adds an `.ai` folder and a few `.gitignore` lines.
-   Your code stays unchanged.
+1. Open **Repo Harness**. Choose **Open repository** for an existing project or
+   **New project** for a new local Git project. If prompted, choose **Set up and open**.
+   Your code stays unchanged; creating a local project does not create a remote or
+   install a stack.
+2. Pick the PM for this project from the available runtimes and models. Other
+   projects may inherit this choice or use their own.
+3. Choose who writes the code and who checks it, or press **Keep the current team**.
+   No seat starts here.
 4. Say what you want. For an easy start, press **Draft the first message**. Read it,
    change it if you want, and send it.
 
@@ -135,8 +136,8 @@ hosted service of its own.
 | **Codex** | Yes | Yes | User-level hooks and skills. Approve the hooks with `/hooks` |
 | **Antigravity** | Yes | As backup | User-level hooks and skills, after `rh install --target antigravity` |
 | **Pi** | Yes | Yes | The Repo Harness package for Pi |
-| **DeepSeek Harness** | Supported | | |
-| **Grok** | Supported | | |
+
+DeepSeek Harness and Grok seat support is planned, not yet available. The illustrations include planned hosts.
 
 The app shows the agents and models that it finds and that can act as the PM. Each
 agent keeps its own permissions and sign-in. Repo Harness does not change them.

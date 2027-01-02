@@ -9,7 +9,7 @@
 [![最新版本](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#快速开始)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#支持的-agent)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#支持的-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -62,9 +62,9 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 ### 2. 打开第一个项目
 
-1. 打开 **Repo Harness**，选谁当你的 PM。App 会列出你电脑上能用的 agent，以后的项目也沿用这个 PM。
-2. 选谁来写代码、谁来审查，也可以点**沿用现在的安排**。
-3. 已有项目就点**打开仓库**，从零开始就点**新建项目**。如果这个文件夹第一次用 Repo Harness，点**初始化并打开**。它只加一个 `.ai` 文件夹和几行 `.gitignore`，不动你的代码。
+1. 打开 **Repo Harness**。已有项目就点**打开仓库**，从零开始就点**新建项目**。如有提示，点**初始化并打开**。原有代码不变；新建本地项目不会创建远端或安装技术栈。
+2. 从实际可用的运行时和模型中为这个项目选择 PM。其他项目可以沿用，也可以单独选择。
+3. 选谁来写代码、谁来审查，也可以点**沿用现在的安排**。这一步不会启动任何席位。
 4. 说你想要什么。不知道怎么开口，就点**帮我起个头**，App 会写好第一条消息，你看一遍，想改就改，再发出去。
 
 PM 会先读项目，告诉你已经有什么，只问那些需要你定的事。
@@ -107,8 +107,8 @@ PM 会先读项目，告诉你已经有什么，只问那些需要你定的事�
 | **Codex** | 可以 | 可以 | 用户级 hooks 和 skills，要用 `/hooks` 同意 |
 | **Antigravity** | 可以 | 做后备 | 用户级 hooks 和 skills，先运行 `rh install --target antigravity` |
 | **Pi** | 可以 | 可以 | Pi 的 Repo Harness 扩展包 |
-| **DeepSeek Harness** | 支持 | | |
-| **Grok** | 支持 | | |
+
+DeepSeek Harness 和 Grok 席位支持仍在计划中，尚未可用。插图包含规划中的 agent。
 
 哪些 agent 和模型能当 PM，App 会按实际找到的列出来。每个 agent 的权限和登录都由它自己管，Repo Harness 不改。
 

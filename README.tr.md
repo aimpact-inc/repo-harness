@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#hızlı-başlangıç)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#desteklenen-ajanlar)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#desteklenen-ajanlar)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -64,9 +64,9 @@ Kurulum betiği indirilen dosyayı doğrular, uygulamayı kurar ve ajanlarınız
 
 Uygulama İngilizce ve Çincedir. Aşağıdaki düğmeler İngilizce adlarıyla yazılmıştır.
 
-1. **Repo Harness** uygulamasını açın ve PM’inizi seçin. Uygulama bilgisayarınızda bulduğu ajanları listeler. Sonraki projeleriniz de aynı PM ile başlar.
-2. Kodu kimin yazıp kimin inceleyeceğini seçin ya da **Keep the current team** düğmesine basın.
-3. Elinizdeki proje için **Open repository**, sıfırdan başlamak için **New project** seçin. Klasör Repo Harness için yeniyse **Set up and open** düğmesine basın. Yalnızca bir `.ai` klasörü ve birkaç `.gitignore` satırı eklenir. Kodunuz değişmez.
+1. **Repo Harness** uygulamasını açın. Mevcut proje için **Open repository**, yeni bir yerel Git projesi için **New project** seçin. Kurulum sorulursa **Set up and open** düğmesine basın. Kodunuz değişmez; uzak depo oluşturulmaz ve teknoloji yığını kurulmaz.
+2. Bu projenin PM’ini kullanılabilir çalışma ortamları ve modeller arasından seçin. Diğer projeler bu seçimi devralabilir veya kendi seçimlerini kullanabilir.
+3. Kodu kimin yazıp kimin inceleyeceğini seçin ya da **Keep the current team** düğmesine basın. Bu adım hiçbir ajanı başlatmaz.
 4. Ne istediğinizi söyleyin. Kolay bir başlangıç için **Draft the first message** düğmesine basın. Hazırlanan mesajı okuyun, isterseniz değiştirin ve gönderin.
 
 PM projeyi okur, neyin hazır olduğunu anlatır ve yalnızca sizin vermeniz gereken kararları sorar.
@@ -109,8 +109,8 @@ Sürümler, canlı ortama dağıtımlar, parolalar ve anahtarlar sizde kalır. A
 | **Codex** | Evet | Evet | Kullanıcı düzeyinde hook ve skill’ler. Hook’ları `/hooks` ile onaylayın |
 | **Antigravity** | Evet | Yedek olarak | `rh install --target antigravity` sonrasında kullanıcı düzeyinde hook ve skill’ler |
 | **Pi** | Evet | Evet | Pi için Repo Harness paketi |
-| **DeepSeek Harness** | Destekleniyor | | |
-| **Grok** | Destekleniyor | | |
+
+DeepSeek Harness ve Grok iş koltuğu desteği planlanıyor, ancak henüz kullanılamıyor. Görseller planlanan ajanları da içerir.
 
 Uygulama, bulduğu ve PM olabilecek ajan ve modelleri gösterir. Her ajan kendi izinlerini ve oturumunu korur. Repo Harness bunları değiştirmez.
 

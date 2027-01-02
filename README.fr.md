@@ -9,7 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#démarrage-rapide)
-[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi%20%C2%B7%20DeepSeek%20Harness%20%C2%B7%20Grok-6b4fbb.svg)](#agents-pris-en-charge)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#agents-pris-en-charge)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
@@ -64,9 +64,9 @@ L’installateur vérifie le téléchargement, installe l’application et la re
 
 L’application est en anglais et en chinois. Les boutons ci-dessous portent leur nom anglais.
 
-1. Ouvrez **Repo Harness** et choisissez votre PM. L’application liste les agents qu’elle trouve sur votre ordinateur. Vos projets suivants commencent avec le même PM.
-2. Choisissez qui écrit et qui relit le code, ou cliquez sur **Keep the current team**.
-3. Choisissez **Open repository** pour un projet existant, ou **New project** pour partir de zéro. Si le dossier est nouveau pour Repo Harness, cliquez sur **Set up and open**. Cela ajoute un dossier `.ai` et quelques lignes dans `.gitignore`. Votre code ne change pas.
+1. Ouvrez **Repo Harness**. Choisissez **Open repository** pour un projet existant, ou **New project** pour un nouveau projet Git local. Si la configuration vous est proposée, cliquez sur **Set up and open**. Votre code ne change pas ; aucun dépôt distant ni environnement technique n’est créé.
+2. Choisissez le PM de ce projet parmi les runtimes et modèles disponibles. Les autres projets peuvent hériter de ce choix ou avoir le leur.
+3. Choisissez qui écrit et qui relit le code, ou cliquez sur **Keep the current team**. Cette étape ne démarre aucun agent.
 4. Dites ce que vous voulez. Pour démarrer facilement, cliquez sur **Draft the first message**. Lisez le message préparé, modifiez-le si besoin, puis envoyez-le.
 
 Le PM lit le projet, vous dit ce qui existe déjà et ne demande que les décisions dont il a besoin.
@@ -109,8 +109,8 @@ Les releases, les déploiements en production, les mots de passe et les clés re
 | **Codex** | Oui | Oui | Hooks et skills au niveau utilisateur. Approuvez les hooks avec `/hooks` |
 | **Antigravity** | Oui | En secours | Hooks et skills au niveau utilisateur, après `rh install --target antigravity` |
 | **Pi** | Oui | Oui | Le paquet Repo Harness pour Pi |
-| **DeepSeek Harness** | Pris en charge | | |
-| **Grok** | Pris en charge | | |
+
+La prise en charge des sièges DeepSeek Harness et Grok est prévue, mais pas encore disponible. Les illustrations montrent aussi des agents prévus.
 
 L’application montre les agents et les modèles trouvés qui peuvent être PM. Chaque agent garde ses autorisations et sa connexion. Repo Harness n’y touche pas.
 
