@@ -1,7 +1,6 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
-import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
@@ -98,7 +97,6 @@ export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 type AntigravityRepository =
   | { readonly status: 'opted-in'; readonly cwd: string; readonly repoRoot: string }
-  | { readonly status: 'former-marker'; readonly repoRoot: string }
   | { readonly status: 'not-in-git-repo' | 'non-opt-in'; readonly repoRoot: string | null };
 
 function canonicalDirectory(value: unknown, label: string): string {
@@ -123,21 +121,21 @@ function existingWorkspace(entry: unknown): string | null {
   }
 }
 
-function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'former-marker' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
+function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
   for (let current = dir; ; current = dirname(current)) {
     const git = lstatSync(join(current, '.git'), { throwIfNoEntry: false });
     if (git) {
       if (!git.isDirectory() && !git.isFile()) throw new HookPayloadError('invalid .git entry');
       const has = (marker: string) => lstatSync(join(current, marker), { throwIfNoEntry: false }) !== undefined;
-      return { status: has(POLICY_PATH) ? 'opted-in' : has(FORMER_OPT_IN_MARKER_PATH) ? 'former-marker' : 'non-opt-in', repoRoot: current };
+      return { status: has(POLICY_PATH) ? 'opted-in' : 'non-opt-in', repoRoot: current };
     }
     if (dirname(current) === current) return { status: 'not-in-git-repo', repoRoot: null };
   }
 }
 
 /**
- * Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. A repository
- * with only the former marker comes first: a tool call can reach each folder, and no policy guards that one.
+ * Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`.
+ * An old artifact is not project opt-in and does not suppress a current repository.
  */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
   const rawCwd = payloadValue(payload, 'cwd');
@@ -163,7 +161,6 @@ export function resolveAntigravityRepository(payload: HookPayload): AntigravityR
   let nonOptInRoot: string | null = null;
   for (const dir of candidates) {
     const found = findAntigravityRepository(dir);
-    if (found.status === 'former-marker') return { status: 'former-marker', repoRoot: found.repoRoot };
     if (found.status === 'opted-in') optedIn.add(found.repoRoot);
     else if (found.status === 'non-opt-in' && nonOptInRoot === null) nonOptInRoot = found.repoRoot;
   }
@@ -179,8 +176,6 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
   if (outcome.reason === 'unknown-route' || outcome.reason === 'unsupported-host-route') {
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
-  // Lifecycle hooks do not stop the host; the refusal is an operator diagnostic.
-  if (outcome.reason === 'former-marker') return { stdout: '', stderr: outcome.diagnostics, exitCode: 0 };
   if (outcome.event === 'Stop' && outcome.reason === 'blocked') {
     return emit({ decision: 'continue', reason: outcome.diagnostics.trimEnd() });
   }

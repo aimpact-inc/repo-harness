@@ -85,7 +85,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     expectWorkspace(f.run('SessionStart', 'default', { cwd: link, toolCall }), false);
   }));
 
-  test('a repository with only the former marker is refused by name from cwd and from a second workspace folder', () => withAntigravityFixture(f => {
+  test('a former marker alone is inactive and never suppresses a currently opted-in workspace', () => withAntigravityFixture(f => {
     rmSync(join(f.repo, '.ai/harness/policy.json'));
     writeFileSync(join(f.repo, '.ai/harness/workflow-contract.json'), '{}\n');
     const plain = join(f.root, 'plain');
@@ -96,12 +96,11 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     mkdirSync(join(optedIn, '.ai/harness'), { recursive: true });
     initGitRepo(optedIn);
     writeFileSync(join(optedIn, '.ai/harness/policy.json'), '{}\n');
-    for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }, { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }]) {
-      const refused = f.run('SessionStart', 'default', input);
-      expect(refused.status).toBe(0);
-      expect(refused.stderr).toContain('Run: rh init --repo ');
-      expect(refused.stderr).toContain(realpathSync(f.repo));
+    for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }]) {
+      const inactive = f.run('SessionStart', 'default', input);
+      expect([inactive.status, inactive.stdout, inactive.stderr]).toEqual([0, '', '']);
     }
+    expectWorkspace(f.run('SessionStart', 'default', { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }), true);
     const stop = f.run('Stop', 'default', { cwd: f.cwd, executionNum: 0 });
     expect([stop.status, stop.stdout]).toEqual([0, '']);
   }));

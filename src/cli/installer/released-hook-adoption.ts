@@ -1,4 +1,3 @@
-import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join, normalize, sep } from 'path';
@@ -91,8 +90,12 @@ const RELEASED_ROUTES: ReadonlySet<string> = new Set([
  * released route of a host. Earlier releases had no seat guard; the seat
  * guard shipped only with the policy-or-former marker check.
  */
+// Historical command fingerprints are cleanup evidence only, never opt-in.
+const FORMER_OPT_IN_MARKER_PATH = ".ai/harness/workflow-contract.json";
 const FORMER_MARKER_TEST = `[ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]`;
-const CURRENT_MARKER_TEST = `{ [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; }`;
+const BRIDGE_MARKER_TEST = `{ [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; }`;
+
+const CURRENT_MARKER_TEST = `[ -f "$repo/${POLICY_PATH}" ]`;
 
 function isReleasedHookCommand(command: string, host: HookHost, event: string, routeId: string): boolean {
   if (!RELEASED_ROUTES.has(`${event} ${routeId}`)) return false;
@@ -109,8 +112,9 @@ function isReleasedHookCommand(command: string, host: HookHost, event: string, r
     : seatHookShellGuard(event as HookEvent, routeId as RouteId, 'posix');
   const forms: readonly (readonly [string, string])[] = [
     ['', FORMER_MARKER_TEST],
+    ['', BRIDGE_MARKER_TEST],
     ['', CURRENT_MARKER_TEST],
-    ...(guard ? [[guard, CURRENT_MARKER_TEST] as const] : []),
+    ...(guard ? [[guard, BRIDGE_MARKER_TEST] as const, [guard, CURRENT_MARKER_TEST] as const] : []),
   ];
   return forms.some(([prefix, test]) => isReleasedExec(
     command,
