@@ -322,7 +322,7 @@ The area answers three questions, each in one card: who writes (the four tiers, 
 
 ### Home: the day of the factory
 
-Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.tsx`. The app opens on Home, or in the conversation of the project that the owner last chose.
+Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.tsx`. The app always opens on Home. The project that the owner last chose stays selected, so it is one press away.
 
 One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
 

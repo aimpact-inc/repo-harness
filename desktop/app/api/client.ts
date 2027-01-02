@@ -358,13 +358,9 @@ export function createOperatorStore(storage: LastRepositoryStorage = Storage): O
             registryObservation.set({origin,hostEpoch,repositories:reposResult.data.repositories});
             staleRegistrations.set(reposResult.data.stale_registrations);
             repositoriesError.set(null);
+            // The last project is selected again, but the app stays on Home, which shows every project.
             const resume = lastRepository.take(reposResult.data.repositories);
-            if (resume !== null) {
-              closeConversation();
-              selectedRepoId.set(resume);
-              // Same landing as clicking the project in the sidebar. No Worker grant or session.
-              location.set(PM_LOCATION);
-            }
+            if (resume !== null) selectedRepoId.set(resume);
             const currentSelected = selectedRepoId();
             if (
               currentSelected !== null &&
