@@ -12,6 +12,10 @@ Previous release: v0.46.0. Preparation base: merged main 2be283ff361f21bb06fefa5
 
 See [changelog](../../docs/CHANGELOG.md). Reassemble the 0.47.0 section from all still-unreleased fragments on final main, with the actual release-preparation date; do not edit earlier released sections.
 
+## Candidate amendment
+
+Include the tarball contract fixes and deterministic acceptance fixtures through `6e3e379ef334c6e9f427c1f06eccbfb32522d61d`. The [CI](https://github.com/aimpact-inc/repo-harness/actions/runs/53233295233) and [Desktop](https://github.com/aimpact-inc/repo-harness/actions/runs/53233295132) runs verified that parent. After merge, verify that `bash scripts/release-owner-steps.sh plan 0.47.0` selects the amendment commit. Repeat full CI, Desktop and both upgrade rehearsals on that commit. Keep the results in the release record so that recording them does not move the candidate.
+
 ## Upgrade and recovery
 
 Upgrade the published 0.46.0 parent through the maintained terminal install/update path. Verify package and archive checksums, old owned surface retirement, exact inherited user files, backups and rollback. Rehearse both Ubuntu and Intel macOS on the same candidate; verify all packaged desktop platforms independently.
