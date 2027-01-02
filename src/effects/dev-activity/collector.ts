@@ -22,6 +22,7 @@ import {
   projectDevActivity,
   reviewStateOf,
   runtimeSourceHealth,
+  ciStateTime,
   summarizeCiRollup,
   type DevActivityRawPullRequest,
   type DevActivityRawRepository,
@@ -293,10 +294,11 @@ export function parseGhPullRequests(stdout: string, open: boolean): DevActivityR
     if (!/^[A-Z_]{1,32}$/u.test(mergeState)) throw new Error('gh_output_invalid');
     const mergedAt = optionalTime(pr.mergedAt);
     if ((state === 'merged') !== (mergedAt !== null)) throw new Error('gh_output_invalid');
+    const ci = open ? summarizeCiRollup(pr.statusCheckRollup ?? null) : null;
     return {
       number: pr.number as number, title: pr.title, url, state, is_draft: pr.isDraft,
       head_branch: str(pr.headRefName), base_branch: str(pr.baseRefName), merge_state: mergeState,
-      ci: open ? summarizeCiRollup(pr.statusCheckRollup ?? null) : null, review: reviewStateOf(pr.reviewDecision),
+      ci, ci_at: ci === null ? null : ciStateTime(pr.statusCheckRollup, ci), review: reviewStateOf(pr.reviewDecision),
       created_at: isoTime(pr.createdAt), updated_at: isoTime(pr.updatedAt), merged_at: mergedAt, closed_at: optionalTime(pr.closedAt),
       head_sha: open && typeof pr.headRefOid === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(pr.headRefOid) ? pr.headRefOid : null,
       changed_files: open ? changedFilesOf(pr) : null,

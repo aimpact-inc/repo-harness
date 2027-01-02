@@ -345,6 +345,13 @@ describe("the day of the factory on Home", () => {
     expect(app.shows("id:home-factory-caption >> text:10:04")).toBe(true);
   });
 
+  test("a failed check has a mark at its time, and a review without a time has none", async () => {
+    const app = await openDay("usual", null, { clock: {} });
+    await app.waitFor("id:home-factory");
+    expect(app.shows(`id:home-moment-${FIRST}:101:check_failed:101-4`)).toBe(true);
+    expect(app.shows(`id:home-moment-${SECOND}:102:review_returned:102-6`)).toBe(false);
+  });
+
   test("nothing plays by itself", async () => {
     const app = await openDay("usual", null, { clock: {} });
     await app.waitFor("id:home-factory");

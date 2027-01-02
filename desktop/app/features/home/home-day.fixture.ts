@@ -7,17 +7,20 @@ import { localDay } from "../board/day-api";
 export const DAY_PROJECTS: readonly OperatorRepositoryV1[] = ["web-shop", "mobile-app", "docs-site", "payments", "design-kit", "data-jobs"]
   .map((display_name, i) => ({ repository_id: `repo_${String(i + 1).repeat(16)}`, display_name }));
 
+/** What the service only sees at its next look: GitHub gives no time for it. */
+const UNTIMED: ReadonlySet<DayEventKind> = new Set(["commit_observed", "review_returned", "review_passed"]);
+
 type Step = readonly [clock: string, kind: DayEventKind, detail?: string];
 type Work = { readonly project: number; readonly number: number; readonly title: string; readonly steps: readonly Step[] };
 
 const BUSY: readonly Work[] = [
-  { project: 0, number: 101, title: "Save the cart between visits", steps: [["08:52", "opened"], ["08:55", "work_started", "claude"], ["09:48", "commit_observed"], ["09:50", "check_started"], ["10:04", "check_failed"], ["10:31", "commit_observed"], ["10:33", "check_started"], ["10:47", "check_passed"], ["10:58", "review_started", "codex"], ["11:20", "review_passed"], ["11:26", "merged"]] },
-  { project: 1, number: 102, title: "Sign in with a passkey", steps: [["09:10", "opened"], ["09:12", "work_started", "codex"], ["10:20", "commit_observed"], ["10:22", "check_started"], ["10:36", "check_passed"], ["11:02", "review_started", "claude"], ["11:41", "review_returned"], ["13:05", "commit_observed"], ["13:07", "check_started"], ["13:21", "check_passed"], ["13:44", "review_passed"], ["13:52", "merged"]] },
-  { project: 2, number: 103, title: "A page for the first five minutes", steps: [["09:31", "opened"], ["09:33", "work_started", "agy"], ["11:08", "commit_observed"], ["11:10", "check_started"], ["11:16", "check_passed"], ["12:10", "merged"]] },
-  { project: 3, number: 104, title: "Retry a failed refund", steps: [["10:05", "opened"], ["10:07", "work_started", "pi"], ["12:31", "commit_observed"], ["12:33", "check_started"], ["12:52", "check_failed"], ["14:12", "commit_observed"], ["14:14", "check_started"], ["14:30", "check_passed"], ["14:41", "review_started", "codex"]] },
-  { project: 0, number: 105, title: "Show delivery dates at checkout", steps: [["11:40", "opened"], ["11:42", "work_started", "dsh"], ["13:30", "commit_observed"], ["13:32", "check_started"], ["13:49", "check_passed"], ["14:02", "review_started", "claude"], ["14:25", "review_passed"], ["14:33", "merged"]] },
-  { project: 1, number: 106, title: "Load the list while you scroll", steps: [["13:20", "opened"], ["13:22", "work_started", "grok"], ["14:50", "commit_observed"], ["14:52", "check_started"], ["15:10", "check_failed"]] },
-  { project: 4, number: 107, title: "Buttons that fit small screens", steps: [["13:58", "opened"], ["14:01", "work_started", "claude"], ["15:05", "commit_observed"], ["15:07", "check_started"], ["15:18", "check_passed"], ["15:40", "merged"]] },
+  { project: 0, number: 101, title: "Save the cart between visits", steps: [["08:52", "opened"], ["08:55", "work_started", "claude"], ["09:50", "commit_observed"], ["09:50", "check_started"], ["10:04", "check_failed"], ["10:33", "commit_observed"], ["10:33", "check_started"], ["10:47", "check_passed"], ["10:58", "review_started", "codex"], ["11:20", "review_passed"], ["11:26", "merged"]] },
+  { project: 1, number: 102, title: "Sign in with a passkey", steps: [["09:10", "opened"], ["09:12", "work_started", "codex"], ["10:22", "commit_observed"], ["10:22", "check_started"], ["10:36", "check_passed"], ["11:02", "review_started", "claude"], ["11:41", "review_returned"], ["13:07", "commit_observed"], ["13:07", "check_started"], ["13:21", "check_passed"], ["13:44", "review_passed"], ["13:52", "merged"]] },
+  { project: 2, number: 103, title: "A page for the first five minutes", steps: [["09:31", "opened"], ["09:33", "work_started", "agy"], ["11:10", "commit_observed"], ["11:10", "check_started"], ["11:16", "check_passed"], ["12:10", "merged"]] },
+  { project: 3, number: 104, title: "Retry a failed refund", steps: [["10:05", "opened"], ["10:07", "work_started", "pi"], ["12:33", "commit_observed"], ["12:33", "check_started"], ["12:52", "check_failed"], ["14:14", "commit_observed"], ["14:14", "check_started"], ["14:30", "check_passed"], ["14:41", "review_started", "codex"]] },
+  { project: 0, number: 105, title: "Show delivery dates at checkout", steps: [["11:40", "opened"], ["11:42", "work_started", "dsh"], ["13:32", "commit_observed"], ["13:32", "check_started"], ["13:49", "check_passed"], ["14:02", "review_started", "claude"], ["14:25", "review_passed"], ["14:33", "merged"]] },
+  { project: 1, number: 106, title: "Load the list while you scroll", steps: [["13:20", "opened"], ["13:22", "work_started", "grok"], ["14:52", "commit_observed"], ["14:52", "check_started"], ["15:10", "check_failed"]] },
+  { project: 4, number: 107, title: "Buttons that fit small screens", steps: [["13:58", "opened"], ["14:01", "work_started", "claude"], ["15:07", "commit_observed"], ["15:07", "check_started"], ["15:18", "check_passed"], ["15:40", "merged"]] },
   { project: 2, number: 108, title: "Search that forgives typos", steps: [["15:12", "opened"], ["15:15", "work_started", "agy"]] },
 ];
 
@@ -40,7 +43,7 @@ function build(date: string, to: string, previous: string | null, works: readonl
         return {
           id: `${work.number}:${kind}:${ref}`, at: at(clock), kind, pull_request: work.number, source_ref: ref,
           head_sha: ["opened", "work_started", "merged"].includes(kind) ? null : String(head).padStart(40, "a"), commit_time: null,
-          detail: detail ?? null, timed: true,
+          detail: detail ?? null, timed: !UNTIMED.has(kind),
         };
       })).filter(event => Date.parse(event.at) <= Date.parse(to)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       const seen = new Set(events.map(event => event.pull_request));
@@ -56,8 +59,8 @@ export function sampleDay(kind: SampleDay, date: string, to: string, previous: s
   const works = kind === "quiet" ? [] : kind !== "crowded" ? BUSY
     : Array.from({ length: 48 }, (_, n): Work => {
       const minute = (of: number) => `${String(8 + Math.floor((n * 11 + of) / 60)).padStart(2, "0")}:${String((n * 11 + of) % 60).padStart(2, "0")}`;
-      const steps: Step[] = [[minute(0), "opened"], [minute(1), "work_started", ["claude", "codex", "pi", "agy", "dsh", "grok"][n % 6]!], [minute(20), "commit_observed"], [minute(21), "check_started"]];
-      if (n % 7 === 3) steps.push([minute(30), "check_failed"], [minute(40), "commit_observed"], [minute(41), "check_started"]);
+      const steps: Step[] = [[minute(0), "opened"], [minute(1), "work_started", ["claude", "codex", "pi", "agy", "dsh", "grok"][n % 6]!], [minute(21), "commit_observed"], [minute(21), "check_started"]];
+      if (n % 7 === 3) steps.push([minute(30), "check_failed"], [minute(41), "commit_observed"], [minute(41), "check_started"]);
       if (n % 9 !== 8) steps.push([minute(52), "check_passed"], [minute(60), "merged"]);
       return { project: n % projects.length, number: 201 + n, title: BUSY[n % BUSY.length]!.title, steps };
     });

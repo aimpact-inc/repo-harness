@@ -19,7 +19,7 @@ export interface HomeDayProject {
   readonly complete: boolean;
 }
 
-export type MomentKind = "merged" | "failed" | "returned";
+export type MomentKind = "merged" | "failed";
 export interface HomeMoment {
   readonly id: string;
   readonly time: number;
@@ -29,7 +29,7 @@ export interface HomeMoment {
   readonly title: string;
 }
 
-const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged: "merged", check_failed: "failed", review_returned: "returned" };
+const MOMENT: Partial<Record<FactoryDayEventV1["kind"], MomentKind>> = { merged: "merged", check_failed: "failed" };
 
 /** The records with a time of their own on this day. */
 export const dayEvents = (day: FactoryDayV1, repo: FactoryDayRepositoryV1): readonly FactoryDayEventV1[] =>
@@ -75,7 +75,7 @@ export interface HomeCaption {
   readonly title: string;
 }
 
-const PLAIN: ReadonlySet<FactoryDayEventV1["kind"]> = new Set(["opened", "check_passed", "review_passed", "review_started"]);
+const PLAIN: ReadonlySet<FactoryDayEventV1["kind"]> = new Set(["opened", "check_passed", "review_started"]);
 
 export function dayCaptions(day: FactoryDayV1, name: (id: string) => string): readonly HomeCaption[] {
   return day.repositories.flatMap((repo) => {

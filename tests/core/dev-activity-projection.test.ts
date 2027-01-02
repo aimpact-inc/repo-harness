@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 
 import {
   projectDevActivity,
+  ciStateTime,
   summarizeCiRollup,
   reviewStateOf,
   runtimeSourceHealth,
@@ -29,7 +30,7 @@ function pr(head: string, overrides: Partial<DevActivityRawPullRequest> = {}): D
   const number = prNumber++;
   return {
     number, title: `PR ${head}`, url: `https://github.com/acme/widgets/pull/${number}`, state: 'open', is_draft: false,
-    head_branch: head, base_branch: 'main', merge_state: 'BLOCKED', ci: (overrides.state ?? 'open') === 'open' ? 'pending' : null,
+    head_branch: head, base_branch: 'main', merge_state: 'BLOCKED', ci: (overrides.state ?? 'open') === 'open' ? 'pending' : null, ci_at: null,
     review: 'review_required', created_at: iso(3 * DAY), updated_at: iso(DAY), merged_at: null, closed_at: null,
     head_sha: (overrides.state ?? 'open') === 'open' ? 'b'.repeat(40) : null,
     changed_files: (overrides.state ?? 'open') === 'open' ? { state: 'ok', paths: [`src/${number}.ts`] } : null, ...overrides,
@@ -288,6 +289,20 @@ describe('dev activity public text and health', () => {
     expect(summarizeCiRollup([{ __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' }])).toBe('pending');
     expect(summarizeCiRollup([{ __typename: 'StatusContext', state: 'PENDING' }, { __typename: 'StatusContext', state: 'ERROR' }])).toBe('failure');
     expect(() => summarizeCiRollup([{ __typename: 'Mystery' }])).toThrow();
+  });
+
+  test('the time of a CI state is the time of the check that made it true, and a check without a time gives none', () => {
+    const check = (conclusion: string, startedAt: string, completedAt: string) => ({ __typename: 'CheckRun', status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, completedAt });
+    const unset = '0001-01-01T00:00:00Z';
+    const red = [check('SUCCESS', '2026-10-10T10:00:00Z', '2026-10-10T10:04:00Z'), check('FAILURE', '2026-10-10T10:00:00Z', '2026-10-10T10:09:00Z'),
+      { __typename: 'StatusContext', state: 'FAILURE', startedAt: '2026-10-10T10:07:00Z' }];
+    expect(ciStateTime(red, 'failure')).toBe('2026-10-10T10:07:00.000Z');
+    expect(ciStateTime([check('SUCCESS', unset, '2026-10-10T10:04:00Z'), check('SKIPPED', unset, '2026-10-10T10:06:00Z')], 'success')).toBe('2026-10-10T10:06:00.000Z');
+    const running = [check('SUCCESS', '2026-10-10T10:00:00Z', '2026-10-10T10:04:00Z'), check('', '2026-10-10T10:02:00Z', unset)];
+    expect(ciStateTime([...running, { ...check('', unset, unset), status: 'QUEUED' }], 'pending')).toBe('2026-10-10T10:02:00.000Z');
+    expect(ciStateTime([{ ...check('', unset, unset), status: 'QUEUED' }], 'pending')).toBeNull();
+    expect(ciStateTime([check('FAILURE', unset, unset), ...red], 'failure')).toBeNull();
+    expect(ciStateTime([], 'none')).toBeNull();
     expect(reviewStateOf('')).toBe('none');
     expect(reviewStateOf('CHANGES_REQUESTED')).toBe('changes_requested');
     expect(() => reviewStateOf('MAYBE')).toThrow();
@@ -343,6 +358,7 @@ describe('dev activity decoder', () => {
     ['unavailable with data', v => { v.status = 'unavailable'; }],
     ['bad time', v => { v.items[0].column_since = 'yesterday'; }],
     ['open PR with no file answer', v => { v.items[0].pull_request.changed_files = null; }],
+    ['a time without checks', v => { Object.assign(v.items[0].pull_request, { ci: 'none', ci_at: v.items[0].pull_request.updated_at }); }],
     ['merged PR with a head', v => { Object.assign(v.items[0].pull_request, { state: 'merged', ci: null, merged_at: v.items[0].pull_request.updated_at, changed_files: null }); }],
     ['bad head commit', v => { v.items[0].pull_request.head_sha = 'HEAD'; }],
     ['absolute changed file', v => { v.items[0].pull_request.changed_files.paths = ['/Users/me/repo/src/a.ts']; }],

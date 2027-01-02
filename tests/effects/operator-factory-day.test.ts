@@ -16,7 +16,7 @@ const KEEP = new Date(2026, 11, 26).toISOString();
 
 const pull = (number: number, fields: Partial<DevActivityPullRequest> = {}): DevActivityPullRequest => ({
   number, title: `Change ${number}`, url: 'https://github.com/o/r/pull/1', state: 'open', is_draft: false, base_branch: 'main', merge_state: 'CLEAN',
-  ci: 'pending', review: 'none', updated_at: at(9), merged_at: null, closed_at: null, head_sha: A, changed_files: null, ...fields,
+  ci: 'pending', ci_at: null, review: 'none', updated_at: at(9), merged_at: null, closed_at: null, head_sha: A, changed_files: null, ...fields,
 });
 const merged = (number: number, when: string) => pull(number, { state: 'merged', ci: null, head_sha: null, merged_at: when, closed_at: when, updated_at: when });
 const snapshot = (collected_at: string, pulls: readonly DevActivityPullRequest[], repository_id = REPO): DevActivitySnapshotV2 => ({
@@ -53,6 +53,34 @@ describe('the local record of the factory day', () => {
     expect(dayLine(repo, 3)).toMatchObject([{ pull_request: 1, title: 'Change 1', blocked: 'check_failed' }]);
     expect(dayLine(repo, 4)).toMatchObject([{ stage: 'build', blocked: null }]);
     expect(dayLine(repo, repo.events.length)).toMatchObject([{ stage: 'merged' }]);
+  });
+
+  test('a check has the time that GitHub gives for it, and a new commit was there before its check', () => {
+    const record = observe(
+      snapshot(at(9, 10), [pull(1, { ci_at: at(9, 5) })]),
+      snapshot(at(10), [pull(1, { ci: 'failure', ci_at: at(9, 20) })]),
+      snapshot(at(11), [pull(1, { ci: 'success', ci_at: at(10, 40), head_sha: B })]),
+    );
+    expect(kinds(record)).toEqual([
+      ['opened', at(9), true], ['check_started', at(9, 5), true], ['check_failed', at(9, 20), true],
+      ['commit_observed', at(10, 40), false], ['check_passed', at(10, 40), true],
+    ]);
+    const repo = day(record).repositories[0]!;
+    expect(dayLine(repo, eventsUntil(repo, Date.parse(at(9, 30))))).toMatchObject([{ blocked: 'check_failed' }]);
+    expect(dayLine(repo, repo.events.length)).toMatchObject([{ blocked: null }]);
+  });
+
+  test('a check time that does not fit the record is not used', () => {
+    // The checks of the branch ended before its pull request opened.
+    expect(kinds(observe(snapshot(at(10), [pull(1, { ci: 'failure', ci_at: at(8) })])))).toEqual([['opened', at(9), true], ['check_failed', at(10), false]]);
+    // The last look still saw the check run at that time.
+    const late = observe(snapshot(at(10), [pull(1)]), snapshot(at(11), [pull(1, { ci: 'failure', ci_at: at(9, 59) })]));
+    expect(kinds(late).at(-1)).toEqual(['check_failed', at(11), false]);
+    // Nothing says when a pull request opened again, so its check keeps the time of the look too.
+    const closed = pull(1, { state: 'closed', closed_at: at(9, 30), ci: null, head_sha: null });
+    expect(kinds(observe(snapshot(at(9, 10), [pull(1)]), snapshot(at(10), [closed]), snapshot(at(11), [pull(1, { ci: 'failure', ci_at: at(10, 30) })]))).slice(-2)).toEqual([['opened', at(11), false], ['check_failed', at(11), false]]);
+    // The clock of GitHub is ahead of this machine.
+    expect(kinds(observe(snapshot(at(10), [pull(1, { ci: 'failure', ci_at: at(10, 1) })]))).at(-1)).toEqual(['check_failed', at(10), false]);
   });
 
   test('a snapshot that repeats an older answer of GitHub keeps the time of that answer', () => {
@@ -186,19 +214,26 @@ describe('the operator source of the factory day', () => {
     now = new Date(2027, 0, 2, 8, 1);
     const second = createFactoryDay({ env, activity: () => current, now: () => now });
     const today = second.read('2027-01-02');
-    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: false, events: [], workers: [] }] });
+    expect(today).toMatchObject({ previous: '2027-01-01', repositories: [{ merges_complete: true, events: [], workers: [] }] });
     expect(second.read('2027-01-01').repositories[0]!.events).toHaveLength(1);
     expect(() => second.read('2027-01-03')).toThrow();
     second.close();
   });
 
-  test('an old answer of GitHub makes the day a lower bound', () => {
+  test('today counts up to the last answer, and only an overdue or failed answer makes it a lower bound', () => {
     const { env } = setup();
     let current = snapshot(at(0), []);
     const source = createFactoryDay({ env, activity: () => current, now: () => new Date(2027, 0, 2, 12) });
     const repository = source.read('2027-01-02').repositories[0]!.repository_id;
     const complete = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-02').repositories[0]!.merges_complete; };
-    expect([complete(at(11)), complete(at(10)), complete(at(12))]).toEqual([false, false, true]);
+    expect([complete(at(11)), complete(at(10, 29)), complete(at(12))]).toEqual([true, false, true]);
+    const health = (status: 'unavailable' | 'not_configured') => {
+      current = snapshot(at(12), [], repository);
+      current.repositories[0]!.sources[0] = { kind: 'github', status, reason: 'reason', observed_at: at(12) };
+      return source.read('2027-01-02').repositories[0]!.merges_complete;
+    };
+    // A project without a GitHub repository has no pull request to miss.
+    expect([health('unavailable'), health('not_configured')]).toEqual([false, true]);
     // A finished day needs an answer from after its end.
     const before = (answered: string) => { current = snapshot(answered, [], repository); return source.read('2027-01-01').repositories[0]!.merges_complete; };
     expect([before(at(23, 50, 1)), before(at(0, 5))]).toEqual([false, true]);

@@ -81,19 +81,22 @@ function pullEvents(pr: DevActivityPullRequest, created: string | null, before: 
   const events: FactoryDayEventV1[] = [];
   if (before === undefined && created !== null) events.push(event('opened', created, true, 'pull_request'));
   if (pr.state === 'open') {
-    // The snapshot proves state at the observation, never when a check/review actually changed.
-    const timed = false;
-    const at = observed;
-    const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
+    // GitHub names the time of a check. It counts when it is after all that the record already holds of this pull request.
+    // A review and a commit have no time here: the observation proves the state, never when it changed.
+    const floor = before?.at ?? created;
     const reopened = before?.state === 'closed';
+    const checked = !reopened && pr.ci_at !== null && time(pr.ci_at) <= time(observed) && (floor === null || time(pr.ci_at) > time(floor)) ? pr.ci_at : null;
+    const ref = `${pr.head_sha ?? 'unknown'}:${observed}`;
     // The new state proves reopening, but does not establish its exact time.
     if (reopened) events.push(event('opened', observed, false, `reopened:${observed}`));
     const moved = before !== undefined && pr.head_sha !== null && before.head !== pr.head_sha;
-    if (moved) events.push(event('commit_observed', at, timed, ref));
+    // A check of the new commit proves that the commit was there by then.
+    if (moved) events.push(event('commit_observed', checked ?? observed, false, ref));
     const check = pr.ci === null ? null : CHECK_KIND[pr.ci];
-    if (check !== null && (reopened || moved || before?.ci !== pr.ci)) events.push(event(check, at, timed, ref));
+    // The time of GitHub names the check, so two observers of the same check keep one event.
+    if (check !== null && (reopened || moved || before?.ci !== pr.ci)) events.push(event(check, checked ?? observed, checked !== null, `${pr.head_sha ?? 'unknown'}:${checked ?? observed}`));
     const review = REVIEW_KIND[pr.review];
-    if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, at, timed, ref));
+    if (review !== null && (reopened || before?.review !== pr.review)) events.push(event(review, observed, false, ref));
   } else if (before?.state !== pr.state) {
     const end = pr.state === 'merged' ? pr.merged_at : pr.closed_at;
     if (end !== null) events.push(event(pr.state, end, true, pr.state === 'closed' ? `pull_request:${end}` : 'pull_request'));

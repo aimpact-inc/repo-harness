@@ -106,7 +106,7 @@ export function decodeDevActivitySnapshot(value: unknown): DevActivitySnapshotV2
       nullable(w.behind, x => count(x, 'behind'));
     }
     nullable(i.pull_request, x => {
-      const p = obj(x, ['number', 'title', 'url', 'state', 'is_draft', 'base_branch', 'merge_state', 'ci', 'review',
+      const p = obj(x, ['number', 'title', 'url', 'state', 'is_draft', 'base_branch', 'merge_state', 'ci', 'ci_at', 'review',
         'updated_at', 'merged_at', 'closed_at', 'head_sha', 'changed_files'], 'pull_request');
       if (count(p.number, 'pr number') < 1) fail('pr number');
       if (typeof p.title !== 'string') fail('pr title');
@@ -117,6 +117,8 @@ export function decodeDevActivitySnapshot(value: unknown): DevActivitySnapshotV2
       if (typeof p.merge_state !== 'string' || !/^[A-Z_]{1,32}$/u.test(p.merge_state)) fail('merge_state');
       nullable(p.ci, y => oneOf(y, CI_STATES, 'ci'));
       if ((p.state === 'open') !== (p.ci !== null)) fail('ci');
+      nullable(p.ci_at, y => time(y, 'ci_at'));
+      if (p.ci_at !== null && (p.ci === null || p.ci === 'none')) fail('ci_at');
       oneOf(p.review, REVIEW_STATES, 'review');
       time(p.updated_at, 'updated_at');
       nullable(p.merged_at, y => time(y, 'merged_at'));
