@@ -19,7 +19,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
+https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.fr.svg" alt="D’une idée brute au produit dont vos utilisateurs ont besoin : sous terre, un gribouillis devient un croquis, puis une grande carotte que les utilisateurs aiment" width="100%">
 

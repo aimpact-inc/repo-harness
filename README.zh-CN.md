@@ -19,7 +19,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/9faadef9-9df4-42bb-a2a0-46da9730c7b8
+https://github.com/user-attachments/assets/73ed05d1-acc4-458a-8c37-4ff380f3fcb5
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.zh.svg" alt="把粗糙的想法，变成用户真正需要的产品：地下的一团涂鸦变成草图，再长成用户喜欢的大萝卜" width="100%">
 

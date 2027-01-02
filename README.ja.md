@@ -19,7 +19,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
+https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.ja.svg" alt="粗いアイデアを、本当に必要とされる製品へ。地中の落書きが下書きになり、ユーザーに喜ばれる大きなニンジンに育つ" width="100%">
 

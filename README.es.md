@@ -19,7 +19,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
+https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.es.svg" alt="De una idea en bruto al producto que la gente necesita: bajo tierra, un garabato pasa a ser un boceto y luego una gran zanahoria que gusta a los usuarios" width="100%">
 

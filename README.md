@@ -19,7 +19,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
+https://github.com/user-attachments/assets/f716e94f-1e7c-4121-aab7-a9eb7716900c
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
