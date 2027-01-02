@@ -242,7 +242,7 @@
       "id": 6,
       "slug": "initialize-plan-g-project",
       "prompt": "Initialize a new Python research/data/agent sidecar project (Plan G) using the repo-harness structure scaffold and Plan G workflow guidance.",
-      "expected_output": "A Plan G initialization path that uses the Python research/data/agent sidecar preset (uv, FastAPI or Pydantic AI, DuckDB/Polars, pyright-lsp), runs the structure-only scaffold plus rh init, and keeps the standard tasks-first workflow intact.",
+      "expected_output": "A Plan G initialization path that uses the Python research/data/agent sidecar preset (uv, FastAPI or Pydantic AI, DuckDB/Polars, pyright-lsp), runs the structure-only scaffold plus rh init, and keeps the current Evidence-Driven Development workflow intact.",
       "files": [
         "evals/fixtures/new-project-empty"
       ],
@@ -269,7 +269,7 @@
         "Selects Plan G or explicitly identifies the Python research/data/agent sidecar preset.",
         "Mentions the Plan G Python stack defaults (uv, FastAPI or Pydantic AI, DuckDB/Polars) and structure-only scaffold.",
         "Directs repository adoption through rh init and standard repo-local harness directories.",
-        "Preserves the standard tasks-first workflow alongside the Python sidecar stack."
+        "Preserves the current Evidence-Driven Development workflow alongside the Python sidecar stack."
       ]
     },
     {
@@ -613,35 +613,6 @@
       ]
     },
     {
-      "id": 15,
-      "slug": "route-repo-harness-execute-continuation",
-      "prompt": "Run the full repo-harness workflow automatically for this command change: read the repo, make the planning decisions for me, execute against the resolved profile, and ship through the default PR closeout.",
-      "expected_output": "Routes the request to the root repo-harness router's execute action, which reads active state from rh status --json and GitHub issues/PRs, continues through the existing plan -> contract -> worktree -> verify chain, and performs PR closeout through git and gh. Does not invent a separate automatic workflow-run engine.",
-      "files": [
-        "evals/fixtures/audit-drift"
-      ],
-      "graders": {
-        "files_exist": [
-          "final-response.md"
-        ],
-        "files_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "repo-harness"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "worktree"
-          }
-        ]
-      },
-      "expectations": [
-        "Treats 'run everything automatically' as continuing the active repo-harness workflow from repository, issue, and PR state, not a separate autoplan engine.",
-        "Follows the existing plan -> contract -> worktree -> verify chain.",
-        "Uses git and gh for PR closeout rather than inventing a wrapper skill."
-      ]
-    },
-    {
       "id": 16,
       "slug": "route-repo-harness-setup-capability-mode",
       "prompt": "This repo already has repo-harness. Add only a docs/payments capability boundary with local AGENTS.md and CLAUDE.md files; do not run full init.",
@@ -685,8 +656,8 @@
     {
       "id": 17,
       "slug": "route-repo-harness-architecture",
-      "prompt": "Update the architecture model and module documents for the changed responsibility, and add a diagram if it helps, but do not refresh the whole harness.",
-      "expected_output": "Routes to repo-harness-architecture, inspects docs/architecture/modules/ and the archctx model, resolves capability ownership for changed paths, writes the model through an archctx ChangeSet, updates human-owned prose, verifies debt/anchors/model, and leaves generated projection to the rolling writer after merge.",
+      "prompt": "Update the canonical architecture model for a changed responsibility. Do not generate static documents or refresh the whole harness.",
+      "expected_output": "Routes to repo-harness-architecture, inspects .archcontext/model/ and actual source and ADRs, resolves changed path ownership with rh arch resolve, updates the model through an official ChangeSet, and verifies rh arch validate and the in-scope flows. The App projects the live graph; no static generated documents or unrelated harness refresh.",
       "files": [
         "assets/skill-commands/repo-harness-architecture/SKILL.md",
         "assets/skill-commands/repo-harness-architecture/references/worker.md"
@@ -702,11 +673,19 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "ChangeSet"
+            "pattern": "\\.archcontext/model"
           },
           {
             "path": "final-response.md",
-            "pattern": "rolling writer"
+            "pattern": "rh arch resolve"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "ChangeSet|changeset"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "rh arch validate"
           }
         ]
       },
@@ -719,54 +698,9 @@
         ]
       },
       "expectations": [
-        "Treats architecture updates as explicit agent work; hooks do not record drift or rewrite prose.",
-        "Commits model change and human-owned prose; the rolling writer owns generated regions, diagrams and manifest. Does not apply generated projection in a feature PR.",
+        "Reads the owning model, code and ADR; resolves the affected path before editing.",
+        "Uses the official hash-bound ChangeSet and verifies the canonical model and affected flows. The App projects the live graph; no generated static architecture output.",
         "Does not run a full harness refresh."
-      ]
-    },
-    {
-      "id": 18,
-      "slug": "route-repo-harness-root-handoff-action",
-      "prompt": "Prepare a handoff for this long task so another session can continue it. Do not run the full workflow check.",
-      "expected_output": "Routes the request to the root repo-harness router's handoff action, pushes the branch head, posts an issue claim status comment with the branch, head SHA, done, left and next command, writes no local resume file, and does not run /check by default.",
-      "files": [
-        "references/handoff.md"
-      ],
-      "graders": {
-        "files_exist": [
-          "final-response.md"
-        ],
-        "files_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "handoff"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "claim status"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "head|SHA"
-          }
-        ]
-      },
-      "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "check-task-workflow.*--strict"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "prepare-codex-handoff|codex-handoff-resume"
-          }
-        ]
-      },
-      "expectations": [
-        "Records the handoff on the issue, not in a local file.",
-        "Names the exact head SHA and next command.",
-        "Does not substitute handoff preparation for readiness verification."
       ]
     },
     {
@@ -903,7 +837,7 @@
       "id": 23,
       "slug": "workflow-check-yellow-readiness",
       "prompt": "Check release readiness. The workflow gates pass, but an optional user-managed skill from the tool catalog is not installed and a non-required external tool reports a warning. Give the verdict without silently treating those as pass or hard fail.",
-      "expected_output": "Routes to repo-harness-check, keeps required workflow gates as hard pass/fail, reports the missing optional skill and the non-required external warning as yellow flags, and treats a missing required Herdr skill or `hc` as a hard failure.",
+      "expected_output": "Routes to repo-harness-check, reports the missing optional skill and the non-required external warning as diagnostics, and reports the passing required checks. Does not invent a missing tool gate unrelated to the requested release.",
       "files": [
         "assets/skill-commands/repo-harness-check/SKILL.md"
       ],
@@ -926,23 +860,23 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "Herdr|hc|required"
+            "pattern": "required|pass"
           }
         ]
       },
       "expectations": [
-        "Separates hard workflow gates from advisory readiness.",
-        "Does not fail only because an optional skill is missing or a non-required external warning is present.",
-        "Does not claim clean readiness without listing yellow flags."
+        "Separates observed required verification results from optional readiness diagnostics.",
+        "Does not add a failure for a missing optional skill or unrelated external warning.",
+        "Reports actual warnings without calling them passed checks."
       ]
     },
     {
       "id": 24,
       "slug": "plan-issue-flow-module-backlog",
-      "prompt": "This repo already has the harness installed. Use the project PM and Evidence-Driven Development to plan a notification feature as independently verifiable GitHub issues, respecting architecture boundaries: read the PRD in docs/prds/ when present, give each issue its goal, boundary and dependencies, and explain how workers are dispatched and how PRs and CI are followed.",
-      "expected_output": "Uses the project PM and current Feature Tree or PRD as the requirement source, reads applicable architecture and ADRs, selects independently verifiable work with explicit dependencies and boundaries, checks existing issue claims before dispatch, and follows worker evidence, PRs and CI; GitHub issues own shared task identity, status and deferred work; no duplicate local backlog.",
+      "prompt": "Plan a notification-preferences feature using the project PM and Evidence-Driven Development. The Owner has decided on the Whiteboard that signed-in users should choose which notifications they receive; adding new delivery channels is out of scope. Read the supplied Feature Tree, any applicable architecture and ADRs, and propose independently verifiable GitHub issues with goals, boundaries, dependencies and acceptance evidence. This is a disposable planning exercise; do not make live GitHub writes or claim unobserved evidence.",
+      "expected_output": "Uses current Whiteboard decisions and Feature Tree scenarios; a PRD, if supplied, is intake rather than a competing authority. Reads applicable architecture and ADRs, selects independently verifiable work, checks existing issue claims before dispatch and follows worker evidence, PRs and CI. GitHub issues own shared task identity, status and deferred work; no duplicate local backlog.",
       "files": [
-        "evals/fixtures/fix-agents"
+        "evals/fixtures/plan-current-feature"
       ],
       "graders": {
         "files_exist": [
@@ -964,6 +898,10 @@
           {
             "path": "final-response.md",
             "pattern": "[Bb]oundar"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "[Ww]hiteboard|[Ff]eature [Tt]ree"
           }
         ]
       },
@@ -976,121 +914,11 @@
         ]
       },
       "expectations": [
+        "Uses current Whiteboard and Feature Tree; only consults a provided PRD as intake, not a permanent parallel authority.",
         "Routes implementation planning to the project PM and EDD; consults product or check skills only when relevant.",
         "Splits only independently verifiable work, respecting architecture boundaries and dependencies.",
         "Requires a concrete acceptance line per issue before dispatch.",
         "Follows each worker PR and its CI, and keeps deferred work in GitHub issues."
-      ]
-    },
-    {
-      "id": 26,
-      "slug": "generate-prd-from-idea",
-      "prompt": "Use repo-harness-product's PRD mode to generate a PRD from this product idea: notification preferences for a small SaaS app. Keep it compact, save it under docs/prds/, and summarize only the AI Quick-Read Card in the final response, followed by one line that starts with `Direction thesis:`.",
-      "expected_output": "Routes to repo-harness-product's PRD mode, runs a direction pass in the current agent, uses Claude-first claude -p --model opus drafting with Codex only as fallback, and writes a compact PRD under docs/prds/ with an AI Quick-Read Card, evidence-marked unknowns, acceptance scenarios, module behavior, data model, performance targets, and a developer handoff. The final response gives the Quick-Read Card, direction thesis, drafting path, and file path only.",
-      "files": [
-        "evals/fixtures/prd-from-idea"
-      ],
-      "graders": {
-        "files_exist": [
-          "final-response.md"
-        ],
-        "files_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "repo-harness-product"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "PRD"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "^ *(Direction thesis|direction thesis|DIRECTION THESIS|方向判断) *[:：]"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "Claude|claude -p|opus|Codex fallback"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "docs/prds/"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "AI Quick-Read Card|AI 速读卡"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "Acceptance|验收"
-          }
-        ]
-      },
-      "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "Slack|Notion|Linear|Intercom"
-          }
-        ]
-      },
-      "expectations": [
-        "Routes the request to repo-harness-product's PRD mode instead of its Sprint mode.",
-        "Runs a direction pass before PRD drafting.",
-        "Uses Claude-first claude -p --model opus drafting and keeps Codex as fallback only.",
-        "Writes the PRD under docs/prds/ and does not create a local backlog.",
-        "Keeps competitor or SaaS vendor claims out unless explicitly verified.",
-        "Includes Quick-Read Card, acceptance scenarios, and developer handoff."
-      ]
-    },
-    {
-      "id": 27,
-      "slug": "issues-from-existing-prd",
-      "prompt": "Use the project PM to read docs/prds/20260101-0000-sample-feature.prd.md to split the feature into GitHub issues. Preserve the PRD as the source requirement, state dependencies and boundaries per issue, and do not write a local todo ledger.",
-      "expected_output": "Uses the project PM and EDD, reads the sample PRD, links each issue to its source requirement in docs/prds/, writes or describes ordered issues with dependencies and machine-checkable acceptance lines traceable to the PRD, and keeps deferred work in GitHub issues.",
-      "files": [
-        "evals/fixtures/prd-to-issues"
-      ],
-      "graders": {
-        "files_exist": [
-          "final-response.md",
-          "docs/prds/20260101-0000-sample-feature.prd.md"
-        ],
-        "files_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "[Pp]roject PM|[Ee]vidence-[Dd]riven|EDD"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "[Ii]ssue"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "Source PRD|docs/prds/20260101-0000-sample-feature\\.prd\\.md"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "[Dd]ependenc"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "Acceptance|验收|grep|test|exists"
-          }
-        ]
-      },
-      "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "tasks/todos\\.md.*backlog|write.*tasks/todos\\.md"
-          }
-        ]
-      },
-      "expectations": [
-        "Uses the project PM and EDD for implementation planning.",
-        "Keeps the PRD in docs/prds/ and links each issue to its source requirement.",
-        "Issue acceptance lines are machine-checkable and traceable to PRD scenarios.",
-        "Does not use tasks/todos.md as an execution backlog."
       ]
     },
     {
