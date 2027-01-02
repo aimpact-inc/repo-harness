@@ -2345,7 +2345,7 @@ test('drafts wait for ready and full CI before review or merge', async () => {
     makeCheck('Select test coverage', 'COMPLETED', 'SUCCESS'),
     makeCheck('State boundaries', 'COMPLETED', 'SUCCESS'),
     makeCheck('Typecheck', 'COMPLETED', 'SUCCESS'),
-    makeCheck('LedgerEnforcement', 'COMPLETED', 'SUCCESS'),
+    makeCheck('ADR and feature tree', 'COMPLETED', 'SUCCESS'),
   ];
   const prData = (isDraft: boolean, requiredStatus: 'COMPLETED' | 'IN_PROGRESS', requiredConclusion: string | null, passed: boolean) => ({
     parent: (data: Json) => {

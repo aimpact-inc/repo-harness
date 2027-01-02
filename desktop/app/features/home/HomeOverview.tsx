@@ -15,6 +15,7 @@ export type HomeAnswer =
 
 export interface HomeOverviewActions {
   readonly onOpenChat: () => void;
+  readonly onOpenReplay?: () => void;
   readonly onOpenRepository: (id: string) => void;
   /** Where the active seats are drawn. */
   readonly onOpenSeats: () => void;
@@ -262,7 +263,12 @@ export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewAc
         subtitle={[scope(), props.view.updated ? t("console.home.updated", { time: props.view.updated }) : null]
           .filter(Boolean).join(" · ")}
         subtitleID="home-scope"
-        actions={<Button testID="home-open-chat" size="sm" onPress={() => props.onOpenChat()}>{t("console.home.openChat")}</Button>}
+        actions={<View class="flex-row flex-wrap gap-2">
+          <Button testID="home-open-chat" size="sm" onPress={() => props.onOpenChat()}>{t("console.home.openChat")}</Button>
+          <If when={props.onOpenReplay !== undefined}>
+            <Button testID="home-open-replay" size="sm" variant="outline" onPress={() => props.onOpenReplay?.()}>{t("home.replay.today")}</Button>
+          </If>
+        </View>}
       />
       <View class="grid gap-3" style={TILES}>
         <Each of={props.view.stats} key={stat => stat.id}>

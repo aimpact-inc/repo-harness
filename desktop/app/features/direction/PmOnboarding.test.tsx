@@ -2,18 +2,18 @@ import {expect,open,test} from "nsh/test";
 import {pmDefaultBrainRevision} from "@rh/core/operator/pm-default-brain";
 import {currentSeatsConfig, DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, SEAT_RUNTIMES, SEAT_TOOLS} from "@rh/core/board/seats-settings";
 const PATH="/api/v1/pm-default-brain";
-const FIRST="repo_0123456789abcdef", ID="12345678-1234-4234-8234-123456789abc";
+const FIRST="repo_0123456789abcdef";
+const nativeUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const choices=[{harness:"codex",model:"codex-model",preferred:true},{harness:"claude",model:"claude-model",preferred:false}];
 const ok=(value:unknown)=>({status:200,body:JSON.stringify(value)});
 test("project selection precedes runtime discovery; real explicit nonpreferred model saved once and unknown reconciled by read",async()=>{
   let brain:null|{harness:string;model:string}=null;
   const calls:{path:string;body:Record<string,unknown>}[]=[];
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
-    "OperatorHost.randomUuid":()=>ID,
     "OperatorHost.postWrite":(path:string,body:string)=>{
       const input=JSON.parse(body);calls.push({path,body:input});
       if(path===PATH+"/read")return ok({revision:pmDefaultBrainRevision(brain),brain,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
-      expect(path).toBe(PATH+"/apply");expect(input.brain).toEqual({harness:"claude",model:"claude-model"});expect(input.request_id).toBe(ID);
+      expect(path).toBe(PATH+"/apply");expect(input.brain).toEqual({harness:"claude",model:"claude-model"});expect(typeof input.request_id==="string"&&nativeUuid.test(input.request_id)).toBe(true);
       brain=input.brain;
       return {status:409,body:JSON.stringify({error:{code:"reconcile_required",message:"Unknown",next_action:"Check"}})};
     },
@@ -64,10 +64,10 @@ test("worker routing preferences use the existing settings write, only after an 
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
     network:{"http://127.0.0.1:43123/api/v1/settings/seats":{body:JSON.stringify(settings)}},
     modules:{"repo-harness-native":{
-      "OperatorHost.randomUuid":()=>ID,
       "OperatorHost.postWrite":(path:string,body:string)=>{
         const input=JSON.parse(body);calls.push({path,body:input});
         if(path===PATH+"/read")return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+        expect(typeof input.request_id==="string"&&nativeUuid.test(input.request_id)).toBe(true);
         if(path===PATH+"/apply")return ok({revision:pmDefaultBrainRevision(input.brain),brain:input.brain,changed:true});
         expect(path).toBe("/api/v1/settings/seats");expect(input.expected_revision).toBe("absent");
         expect(Object.values(input.seats.workers).some((worker:any)=>worker.runtime==="claude"&&worker.model==="claude-model")).toBe(true);
@@ -86,6 +86,7 @@ test("worker routing preferences use the existing settings write, only after an 
   await app.press("id:pm-onboard-seats-save");
   await app.waitUntil(()=>app.texts("id:onboard-connected").includes(FIRST));
   expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(1);
+  expect(new Set(calls.filter(call=>call.path.endsWith("/apply")||call.path==="/api/v1/settings/seats").map(call=>call.body.request_id)).size).toBe(2);
 });
 
 test("fresh local config offers an explicit enable for an actually installed Seat runtime, never auto-enables all",async()=>{
@@ -102,10 +103,10 @@ test("fresh local config offers an explicit enable for an actually installed Sea
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,
     network:{"http://127.0.0.1:43123/api/v1/settings/seats":{body:JSON.stringify(settings)},"http://127.0.0.1:43123/api/v1/settings/agents":{body:JSON.stringify(agents)}},
     modules:{"repo-harness-native":{
-      "OperatorHost.randomUuid":()=>ID,
       "OperatorHost.postWrite":(path:string,body:string)=>{
         const input=JSON.parse(body);calls.push({path,body:input});
         if(path===PATH+"/read")return ok({revision:"absent",brain:null,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
+        expect(typeof input.request_id==="string"&&nativeUuid.test(input.request_id)).toBe(true);
         if(path===PATH+"/apply")return ok({revision:pmDefaultBrainRevision(input.brain),brain:input.brain,changed:true});
         expect(path).toBe("/api/v1/settings/agents");expect(input.expected_revision).toBe("absent");
         expect(input.changes).toEqual([{runtime:"claude",enabled:true,uses:[]}]);
@@ -121,6 +122,7 @@ test("fresh local config offers an explicit enable for an actually installed Sea
   await app.press("id:pm-onboard-enable-claude");
   await app.waitUntil(()=>calls.some(call=>call.path==="/api/v1/settings/agents"));
   expect(calls.filter(call=>call.path==="/api/v1/settings/agents").length).toBe(1);
+  expect(new Set(calls.filter(call=>call.path.endsWith("/apply")||call.path==="/api/v1/settings/agents").map(call=>call.body.request_id)).size).toBe(2);
   expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(0);
 });
 
@@ -128,11 +130,11 @@ test("after a lost acknowledgement, restarting the onboarding component re-reads
   let brain:null|{harness:string;model:string}=null;
   const calls:{path:string;body:Record<string,unknown>}[]=[];
   const app=await open("./PmOnboarding.fixture.tsx",{width:900,height:720,modules:{"repo-harness-native":{
-    "OperatorHost.randomUuid":()=>ID,
     "OperatorHost.postWrite":(path:string,body:string)=>{
       const input=JSON.parse(body);calls.push({path,body:input});
       if(path===PATH+"/read")return ok({revision:pmDefaultBrainRevision(brain),brain,choices:input.discover_brains?choices:[],runtimes:input.discover_brains?choices.map(choice=>({harness:choice.harness,installation:"installed",pm_connectable:true,seat_runtime:choice.harness,seat_models:[choice.model]})):[]});
       expect(path).toBe(PATH+"/apply");
+      expect(typeof input.request_id==="string"&&nativeUuid.test(input.request_id)).toBe(true);
       brain=input.brain;
       return {status:409,body:JSON.stringify({error:{code:"reconcile_required",message:"Unknown",next_action:"Check"}})};
     },

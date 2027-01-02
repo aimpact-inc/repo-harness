@@ -1,3 +1,4 @@
+import { projectFactoryHome, readFactoryTerminals } from './factory-live';
 import { previewLegacyPmCutover, attestLegacyPmCutover } from './pm-cutover';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
@@ -1179,25 +1180,30 @@ async function conversationRequest(
 
 async function desktopRequest(
   store: MailboxStore, access: MailboxBbsAccess, digest: string, request: Record<string, unknown>,
-  signal: AbortSignal, readTargets: ConversationReader,
+  signal: AbortSignal, readTargets: ConversationReader, env: NodeJS.ProcessEnv,
 ) {
   const grant = access.grant(digest);
   if (!grant) throw new MailboxServiceError(UNBOUND_CODE);
   if (grant.kind === 'conversation') return conversationRequest(store, access, digest, grant.repository_id, request, signal, readTargets);
-  if (request.op !== 'bbs_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
+  if (request.op !== 'bbs_home' && request.op !== 'factory_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
   assertExactFields(request);
   if (request.op === 'revoke_bbs_home') {
     access.revoke(digest);
     return null;
   }
-  const repository_ids = await access.verifiedGrantScope(digest, signal);
+  const repository_ids = request.op === 'factory_home' ? access.grantScope(digest) : await access.verifiedGrantScope(digest, signal);
   if (!repository_ids) throw new MailboxServiceError(UNBOUND_CODE);
   for (const repository_id of repository_ids) {
     authorize(store, { kind: 'desktop', repository_ids }, { kind: 'read_projection', repository_id });
   }
+  const source = request.op === 'factory_home' ? await readFactoryTerminals(env, signal) : null;
+  signal.throwIfAborted();
+  // A factory snapshot waited on a local subprocess: recheck the verified grant after it.
+  if (request.op === 'factory_home' && !await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
   const home = access.port.home(repository_ids);
+  const reply = request.op === 'factory_home' ? { ...home, factory: projectFactoryHome(store, home, source, env) } : home;
   if (!access.grantScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
-  return home;
+  return reply;
 }
 
 function executeRequest(
@@ -1206,7 +1212,7 @@ function executeRequest(
   readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
-  if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
+  if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets, env);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
@@ -1428,6 +1434,7 @@ function executeRequest(
       });
     }
     case 'bbs_home':
+    case 'factory_home':
     case 'revoke_bbs_home':
     case 'conversation_observe':
     case 'conversation_roster':

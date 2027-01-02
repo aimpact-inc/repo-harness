@@ -6,12 +6,13 @@ Generated repos use a minimal documentation profile by default.
 
 - `docs/spec.md`: durable product intent and the stable product or operator outcome.
 - `.archcontext/model/`: canonical architecture facts. RH.app presents the architecture.
-- `tasks/lessons.md`: the one local task document. Issue/PR owns current and deferred work.
 - `.ai/harness/`: workflow policy, checks, handoff, failures, and run state.
 
 ## On Demand
 
 Create these only when the agent has concrete repo evidence or the user asks:
+
+- `tasks/lessons.md`: optional correction-derived advisory memory. Issue/PR owns current and deferred work.
 
 - `docs/brief.md`: product positioning and user scope.
 - `docs/tech-stack.md`: confirmed runtime, framework, and dependency choices.
