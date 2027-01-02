@@ -5,9 +5,9 @@ name: Task Session Record
 status: active
 parent: capability.workflow-engine.execution-primitives
 layer: effects
-summary: Holds the persisted task session and task workspace record types, their Node-safe reader, the process proof check and the closed-runtime check that the worktree sweep reads.
+summary: Holds the persisted Herdr Core task session and task workspace record types, their Node-safe reader, the process proof check and the closed-runtime check that the worktree sweep reads.
 responsibilities:
-  - Own the binding, start intent, created pane and task workspace record types, and the Herdr endpoint record field.
+  - Own the Herdr Core binding, start intent, created terminal and task workspace record types, and the Herdr endpoint record field. Refuse older non-Core bindings and intents without altering their evidence.
   - Read and check a task session binding against its intent and creation records without contacting Herdr.
   - Report whether the recorded runtime of a task worktree is closed.
   - Own the task session directory path of a primary checkout.
