@@ -278,7 +278,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   if (steps.every((step) => step.status !== 'failed')) {
     steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && hostAdapters, env));
   }
-  steps.push(...writeRuntimeIgnoreRules(env, updateMode));
+  steps.push(...writeRuntimeIgnoreRules(env, opts.retireLegacyUserExcludes === true));
   if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
     const retirement = retireFleet(env, opts.transaction);
     if (retirement) steps.push(retirement);

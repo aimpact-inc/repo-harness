@@ -44,12 +44,12 @@ const RETIRE_USER_EXCLUDES_STEP = 'retire user-level runtime ignore block';
 
 /**
  * Writes the runtime-state block into each adopted repository's `.git/info/exclude`.
- * Update then runs the one-shot removal of the block that earlier releases wrote to the user-level Git excludes file.
+ * Only an explicit clean reinstall can remove a verified old user-level block.
  */
-export function writeRuntimeIgnoreRules(env: NodeJS.ProcessEnv, updateMode: boolean): GlobalRuntimeStep[] {
+export function writeRuntimeIgnoreRules(env: NodeJS.ProcessEnv, retireLegacy: boolean): GlobalRuntimeStep[] {
   const repositories = writeRepositoryExcludes(env);
   const step: GlobalRuntimeStep = { step: RUNTIME_IGNORE_RULES_STEP, status: repositories.status, detail: repositories.detail };
-  return updateMode ? [step, { step: RETIRE_USER_EXCLUDES_STEP, ...retireUserExcludesBlock(env, repositories) }] : [step];
+  return retireLegacy ? [step, { step: RETIRE_USER_EXCLUDES_STEP, ...retireUserExcludesBlock(env, repositories) }] : [step];
 }
 
 export function configureProtectedHelperPlatform(

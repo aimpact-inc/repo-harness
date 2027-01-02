@@ -5,7 +5,6 @@ import { projectIgnoreBlock, renderManagedBlock } from '../../core/adoption/mana
 import { markedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import { HostConfigError } from '../../core/host-config/types';
 import { removeRuntimeStateIgnoreBlock, RUNTIME_STATE_IGNORE_CONTENT, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
-import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from '../../effects/host-config/block-recovery';
 import { decode, openRepositoryFileGate } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryExcludePath, resolveHostConfigRepository, type HostConfigRepository } from '../../effects/host-config/repository';
 import { expectedOf, hostConfigPaths, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
@@ -138,12 +137,28 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string
 }
 
 /**
- * One-shot migration (#2844): earlier releases wrote the runtime-state block to the user-level
- * Git excludes file. Update removes only that block, after every registered repository holds its
- * own proved block; a failed or unavailable repository block keeps it, and so does a user-level
- * file that is itself a repository exclude target. User links are followed.
+ * Read-only clean-reinstall preview: only the exact released RH block is
+ * a retirement candidate, never the user-owned file.
  */
-export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: RepositoryExcludesResult, preview?: string[]): { status: 'ok' | 'skipped'; detail: string } {
+export function planUserExcludesRetirement(env: NodeJS.ProcessEnv): string | null {
+  try {
+    const excludes = userExcludesFilePath(env);
+    if (!excludes.ok || !existsSync(excludes.path)) return null;
+    const target = resolveHostPath(hostConfigPaths(env), excludes.path);
+    const bytes = observeFile(target).bytes;
+    if (bytes === null) return null;
+    const removal = removeRuntimeStateIgnoreBlock(bytes.toString('latin1'));
+    if (removal.status !== 'removed' || removal.editedBlock !== undefined) return null;
+    // The explicit preview may run before the recognized obsolete ledger is
+    // archived. It identifies a candidate only; the actual transaction checks
+    // current ownership and repository-local proof before writing.
+    return excludes.path;
+  } catch { return null; }
+}
+
+/** One-time removal, called only by explicit clean reinstall after current
+ * repository-local rules are proved. Unknown/edited user data always stays. */
+export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: RepositoryExcludesResult): { status: 'ok' | 'skipped'; detail: string } {
   const excludes = userExcludesFilePath(env);
   if (!excludes.ok) return { status: 'skipped', detail: `user-level Git excludes file not resolved; nothing removed: ${excludes.error}` };
   const path = excludes.path;
@@ -161,25 +176,14 @@ export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: Re
     if (repositories.targets.includes(target)) {
       return { status: 'skipped', detail: `${path}: kept the runtime-state block; this file is also a repository exclude file` };
     }
-    if (removal.status !== 'removed') {
-      return { status: 'skipped', detail: `${path}: kept the ${removal.status} runtime-state block; move your rules outside the markers, then delete the block` };
+    if (removal.status !== 'removed' || removal.editedBlock !== undefined) {
+      return { status: 'skipped', detail: `${path}: retained an unbalanced or edited block; no user data removed` };
     }
     assertWriteTarget(target, env);
-    if (preview) {
-      if (removal.editedBlock) preview.push(path);
-      return { status: 'ok', detail: `would remove runtime-state from ${path}` };
-    }
-    let notice: string | undefined;
-    if (removal.editedBlock) {
-      const paths = hostConfigPaths(env);
-      recordBlockRecovery(paths, target, bytes);
-      const lines = removedIgnoreLines(Buffer.from(removal.editedBlock, 'latin1').toString('utf8'), false);
-      notice = recoveryNotice(path, blockRecovery(paths, bytes, [SELECTOR], lines));
-    }
     const result = Buffer.from(removal.content, 'latin1');
     snapshotHostConfigWrite(target, current, bytes, result);
     replaceTarget(target, result, current);
-    return { status: 'ok', detail: notice ?? `${path}: removed the runtime-state block; each adopted repository holds it in .git/info/exclude` };
+    return { status: 'ok', detail: `${path}: removed the runtime-state block; each adopted repository holds it in .git/info/exclude` };
   } catch (error) {
     return { status: 'skipped', detail: `${path}: kept the runtime-state block: ${error instanceof Error ? error.message : String(error)}` };
   }
