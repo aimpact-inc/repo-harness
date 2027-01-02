@@ -9,7 +9,6 @@ import { isRepoHarnessSourceCheckout } from '../source-checkout';
 import { loadWorkflowContractAsset } from '../../core/adoption/workflow-contract-asset';
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
-import { isReleasedPackageScript, isReleasedPackageScriptKey, isReleasedReferenceConfig, withoutReleasedRootRules } from './released-values';
 import type { SkillSurfacePackage } from '../../core/skill-surface/catalog';
 import { readSkillSurfaceCatalog } from '../skill-catalog';
 
@@ -252,20 +251,6 @@ function classifyGeneratedShape(root: string, path: string, contractPath: string
     : { ownership: 'owned-modified', proof: 'generated-shape', reason: 'Git HEAD, the index and the worktree must match. Keep this file.' };
 }
 
-/** `docs/reference-configs` files that a release wrote. `rh docs show <doc id>` prints the packaged document. */
-function scanReferenceConfigCopies(root: string, add: AddItem): void {
-  const directory = join(root, 'docs/reference-configs');
-  if (!isLegacyPathSafe(root, directory, false) || !stat(directory)?.isDirectory()) return;
-  for (const name of readdirSync(directory).sort()) {
-    const path = join(directory, name);
-    if (!name.endsWith('.md') || !stat(path)?.isFile()) continue;
-    const bytes = readFileSync(path);
-    if (!isReleasedReferenceConfig(name.slice(0, -'.md'.length), bytes.toString('utf8'))) continue;
-    add({ location: 'project', surface: 'file', path, retiredBy: '4447 retired-reference-config-copies', ownership: 'owned-clean', proof: 'historical-fingerprint',
-      action: 'remove', expectedContentHash: sha256Prefixed(bytes) });
-  }
-}
-
 /** Revalidate a refresh source against the same copy projection used by staging. */
 export function hashUpgradeSource(
   sourcePath: string, packageRoot: string, sourceSurface: LeftoverItem['sourceSurface'],
@@ -350,27 +335,6 @@ function restorableTrackedFile(root: string, name: string, bytes: Buffer, mode: 
     && git(['ls-files', '--stage', '--', name]) === `${permissions} ${hash} 0\t${name}`;
 }
 
-export function rootContextRemovals(root: string): LeftoverItem[] {
-  if (isRepoHarnessSourceCheckout(root)) return [];
-  const items: LeftoverItem[] = [];
-  for (const name of ROOT_CONTEXT_FILES) {
-    const path = join(root, name);
-    if (!isLegacyPathSafe(root, path, false)) continue;
-    const entry = stat(path);
-    if (!entry?.isFile() || entry.nlink !== 1) continue;
-    const bytes = readFileSync(path);
-    const remaining = withoutReleasedRootRules(bytes);
-    if (remaining === undefined) continue;
-    const clean = restorableTrackedFile(root, name, bytes, Number(entry.mode));
-    items.push({ location: 'project', surface: 'file', path, retiredBy: 'released-root-rules', proof: 'released-root',
-      ownership: clean ? 'owned-clean' : 'owned-modified', expectedContentHash: sha256Prefixed(bytes),
-      action: !clean ? 'report' : remaining === null ? 'remove' : 'strip',
-      reason: clean ? 'Remove only released root rules. Git HEAD holds the original file.'
-        : 'Git HEAD, the index and the worktree must match. Keep this file.' });
-  }
-  return items;
-}
-
 function scanGlobalDocuments(options: LegacyInventoryOptions, actions: readonly RetirementAction[], add: AddItem, packages: readonly SkillSurfacePackage[]): void {
   const retired = actions.filter((action) => action.action === 'remove' && action.otherContent !== 'user');
   const liveNames = new Set(packages.map((pkg) => pkg.name));
@@ -437,7 +401,7 @@ function rootRunTarget(args: string): string | null {
   return null;
 }
 
-/** Report broken script references and edits to previously shipped keys without changing the manifest. */
+/** Report broken script references without changing the manifest. */
 function scanPackageScripts(root: string, add: AddItem): void {
   const path = join(root, 'package.json');
   if (!isLegacyPathSafe(root, path, false) || !stat(path)?.isFile()) return;
@@ -454,10 +418,8 @@ function scanPackageScripts(root: string, add: AddItem): void {
   // `bun run` falls back to a file or a local binary; `npm run` runs only script keys.
   const resolves = (runner: string, target: string): boolean => Object.hasOwn(scripts, target)
     || (runner === 'bun' && (stat(join(root, target)) !== null || stat(join(root, 'node_modules/.bin', target)) !== null));
-  const customized = Object.entries(scripts).flatMap(([key, command]) =>
-    isReleasedPackageScriptKey(key) && !isReleasedPackageScript(key, command) ? [`${key}: ${JSON.stringify(command)}`] : []);
   const findings = Object.entries(scripts).flatMap(([key, command]) => {
-    if (typeof command !== 'string' || isReleasedPackageScript(key, command)) return [];
+    if (typeof command !== 'string') return [];
     const retired = [...command.matchAll(/(?<![\w./@-])(?:rh|repo-harness) run ([^\s;&|'"`)]+)/g)]
       .map((match) => match[1]!).filter((helper) => !runnable.has(helper));
     const replacement = retired.some((helper) => ['contract-worktree', 'contract-worktree.sh'].includes(helper))
@@ -469,16 +431,9 @@ function scanPackageScripts(root: string, add: AddItem): void {
     });
     return retired.length > 0 || missing.length > 0 || retiredCli.length > 0 ? [`${key}: ${command}${[...retiredCli, ...replacement, ...missing].join('')}`] : [];
   });
-  const customizedNotice = customized.length === 0 ? ''
-    : `These package scripts differ from every released value. Review them in package.json: ${customized.join('; ')}`;
-  if (findings.length === 0) {
-    if (customized.length > 0) {
-      add({ location: 'project', surface: 'file', path, retiredBy: 'customized-managed-value', ownership: 'unowned', proof: null, action: 'report', advisory: true, reason: customizedNotice });
-    }
-    return;
-  }
+  if (findings.length === 0) return;
   add({ location: 'project', surface: 'file', path, retiredBy: 'retired-script-reference', ownership: 'unowned', proof: null, action: 'report',
-    reason: `Package scripts call a helper that rh run does not expose, a script that package.json does not define, or the retired ${RETIRED_CLI_NAME} command; review them without automatic edits: ${findings.join('; ')}${customizedNotice && `. ${customizedNotice}`}` });
+    reason: `Package scripts call a helper that rh run does not expose, a script that package.json does not define, or the retired ${RETIRED_CLI_NAME} command; review them without automatic edits: ${findings.join('; ')}` });
 }
 
 /** A name in prose is advisory. A script that invokes the retired command stays pending. */
@@ -681,7 +636,6 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
   if (projectEnabled) {
     const retiredPaths = actions.filter((action) => (action.location ?? 'project') === 'project' && action.action === 'remove' && action.otherContent !== 'user').flatMap((action) => [...(action.paths ?? [])]).filter((path) => !path.includes('*'));
     const root = resolve(options.cwd);
-    if (!options.skipRootContext) rootContextRemovals(root).forEach(add);
     const scanDocument = (path: string): void => {
       if (!isLegacyPathSafe(root, path, false) || !stat(path)?.isFile()) return;
       const content = readFileSync(path, 'utf8');
@@ -701,7 +655,6 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
     };
     walk(join(root, '.ai'));
     scanPackageScripts(root, add);
-    scanReferenceConfigCopies(root, add);
     scanRetiredCliCalls(root, add);
     for (const rule of RETIRED_RUNTIME_IGNORE_RULES) {
       for (const file of retiredRuntimeRuleFiles(root, rule)) {
