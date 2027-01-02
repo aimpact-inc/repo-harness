@@ -195,28 +195,18 @@ which can read that user's files.
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to its logical project PM. Coordinate another current same-repository Worker assignment; read its own verified project BBS context and match. Void or inspect messages it sent. No execution-slot read. |
-| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
+| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
 | Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to its logical project PM; read its own verified project BBS context and match. Void or inspect messages it sent. |
 | Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list live Worker bindings of that repository. The persistent project PM has its separate input channel. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client (retired) | Historically used the Supervisor key only for validated registered-repository and parent watcher registration. It had no seat binding and was removed with the legacy attention engine. |
 
-`rh mail processed <message-id> [--json]` records confirmed handling of one
-message. Only the current bound orchestrator of the message's recipient
-assignment can run it, and only for an `acknowledged` message that assignment
-received. Workers, gatekeepers, another repository or assignment, and unknown
-IDs return `mail_scope_denied`. An absent or revoked key, including an old
-assignment, returns `mail_caller_unbound`. Other states return
-`mail_state_transition_refused`. With `--json`, the success envelope is
-`{ok:true,result:{message_id,state:"processed"}}`, with only those two fields in
-`result`. The operation grants no approval, acceptance, action replay or slot
-release, and gives no other right. ACK alone does not mark a message processed,
-and the Supervisor never marks it automatically. Neither ACK nor processed
-releases the execution slot or exercises release authority. The Supervisor
-releases a slot only after a confirmed turn end for a delivered wake. After an
-uncertain ACK or `processed` outcome, the bound recipient orchestrator can use
-`rh mail read <message-id>` to verify the state and must not repeat the
-underlying work.
+Native seat processing of an acknowledged message is retired. Current Workers
+acknowledge receipt; a logical project PM settles reports through its own durable
+input channel. Supervisor delivery processing can transition a stored receipt
+without granting approval, acceptance, action replay or slot release. ACK and
+processing remain distinct; only confirmed turn end for a delivered wake releases
+its slot. Historical message receipts remain unchanged.
 
 `list_execution_slots` is limited to the Supervisor and the current orchestrator
 of its own repository. The service refuses a worker and a request for another
@@ -273,7 +263,7 @@ advisor is still required.
 
 | State layer | States and rules |
 | --- | --- |
-| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. The current bound orchestrator of the recipient assignment explicitly moves an `acknowledged` message to `processed` after handling it. The sender seat or the Supervisor voids a `queued` or `acknowledged` message to `superseded`; `processed` stays final, and a repeated void returns the same result. |
+| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. Only Supervisor delivery processing can move an `acknowledged` ordinary mailbox message to `processed`; the logical project PM settles its own input. The sender seat or the Supervisor voids a `queued` or `acknowledged` message to `superseded`; `processed` stays final, and a repeated void returns the same result. |
 | Wake | `pending` until admitted, `held` while blocked and `unavailable` when the wake route is unavailable. `sent` records confirmed submission. Recheck held or unavailable work before making it pending again. |
 | Business action | `pending`, `running`, `completed`, `outcome_unknown`. Unconfirmed execution goes to `outcome_unknown`. Check the canonical result in GitHub, the worktree or run state. Complete a proven action and retry only after evidence shows the action did not run. |
 
@@ -290,13 +280,10 @@ report proves receipt, not acceptance. The sender seat or the Supervisor may
 inspect whether a message exists and its state without reading the body;
 another caller gets `mail_scope_denied`.
 
-Worker reports travel in assignment-bound mailbox messages. A native Codex
-worker writes one local result under `.repo-harness/` with the explicit files,
-check results and PR draft, and reports only its relative path and SHA-256
-digest. The orchestrator verifies the assigned recipient and digest, acknowledges
-receipt, finishes handling against authoritative state by committing only the
-named files, and only then explicitly runs `rh mail processed`. It never
-auto-marks a message to force a restart and does not clean up before handling.
+Worker reports go to the logical project PM inbox. A report can point to its
+PR, scope and actual verification evidence; receipt is not acceptance or task
+completion. The PM records its own confirmed outcome against authoritative
+state, without a native coordinator processing command.
 
 Only worker reports switch to the mailbox. Program control to a verified
 advisor and the advisor's own peer handoff recovery continue until the resident
