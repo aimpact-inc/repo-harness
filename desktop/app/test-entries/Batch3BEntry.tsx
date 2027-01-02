@@ -185,8 +185,6 @@ const ALL_SEAT_RANGES = Object.fromEntries(
 
 const SAMPLE_SEATS: SeatsConfigV1 = {
   ...DEFAULT_SEATS_CONFIG,
-  // Historic hidden control used a now-disabled host; only the current worker should block save.
-  orchestrator: { runtime: "agy", model: "gemini-4-neon-high", effort: null, advisor_model: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] },
   workers: {
     "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
     "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
