@@ -164,9 +164,9 @@ describe("Current project worker conversations", () => {
     const worker = (digit: string, changes: Partial<ConversationThreadV1>) => thread(digit, {
       seat_ref: conversationSeatRef(FIRST, "t" + digit), ...changes,
     });
-    const { app, bodies } = await openProject({ read: () => ok(page(FIRST, {
+    const observed = page(FIRST, {
       // A real old coordinator can still exist in the read. It is not the project PM.
-      orchestrator: thread("9", { messages: [text("old", "Retired coordinator history")] }),
+      orchestrator: thread("9", { messages: [text("m1", "Retired coordinator history")] }),
       workers: [
         worker("a", { omitted_messages: 7, source_truncated: true,
           messages: [text("m1", "Ship the panes", "user"), {
@@ -183,7 +183,8 @@ describe("Current project worker conversations", () => {
         worker("d", { host: "agy", availability: { state: "unavailable", reason: "session_unbound" } }),
         worker("e", { source_truncated: true }), worker("f", {}),
       ],
-    })) }, 1000, () => ({ "board/seats": { ...SEATS, seats: addresses.map(digit => workerSeat("t" + digit)) } }), 1440);
+    });
+    const { app, bodies } = await openProject({ read: () => ok(observed) }, 1000, () => ({ "board/seats": { ...SEATS, seats: addresses.map(digit => workerSeat("t" + digit)) } }), 1440);
     expect(bodies("read")).toEqual([]);
     await pickWorker(app, "ta");
     await app.waitFor("text:Ship the panes");
@@ -241,22 +242,31 @@ describe("Current project worker conversations", () => {
     expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
   });
 
-  test("a selected worker report links only to another thread in the actual read", async () => {
-    const source = thread("a", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [
-      { id: "report_" + "8".repeat(32), role: "report", thread_id: threadId("f"), issue: 503 },
-      { id: "report_" + "9".repeat(32), role: "report", thread_id: threadId("b"), issue: 502 },
-      text("answer", "Read the report"),
-    ] });
+  test("historic coordinator reports stay out of current Worker transcripts; the user chooses the actual thread", async () => {
+    const source = thread("a", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Actual first thread")] });
     const target = thread("b", { issue: 502, seat_ref: conversationSeatRef(FIRST, "t3"), messages: [text("m1", "Actual second thread")] });
-    const { app, bodies } = await openProject({ read: () => ok(page(FIRST, { workers: [source, target] })) }, 900,
+    // Protocol reports are the old coordinator's log records, not legal Worker messages.
+    const reports = [
+      { id: "report_" + "8".repeat(32), role: "report" as const, thread_id: threadId("f"), issue: 503 },
+      { id: "report_" + "9".repeat(32), role: "report" as const, thread_id: threadId("b"), issue: 502 },
+      text("m1", "Read the historic report"),
+    ];
+    const observed = page(FIRST, { orchestrator: thread("9", { messages: reports }), workers: [source, target] });
+    expect(() => page(FIRST, { workers: [{ ...source, messages: reports }, target] })).toThrow("operator conversation is invalid");
+    const { app, bodies } = await openProject({ read: () => ok(observed) }, 900,
       () => ({ "board/seats": { ...SEATS, seats: [workerSeat("t2"), workerSeat("t3", 502)] } }), 1440);
     await pickWorker(app, "t2");
-    await app.waitFor("id:conversation-worker-thread >> id:conversation-report_" + "9".repeat(32));
-    expect(app.shows(`id:conversation-report_${"8".repeat(32)} >> text:#503`)).toBe(true);
-    expect(app.shows(`role:button[${en("conversation.role.report")}: #503]`)).toBe(false);
-    await app.press("id:conversation-report_" + "9".repeat(32));
+    await app.waitFor("text:Actual first thread");
+    expect(app.shows(`id:conversation-report_${"8".repeat(32)}`)).toBe(false);
+    expect(app.shows(`id:conversation-report_${"9".repeat(32)}`)).toBe(false);
+    expect(app.texts()).not.toContain("Read the historic report");
+    expect(app.texts()).not.toContain("Actual second thread");
+    await pickWorker(app, "t3");
     await app.waitFor("text:Actual second thread");
-    expect(bodies("read").filter(body => body.mode === "open")).toEqual([{ repository_id: FIRST, mode: "open" }]);
+    expect(app.texts()).not.toContain("Actual first thread");
+    expect(bodies("read").filter(body => body.mode === "open")).toEqual([
+      { repository_id: FIRST, mode: "open" }, { repository_id: FIRST, mode: "open" },
+    ]);
   });
 
   test("two workers on one issue use their own observed seat and pull request", async () => {
@@ -734,16 +744,20 @@ test("an unregistered project has no New terminal", async () => {
 test("Bot and Code share one native lease for the exact selected worker of two on one issue", async () => {
   const seats = [workerSeat("t1"), workerSeat("t2")];
   let nonce = 0, replaced = false, grant = false;
-  const selectedBinding = () => binding(replaced ? "a" : nonce === 1 ? "6" : "e");
+  const observation = (repositoryId: string, generation: number, replacement: boolean) => page(repositoryId, {
+    orchestrator: null,
+    workers: [
+      thread("5", { binding: binding(generation === 1 ? "5" : "d"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages: [text("m1", "First same-name worker")] }),
+      thread("6", { binding: binding(replacement ? "a" : generation === 1 ? "6" : "e"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", replacement ? "Replacement process" : "Second same-name worker")] }),
+    ],
+  });
+  // Validate every mock state outside the native bridge: a decoder failure must fail this test directly.
+  for (const generation of [1, 2]) for (const replacement of [false, true]) expect(() => observation(FIRST, generation, replacement)).not.toThrow();
   const { app, clock, bodies } = await openProject({
     read: ({mode, repository_id}) => {
       // Like the real service: a new view after close gets a new nonce and bindings.
       if (mode === "open" && !grant) { grant = true; nonce++; }
-      const workers = [
-        thread("5", { binding: binding(nonce === 1 ? "5" : "d"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages: [text("a", "First same-name worker")] }),
-        thread("6", { binding: selectedBinding(), issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("b", replaced ? "Replacement process" : "Second same-name worker")] }),
-      ];
-      return grant ? ok(page(repository_id!, { orchestrator: null, workers })) : refuse(403, "conversation_access_ended");
+      return grant ? ok(observation(repository_id!, nonce, replaced)) : refuse(403, "conversation_access_ended");
     },
     close: () => { grant = false; return ok({status:"closed"}); },
     focus: ({binding: target}) => target === binding("6") ? ok({status:"focused"}) : refuse(409, "conversation_pane_unavailable"),
@@ -796,11 +810,12 @@ test("Bot and Code share one native lease for the exact selected worker of two o
 
 test("Code while the selected Worker's first read is delayed never opens a different same-name pane", async () => {
   const workers = [
-    thread("5", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages:[text("a","First worker")] }),
-    thread("6", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages:[text("b","Second worker")] }),
+    thread("5", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages:[text("m1","First worker")] }),
+    thread("6", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages:[text("m1","Second worker")] }),
   ];
+  const observed = page(FIRST, {orchestrator:null,workers});
   const { app, bodies, clock } = await openProject({
-    read: ({mode}) => ({...ok(page(FIRST, {orchestrator:null,workers})), ...(mode === "open" ? {delayMs:6000} : {})}),
+    read: ({mode}) => ({...ok(observed), ...(mode === "open" ? {delayMs:6000} : {})}),
   }, 900, () => ({"board/seats":{...SEATS,seats:[workerSeat("t1"),workerSeat("t2")]}}), 1440);
   await pickWorker(app,"t2");
   await app.waitUntil(() => bodies("read").length === 1);
