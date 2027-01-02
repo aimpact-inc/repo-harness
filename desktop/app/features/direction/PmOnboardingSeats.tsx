@@ -1,5 +1,5 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { SEAT_RUNTIMES, ROUTING_CLASSES, WORKER_TOOLS, seatHostId, agySeatTools, allSeatIds, getSeatConfig, isCurrentRoleSeatId, type CurrentRoleSeatId, type SeatConfigV1, type SeatRuntime, type RoutingClass } from "@rh/core/board/seats-settings";
+import { SEAT_RUNTIMES, ROUTING_CLASSES, WORKER_TOOLS, seatHostId, agySeatTools, allSeatIds, getSeatConfig, isCurrentRoleSeatId, seatRequiresEnabledHost, type CurrentRoleSeatId, type SeatConfigV1, type SeatRuntime, type RoutingClass } from "@rh/core/board/seats-settings";
 import { workerSeatId } from "@rh/core/board/worker-seat-id";
 import type { PmBrainChoice } from "@rh/core/operator/pm-configuration";
 import { createSeatsSettingsForm, setOptionalSeat, setPriority, setSeatModel, setSeatRuntime } from "../board/seats-api";
@@ -42,6 +42,17 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     agents.submit();
   };
   const roles=computed(()=>{const draft=form.draft();return draft?allSeatIds(draft).filter((id):id is CurrentRoleSeatId=>isCurrentRoleSeatId(id)&&getSeatConfig(draft,id)!==null):[];});
+  // The section writer validates every seat. A fresh host may display the
+  // shipped Codex gatekeeper even when only Claude is enabled (no pool cache).
+  // Ask for an explicit replacement instead of persisting hidden defaults.
+  const blockedSeats=computed(()=>{
+    const draft=form.draft(),ranges=settings()?.ranges;
+    if(!draft||!ranges)return [];
+    return allSeatIds(draft).filter(id=>{
+      const seat=getSeatConfig(draft,id);
+      return seat!==null&&seatRequiresEnabledHost(id,seat)&&!ranges.runtimes.some(range=>range.id===seat.runtime&&range.enabled);
+    });
+  });
   const add=(choice:PmBrainChoice&{harness:SeatRuntime})=>{
     const selected=role(),ranges=settings()?.ranges;
     if(!ranges)return;
@@ -64,9 +75,14 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
     <Text class="text-sm text-muted-foreground">{t("pm.onboard.seatsHint")}</Text>
     <If when={settings()} else={<Text class="text-xs text-muted-foreground">{t(form.view().kind==="unavailable"?"settings.failed.title":"ui.loading")}</Text>}>
       <View class="flex-row flex-wrap gap-1">
-        <Button size="xs" variant={role()===null?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(null)}>{t("pm.onboard.workers")}</Button>
-        <Each of={roles()} key={id=>id}>{id=><Button size="xs" variant={role()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(id())}>{id()}</Button>}</Each>
+        <Button testID="pm-onboard-seat-workers" size="xs" variant={role()===null?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(null)}>{t("pm.onboard.workers")}</Button>
+        <Each of={roles()} key={id=>id}>{id=><Button testID={`pm-onboard-role-${id()}`} size="xs" variant={role()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>role.set(id())}>{id()}</Button>}</Each>
       </View>
+      <Each of={blockedSeats()} key={id=>id}>{id=><View class="flex-row items-center gap-1" testID={`pm-onboard-blocked-${id()}`}>
+        <Text class="flex-1 text-xs text-warning-text">{t("pm.onboard.seatNeedsChoice",{seat:id(),runtime:getSeatConfig(form.draft()!,id())!.runtime})}</Text>
+        <If when={isCurrentRoleSeatId(id())}><Button testID={`pm-onboard-replace-${id()}`} size="xs" variant="outline" disabled={formLocked(form)}
+          onPress={()=>{const selected=id();if(isCurrentRoleSeatId(selected))role.set(selected);}}>{t("pm.onboard.chooseSeatReplacement")}</Button></If>
+      </View>}</Each>
       <If when={role()===null}>
         <View class="flex-row gap-1 flex-wrap">
           <Each of={ROUTING_CLASSES} key={id=>id}>{id=><Button size="xs" variant={tier()===id()?"secondary":"outline"} disabled={formLocked(form)} onPress={()=>tier.set(id())}>{t(`seats.routing.${id()}`)}</Button>}</Each>
@@ -107,7 +123,7 @@ export function PmOnboardingSeats(props:{readonly origin:string;readonly choices
       <Button size="sm" variant="outline" onPress={form.reload}>{t("pm.refresh")}</Button>
     </If>
     <View class="flex-row gap-2">
-      <Button testID="pm-onboard-seats-save" size="sm" disabled={form.request()===null||formLocked(form)||formLocked(agents)||form.changedElsewhere()} onPress={()=>{submitted.set(true);form.submit();}}>{t("pm.onboard.saveSeats")}</Button>
+      <Button testID="pm-onboard-seats-save" size="sm" disabled={blockedSeats().length>0||form.request()===null||formLocked(form)||formLocked(agents)||form.changedElsewhere()} onPress={()=>{submitted.set(true);form.submit();}}>{t("pm.onboard.saveSeats")}</Button>
       <Button testID="pm-onboard-seats-skip" size="sm" variant="ghost" disabled={form.save().kind==="saving"||agents.save().kind==="saving"} onPress={props.onDone}>{t("pm.onboard.skipSeats")}</Button>
     </View>
   </View>;

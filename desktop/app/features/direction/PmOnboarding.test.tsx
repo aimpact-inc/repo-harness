@@ -72,6 +72,7 @@ test("worker routing preferences use the existing settings write, only after an 
         expect(path).toBe("/api/v1/settings/seats");expect(input.expected_revision).toBe("absent");
         expect(Object.values(input.seats.workers).some((worker:any)=>worker.runtime==="claude"&&worker.model==="claude-model")).toBe(true);
         expect(input.seats.routing.normal[0].priority).toBe(1);
+        expect(input.seats.gatekeeper).toMatchObject({runtime:"claude",model:"claude-model"});
         return ok({config_revision:"sha256:"+"a".repeat(64),changed_keys:["seats.workers","seats.routing"]});
       },
     }}});
@@ -81,6 +82,11 @@ test("worker routing preferences use the existing settings write, only after an 
   await app.press("id:pm-onboard-brain-claude-claude-model");
   await app.waitFor("id:pm-onboard-seat-claude-claude-model");
   expect(app.texts("id:pm-onboard-seat-codex-codex-model")).toEqual([]);
+  await app.press("id:pm-onboard-seat-claude-claude-model");
+  await app.waitFor("id:pm-onboard-blocked-gatekeeper");
+  expect(app.accessibility("id:pm-onboard-seats-save")?.disabled).toBe(true);
+  expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(0);
+  await app.press("id:pm-onboard-replace-gatekeeper");
   await app.press("id:pm-onboard-seat-claude-claude-model");
   expect(calls.filter(call=>call.path==="/api/v1/settings/seats").length).toBe(0);
   await app.press("id:pm-onboard-seats-save");
