@@ -111,6 +111,41 @@ describe("Open repository", () => {
     await app.press("id:repository-open-folder");
   };
 
+  test("ordinary New project from Bot and Code creates a real local repo and opens its persistent PM", async () => {
+    for (const mode of ["bot", "code"] as const) {
+      let picks=0;
+      const created={repository_id:"repo_00000000000000ab",display_name:"fresh-app"};
+      const writes: unknown[] = [];
+      const app = await openShell(HOME_BOARD, {
+        repositories: () => writes.length ? [...REPOSITORIES, created] : REPOSITORIES,
+        chosen: () => { picks++; return {ok:true,cancelled:false,value:"/work"}; },
+        nativeWrite: (to, body) => {
+          if (to !== "/api/v1/repositories/create") return null;
+          writes.push(JSON.parse(body));
+          return {status:200,body:JSON.stringify({repository_id:created.repository_id,path:"/work/fresh-app"})};
+        },
+      });
+      if(mode==="code") {
+        await app.press("id:mode-code");
+        await app.waitFor("id:rail-new-project");
+        await app.press("id:rail-new-project");
+      } else {
+        await openSwitch(app);
+        await app.press("id:repository-new-project");
+      }
+      await app.waitFor("id:new-project-create-local");
+      expect(app.shows("id:new-project-plans")).toBe(false);
+      expect(app.texts().some(text=>text.startsWith("rh run init-project"))).toBe(false);
+      await app.type("id:new-project-name", "fresh-app");
+      await app.press("id:new-project-create-local");
+      await app.waitFor("id:project-pm-page");
+      await app.waitUntil(()=>breadcrumb(app)[0]===created.display_name);
+      expect(picks).toBe(1);
+      expect(writes).toEqual([{request_id:"request",parent:"/work",name:"fresh-app"}]);
+      expect(app.shows("id:rail-project-"+created.repository_id+"-pm")).toBe(true);
+    }
+  });
+
   test("registers the chosen folder and opens it; a cancel writes nothing", async () => {
     const writes: unknown[] = [];
     let picks = 0;
