@@ -17,6 +17,7 @@ import {
 } from '../../core/operator/feature-tree-view';
 import { repoHarnessHome } from '../repo-harness-home';
 import { GH_TIMEOUT_MS, startRepositoryCollector, type DirectionCollectorOptions, type RepositoryCache, type RepositoryCollectorHandle, type RepositoryReadInput } from './direction-collector';
+import type { GithubPace } from './github-pace';
 import { createSavedSnapshots } from './saved-snapshots';
 
 export type FeatureTreeCache = RepositoryCache<FeatureTreeV1, FeatureTreeUnavailableReason>;
@@ -64,6 +65,30 @@ const MERGED_PAGE = nodeQuery('Label', `pullRequests(states: MERGED, first: 20, 
 const DONE_PAGE = nodeQuery('Label', `issues(states: CLOSED, first: 20, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) { ${PAGE_INFO} nodes { ${CLOSED_FIELDS} } }`);
 const CLOSING_PAGE = nodeQuery('Issue', `closedByPullRequestsReferences(first: 5, after: $after, includeClosedPrs: true) { ${PAGE_INFO} nodes { ${PULL_FIELDS} } }`);
 const ASSET_PAGE = nodeQuery('Release', `releaseAssets(first: 100, after: $after) { ${PAGE_INFO} nodes { id name } }`);
+
+/** What can change a state: the branch, the release, an issue, a pull request and the labels. It costs one point. */
+export const MARK_QUERY = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    branch: defaultBranchRef { name target { oid } }
+    release: latestRelease { id tagName updatedAt releaseAssets { totalCount } }
+    issues(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number updatedAt } }
+    pullRequests(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number updatedAt } }
+    labels(query: "${FEATURE_LABEL_PREFIX}") { totalCount }
+  }
+}`;
+
+/** One string for everything above, or null when GitHub gave no full answer. */
+async function readMark({ github, env, run, signal }: RepositoryReadInput): Promise<string | null> {
+  if (github === null || !GITHUB_REPOSITORY.test(github)) return null;
+  const [owner, name] = github.split('/') as [string, string];
+  const result = await run('gh', ['api', 'graphql', '-f', `query=${MARK_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`],
+    { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
+  if (!result.ok) return null;
+  try {
+    const { data, errors } = JSON.parse(result.stdout) as { data?: { repository?: unknown }; errors?: unknown };
+    return errors === undefined && data?.repository ? JSON.stringify(data.repository) : null;
+  } catch { return null; }
+}
 
 interface Identified { readonly id: string }
 interface Page<T extends Identified> {
@@ -294,11 +319,29 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
 }
 
 /** Also shows the tree of the last answer, with its time, until GitHub gives a new one. */
-export function startFeatureTreeCollector(options: DirectionCollectorOptions): RepositoryCollectorHandle<FeatureTreeCache> {
+export function startFeatureTreeCollector(options: DirectionCollectorOptions & { readonly pace?: GithubPace }): RepositoryCollectorHandle<FeatureTreeCache> {
   const saved = createSavedSnapshots(options.env ?? process.env, 'feature-tree', decodeFeatureTree);
+  /** What GitHub showed just before the last whole read of each repository. */
+  const marks = new Map<string, string>();
   const collector = startRepositoryCollector(options.interval_ms === undefined ? { ...options, interval_ms: FEATURE_TREE_INTERVAL_MS } : options, async (input) => {
+    const held = input.github === null ? undefined : marks.get(input.github);
+    const last = held === undefined ? null : saved.read(input.github!);
+    // With a low budget the last answer stays, with its time.
+    if (last !== null && options.pace !== undefined && !(await options.pace.due([input.id], Date.parse(last.collected_at), input.signal))) {
+      return { state: 'ready', snapshot: { ...last, repository_id: input.id } };
+    }
+    const mark = await readMark(input);
+    if (last !== null && mark !== null && mark === held) {
+      const snapshot = { ...last, repository_id: input.id, collected_at: input.now.toISOString() };
+      saved.write(input.github!, snapshot);
+      return { state: 'ready', snapshot };
+    }
     const answer = await readFeatureTree(input);
-    if (answer.state === 'ready') saved.write(input.github!, answer.snapshot);
+    if (input.github !== null) marks.delete(input.github);
+    if (answer.state === 'ready') {
+      saved.write(input.github!, answer.snapshot);
+      if (mark !== null) marks.set(input.github!, mark);
+    }
     return answer;
   });
   return Object.freeze({

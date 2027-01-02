@@ -12,6 +12,7 @@ import { createWhiteboardStore } from './whiteboard-store';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { replaceObservation, startObservationLoop } from '../observation-loop';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
+import { createGithubPace } from './github-pace';
 import { githubGet } from './github-read';
 import { readPmCanonicalWork } from './pm-work-source';
 import { readDispatchProofSnapshot } from './pm-tool-audit';
@@ -111,11 +112,22 @@ export function startPmNoteWake(options: {
 }) {
   const run = options.run_process ?? runDevActivityProcess;
   const env = sourceEnv(options.env);
+  const pace = createGithubPace({ env, run });
+  const readAt = new Map<string, number>();
+  /** The projects that an event asks for before their time. */
+  let asked: 'all' | Set<string> = new Set();
   const loop = startObservationLoop<null, 'pm_note_watch_failed' | 'pm_work_audit_unavailable'>({
     cycle: async ({ signal }) => {
       let auditUnavailable=false;
-      for (const entry of readRepoHarnessRegistryStrictSnapshot({ env }).repos) {
+      const repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos;
+      pace.projects(repos);
+      const now = asked;
+      asked = new Set();
+      for (const entry of repos) {
         if (signal.aborted) break;
+        // A project without work in it is looked at once an hour.
+        if (now !== 'all' && !now.has(entry.id) && !(await pace.due([entry.id], readAt.get(entry.id) ?? null, signal))) continue;
+        readAt.set(entry.id, Date.now());
         try {
           const project = await verifiedPmInputScope(entry.id, env, signal);
           if (project?.kind !== 'github') continue;
@@ -154,10 +166,11 @@ export function startPmNoteWake(options: {
   });
   let pendingWake=false;
   let closed=false;
-  const wake=()=>{
+  const wake=(registrationId?:string)=>{
+    if(registrationId===undefined)asked='all';else if(asked!=='all')asked.add(registrationId);
     if(closed||pendingWake)return;
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.length>0&&readDispatchProofSnapshot(registrationId,options.env)?.hasAnyClaim(claims))wake();},close:()=>{closed=true;return loop.close();} };
+  return { read:loop.read,settled:loop.settled,wake:()=>wake(),wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.length>0&&readDispatchProofSnapshot(registrationId,options.env)?.hasAnyClaim(claims))wake(registrationId);},close:()=>{closed=true;return loop.close();} };
 }
