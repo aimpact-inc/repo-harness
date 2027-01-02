@@ -321,7 +321,7 @@ setInterval(() => {}, 1000);
     }
     expect(live(reusedPid)).toBe(true);
 
-    // A terminal-runtime record belongs to an operator terminal: cancel reports it without signaling.
+    // A retired terminal-runtime record stays untouched; only the operator can archive it after exit.
     const terminalRole = 'terminal-role';
     const terminalHostScript = join(fixture, 'terminal-host.mjs');
     writeFileSync(terminalHostScript, 'setInterval(() => {}, 1000);\n');
@@ -347,7 +347,11 @@ setInterval(() => {}, 1000);
     };
     api.writeSessionArtifact(join(terminalDir, 'provider-created.json'), terminalBinding);
     api.writeSessionArtifact(join(terminalDir, 'binding.json'), terminalBinding);
-    expect(await api.cancelTaskAgent(fixture, spec.task, terminalRole)).toEqual({ status: 'cleanup_pending', pids: [terminalHostPid], reason: 'terminal_host_alive' });
+    const terminalBindingBytes = readFileSync(join(terminalDir, 'binding.json'), 'utf8');
+    await expect(api.cancelTaskAgent(fixture, spec.task, terminalRole)).rejects.toThrow('task_agent_terminal_record_retired');
+    expect(readFileSync(join(terminalDir, 'binding.json'), 'utf8')).toBe(terminalBindingBytes);
+    expect(existsSync(join(terminalDir, 'close-intent.json'))).toBe(false);
+    expect(existsSync(join(terminalDir, 'closed.json'))).toBe(false);
     expect(live(terminalHostPid)).toBe(true);
 
     // cleanupTaskWorktree on a linked checkout: dry run reports the open role, the real run closes it.
