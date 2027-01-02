@@ -37,7 +37,6 @@ source:
   exclude:
     - docs/reference-configs/external-tooling.md
     - docs/reference-configs/install-profiles.md
-    - docs/reference-configs/chatgpt-coding-mcp.md
     - docs/architecture/**
     - docs/researches/**
     - .ai/harness/**
@@ -67,6 +66,6 @@ extensions:
   lspProfile: typescript-lsp
   verification:
     - bun run test:files tests/released-managed-values.test.ts --timeout 60000 --max-concurrency 1
-    - bun test tests/workflow-contract.test.ts tests/scaffold-parity.test.ts
+    - bun test tests/workflow-contract.test.ts tests/unit/gitignore-plan.test.ts
     - bun scripts/capability-resolver.ts validate --format text
     - bun run check:helpers
