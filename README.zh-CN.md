@@ -4,7 +4,7 @@
 
 # Repo Harness
 
-### 可成长的 harness：从一个初步的想法开始，跟着用户的反馈长大。
+### 可成长的 harness
 
 [![最新版本](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -13,43 +13,30 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
-[它怎么成长](#它怎么成长) · [快速开始](#快速开始) · [App 里有什么](#app-里有什么) · [一个改动怎么做完](#一个改动怎么做完) · [App 底下](#app-底下) · [使用指南](docs/usage.md) · [更新记录](docs/CHANGELOG.md)
+[为什么会越用越对](#为什么会越用越对) · [快速开始](#快速开始) · [App 里有什么](#app-里有什么) · [一个改动怎么做完](#一个改动怎么做完) · [App 底下](#app-底下) · [使用指南](docs/usage.md) · [更新记录](docs/CHANGELOG.md)
 
 </div>
 
 ---
 
-Repo Harness 是一个桌面 App，给用 AI agent 做产品的人用。它要做到的事很简单：让好几件开发工作同时往前走，又尽量少占你的注意力。
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.zh.svg" alt="把粗糙的想法，变成用户真正需要的产品：地下的一团涂鸦变成草图，再长成用户喜欢的大萝卜" width="100%">
 
-你不用先想清楚再开始。把初步的想法说出来，它会留在白板上。每个项目有一个 PM，它也是 agent，你在 App 里直接和它说话。PM 和写代码的 agent 都照着这块白板做事，所以它们明白你真正要什么，你也不用在每个对话里重讲一遍。
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.zh.svg" alt="你只管提想法，不用写需求文档，agent 也懂你要什么：种下一颗种子，三个 agent 想到的是同一根萝卜" width="100%">
 
-想法里有些只是假设。验证过的，会长进功能树，由 agent 做出来，交给真实的用户用。用户怎么说，又会改变下一个想法。产品就这样长起来，靠的是你自己的认知，和市场给你的反馈。
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.zh.svg" alt="用户告诉你对不对，把他们的意见和需求带回来，产品就往那边长：枝叶朝着阳光里的用户伸过去" width="100%">
 
-## 它怎么成长
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.zh.svg" alt="试错和实现交给 agent，你看一张图，百万 token 的上下文交给 agent 去读：agent 在地下剪掉走不通的根" width="100%">
 
-```mermaid
-flowchart LR
-  You(["你的认知"]) --> Board["白板<br/><sub>想法 · 假设 · 没定的事</sub>"]
-  Board -->|"验证过"| Tree["功能树<br/><sub>产品能为用户做什么</sub>"]
-  Tree --> Build["agent 并行开发<br/><sub>几件事同时做</sub>"]
-  Build --> Users(["真实用户"])
-  Users -->|"反馈"| Board
-```
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.zh.svg" alt="越用越对，扎根扎得深，才长得好：每多一轮反馈，萝卜的根更深，叶子更茂盛" width="100%">
 
-1. **想法先上白板。** 只想到一半也可以告诉 PM。它会记成决定、假设，或者还没定的事。假设会写明什么情况能推翻它，没定的事会写明怎样才算定。
-2. **让假设经过验证。** 有了依据，你也同意，PM 就提出把它放进功能树。证明不对的就放弃，原因会留下来。
-3. **并行做出来。** 每个功能都写着用户能做什么、怎样算完成。PM 把它拆成任务，派给写代码的 agent。哪些已有、在做、没开始，功能树直接从 GitHub 读出来。
-4. **把用户的话带回来。** 告诉 PM，或者写进 GitHub issue。PM 对照目标和功能树，提出该改什么，然后开始下一轮。
+## 为什么会越用越对
 
-白板是一个 GitHub issue，功能树是仓库里的一个文件。换一个对话、换一个模型、换一个 agent，都从同一个地方接着做。它们和仓库一样公开。
-
-> 第 4 步现在要靠你。Repo Harness 还不会自己收集用户反馈。
-
-### 它需要你做什么
-
-- **只看一个地方。** 首页列出所有项目里等你的事，很多问题点一下就答完。
-- **一件事只说一遍。** 白板上哪里不对，点一下告诉 PM。它会改白板和受影响的任务，再告诉你哪些 agent 已经确认。
-- **做决定，不用盯着。** agent 自己干活，也互相审查。到你这里的是带依据的建议。PM 不能合并、发布或部署。
+- **话只说一遍。** 你要什么、改过什么，都留在白板上，agent 动手前先读它。
+- **不为同一条死路花两次钱。** 站得住的想法留在功能树里，放弃的也记着原因。
+- **不读代码也看得懂项目。** 架构图画出代码现在的样子，你和 agent 看的是同一张。
+- **不用自己折腾配置。** 一条命令装好 App，接上你已经在用的 agent。
+- **只在关键处拍板。** 方向、合并和发布由你定，选项和依据会先给你备好。
+- **正在做：Night Shift。** 你休息的时候，说好的事继续往前走。
 
 ## 快速开始
 

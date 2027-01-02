@@ -4,7 +4,7 @@
 
 # Repo Harness
 
-### A harness that grows. Start with a rough idea, and let your users shape the rest.
+### The harness that grows
 
 [![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -13,66 +13,35 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
-[How it grows](#how-it-grows) · [Quick start](#quick-start) · [The app](#the-app) · [How one change gets done](#how-one-change-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
+[Why it keeps getting better](#why-it-keeps-getting-better) · [Quick start](#quick-start) · [The app](#the-app) · [How one change gets done](#how-one-change-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
 ---
 
-Repo Harness is a desktop app for people who build products with AI agents. Its
-aim is simple: move several pieces of work forward at the same time, and ask for as
-little of your attention as possible.
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
-You do not need a finished plan. Say what you think so far, and it goes onto a
-whiteboard that stays. Each project has a PM, an agent that you talk to in the app.
-The PM and the coding agents work from that whiteboard, so they know what you really
-want and you do not have to explain it again in each chat.
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and three agents all picture the same carrot" width="100%">
 
-An idea that proves right becomes part of the feature tree. The agents build it, real
-people use it, and what they say changes the next idea. The product grows from two
-things: what you understand, and what the market tells you.
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.en.svg" alt="Users show you what is right. Bring back what they say, and the product grows that way: the leaves lean toward users who stand in the sun" width="100%">
 
-## How it grows
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.en.svg" alt="Agents do the trial and error. You look at one picture, agents read the million tokens: under the ground, agents cut the roots that lead nowhere" width="100%">
 
-```mermaid
-flowchart LR
-  You(["What you understand"]) --> Board["Whiteboard<br/><sub>ideas · assumptions · open questions</sub>"]
-  Board -->|"proves right"| Tree["Feature tree<br/><sub>what the product does for its users</sub>"]
-  Tree --> Build["Agents build<br/><sub>several tasks at the same time</sub>"]
-  Build --> Users(["Real users"])
-  Users -->|"feedback"| Board
-```
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.en.svg" alt="Better with every use. Deep roots make it grow well: with each round of feedback the carrot has a deeper root and fuller leaves" width="100%">
 
-1. **Put the idea on the whiteboard.** Tell the PM what you have in mind, also when it
-   is half an idea. The PM writes it down as a decision, an assumption or an open
-   question. An assumption says what would prove it wrong. An open question says what
-   would settle it.
-2. **Let it prove itself.** When the evidence is there and you agree, the PM proposes
-   the change to the feature tree. An idea that turns out wrong is dropped, and the
-   reason stays.
-3. **Build it in parallel.** A feature says what a user can do and when it counts as
-   done. The PM turns it into tasks and gives them to coding agents. The tree shows
-   what is shipped, in work or not started, read from GitHub.
-4. **Bring back what users say.** Tell the PM, or put it in a GitHub issue. The PM
-   compares it with the goal and the tree, and proposes what to change. Then the next
-   round starts.
+## Why it keeps getting better
 
-The whiteboard is a GitHub issue and the feature tree is a file in your repository. A
-new chat, another model or another agent starts from the same place. Both are as
-public as the repository.
-
-> Step 4 needs you today. Repo Harness does not collect feedback from your users by
-> itself.
-
-### What it asks of you
-
-- **One place to look.** Home shows what waits for you in all projects. Many questions
-  take one press.
-- **Say it once.** Press the part of the whiteboard that is wrong and tell the PM. It
-  corrects the board and the tasks that depend on it, and tells you which agents have
-  confirmed the change.
-- **Decide, do not supervise.** The agents work and review each other's changes. You
-  get a recommendation with its evidence. The PM cannot merge, release or deploy.
+- **Say it once.** What you want and what you correct stays on the whiteboard. Agents
+  read it before they start.
+- **Never pay twice for the same dead end.** Ideas that hold up stay in the feature
+  tree. Dropped ones keep their reason.
+- **See the project without reading the code.** The architecture map shows what the
+  code looks like now, to you and to the agents.
+- **Start without setup work.** One command installs the app and connects it to the
+  agents you already use.
+- **Decide only what matters.** Direction, merge and release are yours, and each
+  choice comes with its options and evidence.
+- **In progress: Night Shift.** Agreed work that moves on while you rest.
 
 ## Quick start
 
