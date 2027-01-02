@@ -1908,46 +1908,38 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
   expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 });
 
-test('publish refuses when the PR and seat have a live auto-collect binding and allows unbound or non-review watchers', async () => {
+test('publish ignores a stale legacy attention watcher for current Pi and native agy review receipts', async () => {
   const seatTerminal = (overrides: Partial<herdrCore.HcTerminal> = {}): herdrCore.HcTerminal => ({
-    address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
+    address: 't9', name: null, state: 'live', turn: 2, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
     argv: piLaunchArgv(PUBLISH_HEAD, 'gatekeeper'),
     labels: { [RH_LABEL.seat]: 'gatekeeper-light', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
     ...overrides,
   });
-  const watcherTerminal = (reviewFlag: boolean): herdrCore.HcTerminal => ({
+  const watcher: herdrCore.HcTerminal = {
     address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
-    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review'] : [])],
+    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', '--review'],
     labels: { ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
-  });
-
+  };
   let activeSeat = seatTerminal();
-  let activeWatcher = watcherTerminal(true);
   const listSpy = spyOn(herdrCore, 'hcList').mockImplementation((labels) => {
     if (labels[RH_LABEL.pr] === String(PUBLISH_PR)) return [{ address: activeSeat.address, name: null, state: activeSeat.state, agent: null }];
     if (labels[RH_LABEL.service] === 'attention' && labels[RH_LABEL.repository] === PUBLISH_REPOSITORY) {
-      return [{ address: activeWatcher.address, name: null, state: activeWatcher.state, agent: null }];
+      return [{ address: watcher.address, name: null, state: watcher.state, agent: null }];
     }
     return [];
   });
   const getSpy = spyOn(herdrCore, 'hcGet').mockImplementation((address) => {
     if (address === activeSeat.address) return activeSeat;
-    if (address === activeWatcher.address) return activeWatcher;
+    if (address === watcher.address) return watcher;
     throw new herdrCore.HerdrCoreError('hc', 'failed', 1, 'not_found');
   });
   try {
-    // Live JSONL seat + --review watcher -> refused without posting.
-    const blocked = publishFixture();
-    const refused = await runPublish(blocked, 'gatekeeper', publishReceipt());
-    expect(refused.status).toBe(2);
-    const refusedOut = JSON.parse(refused.stdout);
-    expect(refusedOut).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
-    expect(refusedOut.message).toContain('live auto-collect binding');
-    expect(refusedOut.message).toContain('seat t9, watcher t5');
-    expect(refusedOut.message).toContain(`rh review collect --seat t9 --pr ${PUBLISH_PR}`);
-    expect(postCounts(blocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+    const pi = publishFixture();
+    const piResult = await runPublish(pi, 'gatekeeper', publishReceipt());
+    expect(piResult.status, piResult.stdout).toBe(0);
+    expect(JSON.parse(piResult.stdout)).toMatchObject({ ok: true, head_sha: PUBLISH_HEAD, threads: 1 });
+    expect(postCounts(pi)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
-    // Live native agy review seat + --review watcher -> also refused.
     activeSeat = seatTerminal({
       argv: ['/bin/zsh'],
       labels: {
@@ -1957,27 +1949,15 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
         [RH_LABEL.agyReview]: `${randomUUID()} ${seatPacket('gatekeeper', PUBLISH_HEAD)}`,
       },
     });
-    const agyBlocked = publishFixture();
-    const agyRefused = await runPublish(agyBlocked, 'gatekeeper', publishReceipt());
-    expect(agyRefused.status).toBe(2);
-    expect(postCounts(agyBlocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+    const agy = publishFixture();
+    const agyResult = await runPublish(agy, 'gatekeeper', publishReceipt());
+    expect(agyResult.status, agyResult.stdout).toBe(0);
+    expect(JSON.parse(agyResult.stdout)).toMatchObject({ ok: true, head_sha: PUBLISH_HEAD, threads: 1 });
+    expect(postCounts(agy)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
-    // Different seat (`reviewer`) is not bound by `gatekeeper` seat and still publishes.
-    const otherSeat = publishFixture();
-    expect((await runPublish(otherSeat, 'reviewer', publishReceipt())).status).toBe(0);
-    expect(postCounts(otherSeat)).toEqual({ claims: 0, reviews: 1, records: 1 });
-
-    // Watcher without `--review` does not auto-collect, so publish is allowed.
-    activeSeat = seatTerminal();
-    activeWatcher = watcherTerminal(false);
-    const noReviewFlag = publishFixture();
-    expect((await runPublish(noReviewFlag, 'gatekeeper', publishReceipt())).status).toBe(0);
-
-    // Seat bound to an older head does not block a new head publish.
-    activeSeat = seatTerminal({ argv: piLaunchArgv('b'.repeat(40), 'gatekeeper') });
-    activeWatcher = watcherTerminal(true);
-    const staleSeat = publishFixture();
-    expect((await runPublish(staleSeat, 'gatekeeper', publishReceipt())).status).toBe(0);
+    // An obsolete watcher is neither an authority nor a discovery prerequisite.
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(getSpy).not.toHaveBeenCalled();
   } finally {
     listSpy.mockRestore();
     getSpy.mockRestore();
