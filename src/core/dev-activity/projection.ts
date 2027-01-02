@@ -88,6 +88,26 @@ export function summarizeCiRollup(entries: unknown): DevActivityCiState {
   return failed ? 'failure' : pending ? 'pending' : 'success';
 }
 
+/**
+ * When the summarized state became true, by the clock of GitHub: the first failed check, the last check that passed, or
+ * the first start of a check that still runs. Null when one of these checks has no time.
+ */
+export function ciStateTime(entries: unknown, state: DevActivityCiState): string | null {
+  if (!Array.isArray(entries) || state === 'none') return null;
+  const rows = (entries as Record<string, unknown>[]).flatMap((entry) => {
+    const check = entry.__typename === 'CheckRun';
+    const failed = check ? FAILED_CONCLUSIONS.has(entry.conclusion as string) : FAILED_STATES.has(entry.state as string);
+    const pending = check ? entry.status !== 'COMPLETED' : PENDING_STATES.has(entry.state as string);
+    const own: DevActivityCiState = pending ? 'pending' : failed ? 'failure' : 'success';
+    if (own !== state) return [];
+    // A check that waits in the queue has no start yet. gh reports an unset time as the zero time.
+    const at = Date.parse(String(check && !pending ? entry.completedAt : entry.startedAt));
+    return pending && !(at > 0) ? [] : [at];
+  });
+  if (!rows.length || rows.some(at => !(at > 0))) return null;
+  return new Date(state === 'success' ? Math.max(...rows) : Math.min(...rows)).toISOString();
+}
+
 export function reviewStateOf(decision: unknown): DevActivityReviewState {
   if (decision === null || decision === undefined || decision === '') return 'none';
   if (decision === 'APPROVED') return 'approved';
@@ -134,7 +154,7 @@ function placeBranch(pr: DevActivityRawPullRequest | null): Placement {
 function publicPullRequest(pr: DevActivityRawPullRequest): DevActivityPullRequest {
   return {
     number: pr.number, title: pr.title, url: pr.url, state: pr.state, is_draft: pr.is_draft,
-    base_branch: pr.base_branch, merge_state: pr.merge_state, ci: pr.ci, review: pr.review,
+    base_branch: pr.base_branch, merge_state: pr.merge_state, ci: pr.ci, ci_at: pr.ci_at, review: pr.review,
     updated_at: pr.updated_at, merged_at: pr.merged_at, closed_at: pr.closed_at,
     head_sha: pr.head_sha, changed_files: pr.changed_files,
   };

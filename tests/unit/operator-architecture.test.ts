@@ -679,7 +679,7 @@ describe('architecture map', () => {
     const at = '2026-10-27T08:59:00.000Z';
     const pull = (number: number, state: 'open' | 'merged', title = `PR ${number}`) => ({
       number, title, url: `https://github.com/acme/widgets/pull/${number}`, state, is_draft: false, base_branch: 'main', merge_state: 'BLOCKED',
-      ci: state === 'open' ? 'pending' as const : null, review: 'none' as const, updated_at: at, merged_at: state === 'merged' ? at : null, closed_at: state === 'merged' ? at : null,
+      ci: state === 'open' ? 'pending' as const : null, ci_at: null, review: 'none' as const, updated_at: at, merged_at: state === 'merged' ? at : null, closed_at: state === 'merged' ? at : null,
       head_sha: state === 'open' ? 'a'.repeat(40) : null, changed_files: state === 'open' ? { state: 'ok' as const, paths: ['src/store.ts'] } : null,
     });
     const item = (repositoryId: string, branch: string, pr: ReturnType<typeof pull>) => ({

@@ -655,15 +655,20 @@ one GitHub pace of the app. Home adds no read to them, so a project without
 current work can be up to one hour behind.
 
 The Operator keeps the changes in
-`~/.repo-harness/operator/factory-record.json` for 8 days. A change has a time
-only when the two answers of GitHub around it are at most 90 minutes apart. Otherwise it
-changes the state of the work from the time of the second answer, and the day
-shows no moment for it. A project that cannot be read keeps its record. Checks and
+`~/.repo-harness/operator/factory-record.json` for 8 days. A merge, an opened pull
+request and a check have the time that GitHub gives for them. The times of the
+checks come with the answer that the app reads for their state, so they cost no
+more requests. A new commit and a review have no time in that answer: they
+change the state of the work from the time of the answer, and the day shows no
+moment for them. A project that cannot be read keeps its record. Checks and
 reviews are recorded from the first run of this version on. Merges of the last
 7 days come with the first snapshot. `previous` names the last earlier day with a
 record. `merges_complete` is true when an answer of GitHub proves that the day holds each
 merge of the owner's own pull requests: for a finished day an answer from after
-its end, for today one from the last 90 minutes. It proves nothing about checks,
+its end, for today one from the last 90 minutes. Today is counted up to each
+project’s own answer, and `merges_read_at` names its time. Home gives the observed
+sum and labels the oldest update, not a common cutoff. A local-only project does
+not certify a finished day. It proves nothing about checks,
 reviews, worker starts or other authors. A worker start that names only an issue
 has no end, because no record proves one.
 
