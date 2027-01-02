@@ -41,7 +41,6 @@ import { applySeatsSettings, readSeatPoolCache, readSeatsConfiguration, readSeat
 import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
-import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
 import { effectiveSeatLaunch, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
@@ -415,7 +414,7 @@ export function buildSeatsCommand(): Command {
             const body = ['repo-harness seat use', `Seat kind: ${id}`, `Old route: ${seatRouteLabel(id, previous)}`,
               `New route: ${seatRouteLabel(id, next)}`, `Reason: ${reason}`, `Agent: ${agent}`].join('\n');
             try {
-              commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], withSeatLine(body, env));
+              commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], body);
             } catch {
               throw new SeatsCommandError('config_invalid', 'Could not record the seat change on GitHub. The configuration was not changed.');
             }

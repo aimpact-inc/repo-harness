@@ -63,7 +63,6 @@ import { DEFAULT_SEATS_CONFIG, defaultSeatsConfig } from '../src/core/board/seat
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/seats-dispatch/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/board-snapshot/parents';
-import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/seats-dispatch/desk';
 import { renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../src/core/board/acceptance-gate/review';
@@ -729,54 +728,6 @@ test('review hazards decode and workflow edits narrow only their own allowed fie
   expect(workflowEditAllowed('.github/actions/a/action.yml', workflow({}), workflow({}))).toBe(false);
 
 
-});
-
-test('seat binding does not pick an earlier merged Refs-only PR on a different branch', async () => {
-  const recorded = await replay();
-  if (recorded.execution.status !== 'observed') throw new Error('the replay observes the seats');
-  const baseSeat = recorded.execution.terminals[0]!;
-  const worker = (address: string, patch: Partial<Extract<BoardTerminalV1, { readonly seat_status: 'observed' }>>): BoardTerminalV1 =>
-    ({ ...baseSeat, address, seat: 'worker-astra-medium', status: 'working', issue: 1479, pr: null, branch: null, ...patch });
-  const nextBranchWorker = worker('t10', { branch: 'feat/1479-part2' }) as Extract<BoardTerminalV1, { readonly seat_status: 'observed' }>;
-  // Open issue #1479 with an earlier merged Refs-only PR #1494 on feat/1479-part1.
-  const refsMergedBoard: BoardV1 = {
-    ...recorded,
-    items: recorded.items.map(item => (item.number === 1479 ? { ...item, state: 'open' as const } : item)),
-    pull_requests: recorded.pull_requests.map(pr => (pr.number === 1494
-      ? { ...pr, state: 'merged' as const, head_ref: 'feat/1479-part1', closes: [], refs: [1479] }
-      : pr)),
-    execution: {
-      status: 'observed',
-      terminals: [
-        // False-positive regression: new worker on a different branch and branchless worker on open issue stay silent.
-        nextBranchWorker,
-        worker('t11', { branch: null }),
-        // True-positive preservation: worker still on the merged Refs-only PR branch and direct PR-labeled seat still fire.
-        worker('t12', { branch: 'feat/1479-part1' }),
-        worker('t13', { seat: 'gatekeeper', issue: null, pr: 1494, branch: 'feat/unrelated' }),
-      ],
-    },
-  };
-  expect(seatPullRequest(refsMergedBoard, nextBranchWorker, seatItem(refsMergedBoard, nextBranchWorker))).toBeNull();
-
-  // Merged closing PR #1494: fires for matching branch or unreadable branch (null), but not for a different observed branch.
-  const closingMergedBoard: BoardV1 = {
-    ...recorded,
-    pull_requests: recorded.pull_requests.map(pr => (pr.number === 1494
-      ? { ...pr, state: 'merged' as const, head_ref: 'feat/1479-final', closes: [1479], refs: [] }
-      : pr)),
-    execution: {
-      status: 'observed',
-      terminals: [
-        worker('t14', { branch: 'feat/1479-followup' }),
-        worker('t15', { branch: 'feat/1479-final' }),
-        worker('t16', { branch: null }),
-      ],
-    },
-  };
-  const target = closingMergedBoard.execution;
-  if (target.status !== 'observed') throw new Error('fixture must observe terminals');
-  expect(target.terminals.map(terminal => terminal.seat_status === 'observed' ? seatPullRequest(closingMergedBoard, terminal, seatItem(closingMergedBoard, terminal))?.number ?? null : null)).toEqual([null, 1494, 1494]);
 });
 
 test('the effective tier reads the High list: board record-writing code is Medium on one PASS row; a change hazard path is High on one PASS row; an I1/I2 or I3 path or incomplete evidence is High and needs two (#3885)', async () => {

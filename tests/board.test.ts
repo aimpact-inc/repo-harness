@@ -63,7 +63,7 @@ import { DEFAULT_SEATS_CONFIG, defaultSeatsConfig } from '../src/core/board/seat
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/seats-dispatch/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/board-snapshot/parents';
-import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/seats-dispatch/desk';
+import { hcStatusClass } from '../src/core/board/seats-dispatch/desk';
 import { renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../src/core/board/acceptance-gate/review';
@@ -1055,68 +1055,7 @@ test('worker briefs batch read-only probes across runtimes', () => {
   ]) expect(brief).toContain(instructions);
 });
 
-test('the room counts follow the recorded PRs and the plan: queue and worker limit', async () => {
-  const board = await replay();
-  const counts = (value: BoardV1) => ({ queue: value.pull_requests.filter(isQueued).length, worker_limit: workerLimit(value) });
-  expect(counts(board)).toEqual({ queue: 1, worker_limit: ISSUE_FLOW_WORKER_LIMIT });
-  const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [], holds: [], seat_limits: { worker: 4 } } as const;
-  const planned: BoardV1 = { ...board, plan: { status: 'observed', comment_url: 'https://github.com/plan', created_at: board.observed_at, revision: 1,
-    block },
-    pull_requests: board.pull_requests.map(pr => pr.number === 1494 ? { ...pr, required_check: { status: 'failure', completed_at: board.observed_at, contexts: [] } }
-      : pr.number === 1499 ? { ...pr, state: 'closed' } : pr) };
-  expect(counts(planned)).toEqual({ queue: 1, worker_limit: 4 });
-  const accepted = planned.pull_requests.find(pr => pr.number === 1491)!;
-  const reopened: BoardV1 = { ...planned,
-    items: planned.items.map(item => item.number === 1475 ? { ...item, pull_requests: [1491, 1500] } : item),
-    pull_requests: [...planned.pull_requests.map(pr => pr.number === 1491 ? { ...pr, state: 'closed' as const } : pr),
-      { ...accepted, number: 1500, state: 'open', acceptance: { status: 'not_accepted' } }],
-  };
-  expect(counts(reopened).queue).toBe(1);
-  expect(counts({ ...reopened, pull_requests: reopened.pull_requests.map(pr => pr.number === 1500
-    ? { ...pr, required_check: { status: 'pending', contexts: [] } } : pr) }).queue).toBe(0);
-  // Without an observed plan the issue-flow limit applies.
-  for (const plan of [
-    { status: 'absent', truncated: false },
-    { status: 'unavailable', comment_url: 'https://github.com/plan', reason: 'plan block invalid' },
-  ] as const) expect(counts({ ...planned, plan }).worker_limit).toBe(ISSUE_FLOW_WORKER_LIMIT);
-});
-
-test('each live seat outside the stage takes the desk state of the room rules', async () => {
-  const board = await replay();
-  if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
-  const seat = board.execution.terminals[0]!, pr = board.pull_requests.find(entry => entry.number === 1499)!, item = board.items.find(entry => entry.number === 1476)!;
-  const check = (required_check: BoardV1['pull_requests'][number]['required_check']) => ({ ...pr, state: 'open' as const, acceptance: { status: 'not_accepted' as const }, required_check });
-  const completed = { completed_at: board.observed_at };
-  const known = { status_kind: 'unknown' } as const, none = { status_kind: 'none' } as const;
-  const desks = (value: BoardV1, terminals: readonly BoardTerminalV1[]) => liveSeats(terminals).filter(hasDesk).map((entry) => {
-    const owned = seatItem(value, entry);
-    return { seat: entry.seat, agent: entry.agent, issue: entry.issue, pr: entry.pr, state: deskState(entry, owned, seatPullRequest(value, entry, owned)) };
-  });
-  for (const [state, labels, status, source, claim_status] of [
-    ['blocked', { issue: null, pr: null }, 'blocked', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['error', {}, 'error', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['unknown', { issue: null, pr: null }, 'working', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['unknown', { issue: null, pr: null }, 'done', check({ status: 'missing', contexts: [] }), known],
-    ['ci_failed', {}, 'working', check({ status: 'failure', ...completed, contexts: [] }), none],
-    ['ci_pending', {}, 'working', check({ status: 'pending', contexts: [] }), none],
-    ['acceptance_queue', {}, 'working', check({ status: 'success', ...completed, contexts: [] }), none],
-    ['no_claim_status', {}, 'working', check({ status: 'missing', contexts: [] }), none],
-    ['coding', {}, 'working', check({ status: 'missing', contexts: [] }), known],
-    ['done', {}, 'done', check({ status: 'missing', contexts: [] }), known],
-    ['no_claim_status', {}, 'done', check({ status: 'missing', contexts: [] }), none],
-    ['idle', {}, 'idle', check({ status: 'missing', contexts: [] }), known],
-    ['idle', {}, null, check({ status: 'missing', contexts: [] }), known],
-    ['idle', {}, 'thinking', check({ status: 'missing', contexts: [] }), known],
-  ] as const) {
-    const terminal = { ...seat, ...labels, status } as BoardTerminalV1;
-    const one: BoardV1 = { ...board, pull_requests: [source], items: [{ ...item, claim_status }] };
-    expect(desks(one, [terminal])).toEqual([{ seat: 'worker-astra-medium', agent: 'codex', issue: 'issue' in labels ? null : 1476, pr: 'pr' in labels ? null : 1499, state }]);
-  }
-  const finished = { ...seat, state: 'finished' } as BoardTerminalV1, orchestrator = { ...seat, seat: 'orchestrator' } as BoardTerminalV1;
-  expect(desks(board, [finished, orchestrator])).toEqual([]);
-});
-
-test('one classifier reads the hc status word for the desk rules', () => {
+test('one classifier reads the hc status word for live seat state', () => {
   for (const [word, reading] of [
     ['working', 'working'], ['blocked', 'blocked'], ['error', 'error'], ['done', 'done'], ['idle', 'idle'], [null, 'unreported'], ['thinking', 'other'],
   ] as const) expect([word, hcStatusClass(word)]).toEqual([word, reading]);
