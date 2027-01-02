@@ -120,7 +120,9 @@ agreed new/changed/cancelled outcome or a prune with the explicit
 against its observed source; it does not establish authority, actual evidence
 or permission to merge. It is not a new CI fence.
 
-Use an authorized Git proposal path if available. The current native PM host
-has no direct tree writer; preserve its correction in the Whiteboard with the
-stable feature ID and propose the scoped Git change. Never report a tree edit
-or remove the source entry until its new canonical home is confirmed.
+The native PM can use `read_feature_tree` to obtain exact current source and
+`propose_feature_tree` to open a narrow draft PR in a current explicit owner
+turn. This is the same existing Git proposal path, not permission to merge.
+Keep the settled correction in the Whiteboard with the stable feature ID until
+its new canonical home is confirmed. If the proposal result is unknown, reconcile
+the exact branch/request instead of replaying it.
