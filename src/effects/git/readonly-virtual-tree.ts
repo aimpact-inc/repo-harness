@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { lstatSync } from 'node:fs';
 import { assertObservationPath, observationReadFileSync, currentReadonlyObservation, rejectObservation } from '../readonly-observation';
 import { gitExecFileSync } from './runner';
+import { isOperationalReviewPath } from '../review/diff-git-observation';
 
 /** Git object identity only. No index, object store, ledger or code is written. */
 function objectHash(type: 'blob' | 'tree', body: Buffer): Buffer {
@@ -51,6 +52,7 @@ export function captureReadonlyGitTree(root: string): string {
   const filemode = booleanConfig('core.filemode', true);
   const tree: Tree = { entries: new Map() };
   for (const path of [...paths].sort()) {
+    if (isOperationalReviewPath(path)) continue;
     assertObservationPath(join(root, path));
     let stat;
     try { stat = lstatSync(join(root, path)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }

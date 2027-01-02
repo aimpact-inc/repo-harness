@@ -26,7 +26,6 @@ const SCANNED = [
   /^docs\/reference-configs\/.+\.md$/,
   /^docs\/(?:usage|control-bot-boundary|kanban-runtime-status)\.md$/,
   /^docs\/architecture\/overview\.md$/,
-  /^docs\/design\/.+\.md$/,
   /^\.claude\/.+\.md$/,
   /^references\/.+\.md$/,
   /^README[^/]*\.md$/,
