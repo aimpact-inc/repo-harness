@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
-  ExtensionRunner, VERSION,
+  VERSION,
   type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import { probePiCapability, type PiCapability } from './compat';
@@ -12,7 +12,6 @@ import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/ma
 import { isMailboxNonSeatSender } from '../core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
-import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../core/workflow/policy-schema';
 import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
@@ -501,8 +500,7 @@ function isReadOnlySegment(tokens: readonly string[], isPowerShell: boolean): bo
     if (noun === 'quota' || noun === 'status' || noun === 'doctor') return true;
     if (noun === 'board' && verb !== undefined) return ['read', 'parents', 'status', 'cluster', 'seats'].includes(verb);
     if (noun === 'rules') return verb === 'status' || verb === 'check';
-    if (noun === 'seats' && verb !== undefined) return ['ls', 'list', 'status', 'argv'].includes(verb);
-    if (noun === 'state') return verb === 'status' || verb === 'read';
+    if (noun === 'seats') return verb === 'argv';
     if (noun === 'arch') return verb === 'debt' || (verb === 'projection' && sub === 'status');
     return false;
   }
@@ -666,11 +664,6 @@ function applyContextBatchPruning(
   return { messages: nextMessages };
 }
 
-function sdkSupportsContextWithSystem(): boolean {
-  const emitContext = ExtensionRunner?.prototype?.emitContext;
-  return typeof emitContext === 'function' && Function.prototype.toString.call(emitContext).includes('context_with_system');
-}
-
 function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly repoRoot: string } | { readonly status: 'inactive' | 'unknown'; readonly repoRoot: null } {
   try {
     const gitEnv = withoutRepositorySelectingGitEnv();
@@ -681,8 +674,7 @@ function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly re
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
     if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };
-    // The hook refuses a repository that has only the former marker, so the extension must call it there.
-    return [POLICY_PATH, FORMER_OPT_IN_MARKER_PATH].some(marker => existsSync(join(root, marker)))
+    return existsSync(join(root, POLICY_PATH))
       ? { status: 'opted-in', repoRoot: root }
       : { status: 'inactive', repoRoot: null };
   } catch (error) {
@@ -968,13 +960,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       return applyContextBatchPruning(event.messages, state);
     };
     let registered = false;
-    if (sdkSupportsContextWithSystem()) {
-      try {
-        pi.on('context_with_system', pruneHandler);
-        registered = true;
-      } catch {
-        // Fall through to the plain context hook when the host API rejects context_with_system.
-      }
+    try {
+      pi.on('context_with_system', pruneHandler);
+      registered = true;
+    } catch {
+      // Fall through to the plain context hook when the host API rejects context_with_system.
     }
     if (!registered) {
       try {

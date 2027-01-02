@@ -769,6 +769,27 @@ async function seats(harness: Harness): Promise<ReturnType<typeof decodeSeatsSet
 const filesUnder = (root: string): string[] => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort();
 
 describe('seat settings contract without transport', () => {
+  test('fresh Claude-only seat settings require an explicit replacement for the unavailable shipped gatekeeper', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'seats-claude-only-'));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(join(home, '.repo-harness'));
+    const path = join(home, '.repo-harness', 'config.json');
+    const original = JSON.stringify({ agents: { ...PANE_AGENTS, enabled: ['claude'] } });
+    writeFileSync(path, original);
+    const env = { HOME: home, REPO_HARNESS_HOME: join(home, 'state') };
+    const { revision, ...section } = (await readSeatsSettings(env)).config;
+    expect(section.gatekeeper.runtime).toBe('codex');
+    const worker = newWorkerSeat({ runtime: 'claude', model: 'opus', effort: null });
+    const id = workerSeatId(worker);
+    const seats = { ...section, workers: only(worker), routing: { ...section.routing, normal: routeList(id) } };
+    const route = seatsSettingsWriteRoute(env);
+    await expect(route.decode({ expected_revision: revision, seats }, []).execute(randomUUID())).rejects.toMatchObject({ code: 'seat_runtime_not_enabled' });
+    expect(readFileSync(path, 'utf8')).toBe(original);
+    const selected = { ...seats, gatekeeper: { ...seats.gatekeeper, runtime: 'claude' as const, model: 'opus' } };
+    expect((await route.decode({ expected_revision: revision, seats: selected }, []).execute(randomUUID())).status).toBe(200);
+    expect((await readSeatsSettings(env)).config).toMatchObject(selected);
+  });
+
   test('an optional harness round-trips on workers only and leaves the stored route unchanged', async () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-harness-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));

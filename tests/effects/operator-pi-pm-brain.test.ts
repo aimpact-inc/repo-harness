@@ -70,7 +70,8 @@ const line=async line=>{try{
   } else if(msg.type==='prompt'){
     fs.appendFileSync(process.env.FAKE_PROMPT,'prompt\\n');
     write({type:'response',command:'prompt',id:msg.id,success:true,data:{disposition:'started'}});
-    write({type:'message_end',message:{role:'user',content:msg.message}});
+    if(mode==='image' && (msg.images?.length!==1 || msg.images[0].mimeType!=='image/png' || msg.images[0].data!==process.env.FAKE_PNG)) throw Error('wrong image');
+    write({type:'message_end',message:{role:'user',content:msg.images?[{type:'text',text:msg.message},...msg.images]:msg.message}});
     if(mode==='permission')write({type:'extension_ui_request',method:'confirm',id:'approval',title:'Fixture only'});
     else {write({type:'message_end',message:{role:'assistant',stopReason:mode==='error'?'error':'stop',content:[{type:'text',text:'Observed reply'}]}});write({type:'agent_end',willRetry:false});write({type:'agent_settled',aborted:false});}
   } else fs.appendFileSync(process.env.FAKE_PROMPT,'unexpected '+msg.type+'\\n');
@@ -82,8 +83,11 @@ const runFake = async (mode: string, before_submit?: () => boolean) => {
   const directory = mkdtempSync(join(tmpdir(),'rh-fake-pi-brain-')); dirs.push(directory);
   const executable=join(directory,'pi'), argv=join(directory,'argv'), prompt=join(directory,'prompt');
   writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');
-  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
-    env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR4kAAAAASUVORK5CYII=';
+  const path=join(directory,'one.png');
+  if(mode==='image')writeFileSync(path,Buffer.from(png,'base64'));
+  const result=await runPmBrain({harness:'pi',cwd:directory,images:mode==='image'?[{path}]:undefined,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
+    env:{FAKE_PNG:png,PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
   return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8')};
 };
 
@@ -93,6 +97,12 @@ test.skipIf(process.platform==='win32')('Pi child uses one fresh request, real P
   expect(answer.calls).toBe('prompt\n');
   expect(answer.argv.slice(0,5)).toEqual(['--mode','rpc','--no-session','--model','fixture/model']);
   expect(answer.argv.join(' ')).not.toMatch(/skip-permissions|--no-tools|--no-extensions|--resume|Bearer/);
+});
+
+test.skipIf(process.platform==='win32')('Pi receives the selected PNG bytes and MIME type with one prompt', async () => {
+  const answer=await runFake('image');
+  expect(answer.result.outcome).toBe('completed');
+  expect(answer.calls).toBe('prompt\n');
 });
 
 test.skipIf(process.platform==='win32')('model mismatch and unobserved PM tool binding never submit', async () => {

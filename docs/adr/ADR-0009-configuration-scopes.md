@@ -43,6 +43,12 @@ removes what repo-harness knows about one repository.
 Each key has one scope. No scope overlays another, and no reader falls back from
 one scope to another.
 
+The account-level `registered-repos.json` owns this developer's explicit
+repository registrations and revisions. `rh fleet` operates on those rows;
+registering a checkout or pruning a row does not scan a workspace, delete
+repository files, or change shared GitHub issue/PR authority. The registry
+effects own normalization, locking and expected-revision checks.
+
 A key belongs in the tracked file only when one of these is true:
 
 - CI or the merge executor reads it at a base commit, so a pull request cannot
@@ -99,6 +105,29 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 registry repository, `capabilities.json`. It no longer generates the former
 `workflow-contract.json` marker. It leaves `package.json`
 and all root context files unchanged.
+
+### Repository write and recovery boundary
+
+Adoption previews and applies the same operation model. `planAdoption` reads
+without writing; `applyAdoptionPlan` preflights then rechecks expected absence
+or content identity under its target lock. Repository ledger writers share the
+runtime transaction lock. A recorded apply stops at the first failed operation
+and rolls back only effects it owns, preserving changed entries and unresolved
+backups rather than overwriting later user edits. Retirement of a tracked file
+requires matching index bytes and the exact committed-seed proof when the
+operation requires it; a staged edit keeps both the file and its index entry.
+Failure recovery restores the exact original index entry, not the current
+working-tree bytes. `rh config restore --repo` is the
+recorded recovery entrypoint, not a historical transaction-manifest reader.
+
+The policy reader decodes the tracked file without a persistent state mirror;
+`updatePolicy` uses the same hash-checked write boundary. Outside Git, adoption
+requires an explicit project target and may only create new entries (no ledger
+exists to undo edits). HOME, subdirectory writes within a worktree, and
+self-host apply remain refused at their existing boundaries. These contracts
+are implemented by `src/effects/fs-transaction.ts`,
+`src/effects/state/policy-update.ts` and the adoption CLI, not by a second
+workflow-state store.
 
 ### Migration
 

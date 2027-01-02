@@ -294,6 +294,8 @@ describe('operator serve command and HTTP boundary', () => {
       ['pm_unknown_status','POST',false],
       ['pm_configuration_read', 'POST', false],
       ['pm_configuration_apply', 'POST', true],
+      ['pm_default_brain_read', 'POST', false],
+      ['pm_default_brain_apply', 'POST', true],
       ['pm_chat_messages', 'POST', true],
       ['pm_chat_abort', 'POST', true],
       ['pm_unknown_dispose','POST',true],

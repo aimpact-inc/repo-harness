@@ -97,6 +97,35 @@ release proves that the current feature scenarios have passed. Only the
 lowest features have a state of their own. A box above them shows the sums.
 If a source cannot be read, its evidence is unknown, never zero.
 
+## PM authoring: maintain the live product
+
+Start with the owner goal, observed customer evidence and the outcome a
+person needs. Keep unsettled hypotheses on the Whiteboard. Group the tree
+by independently useful user results, not UI pages, implementation layers or
+teams. Early settled outcomes can remain name-only; expand the story,
+observable scenarios and exclusions when they clarify the behavior. The same
+tree feeds the plain overview and professional specification. Put technical
+design and long-lived architectural reasons in the model and ADR, not extra
+tree fields.
+
+Reorganize, split, merge, move, cancel or prune to serve the current goal.
+Preserve stable IDs, effective package, journey links and real obligations
+when moving existing outcomes. New or changed direction needs the owner's
+decision. On cancellation, distinguish evidence that disproved the intent
+from a superseded implementation or a change of scope, and retain the reason
+and actual source rather than old code or documents. A new behavior revision
+needs its own evidence; no acceptance transfers. Revisit the goal when user
+feedback challenges it. Retire superseded drafts/code/tests once their durable
+conclusions and live consumers have been checked.
+
+The installed `repo-harness-feature-tree` skill has a PM authoring reference
+with an example and maintenance operations. On an explicit current owner turn,
+the native PM can use `read_feature_tree` and `propose_feature_tree` to read exact
+source and open a draft PR changing only the canonical YAML. A proposal is not a
+merge, accepted feature or canonical write. Keep the settled Whiteboard entry
+until its new home is confirmed; reconcile an unknown proposal instead of
+replaying it. This is not automatic merge authority.
+
 ## When a decision is settled
 
 1. A settled entry stays on the whiteboard until its new place exists.

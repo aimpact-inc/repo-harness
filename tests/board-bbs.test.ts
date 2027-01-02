@@ -207,6 +207,12 @@ describe('BBS views', () => {
     const view = bbsHome([first, other]);
     expect(view).toEqual(bbsHome([other, restart(first)]));
     expect(decodeBbsHome(view)).toEqual(view);
+    const factory = { observed_at: now, repositories: [{ repository_id: repo, operator_repository_id: operator,
+      pm: { state: 'queued' as const, observed_at: now }, workers: [], workers_observed_at: null }] };
+    expect(decodeBbsHome({ ...view, factory })).toEqual({ ...view, factory });
+    expect(() => decodeBbsHome({ ...view, factory: { ...factory, repositories: [
+      { ...factory.repositories[0], operator_repository_id: 'repo_ffffffffffffffff' },
+    ] } })).toThrow('bbs_invalid');
     expect(view.repositories[1]).toMatchObject({ repository_id: repo, operator_repository_id: operator, unread: 0,
       held_slots: null, active_assignments: 2, owner_waits: 2, next_check_at: later });
     expect(view.repositories[0]!.unread).toBeNull();

@@ -10,6 +10,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { Badge, Card, SegmentedControl, Tabs, TabsList, TabsTrigger } from "../../ui";
 import { readySetup, SetupFreshness, SetupNotice } from "../setup/SetupSections";
 import { McpRemoveAction, type McpRemove } from "./McpRemoveAction";
+import { NativeSubagentsPanel } from "./NativeSubagentsPanel";
 import { NativeMcp, NativePlugins, SkillsSection } from "../setup/SkillsSection";
 
 /** One declared source is rendered once; these are not native capability matrices. */
@@ -86,6 +87,8 @@ export function ToolsPage(props:{
   readonly tab: ToolTab;
   readonly onTab: (tab: ToolTab) => void;
   readonly removeMcp?: McpRemove;
+  readonly origin?: string | null;
+  readonly refreshGeneration?: number;
 }) {
   const scope = signal<"machine" | "project">("machine");
   const project = () => props.projectDeclarations?.repository_id === props.repository?.id ? props.projectDeclarations : null;
@@ -103,21 +106,25 @@ export function ToolsPage(props:{
             </Tabs>
             <If when={props.tab !== "cli"}><SegmentedControl
               options={(["machine", "project"] as const).map((value) => ({
-                value, label: t(`tools.scope.${value}`), testID: `tools-scope-${value}`,
+                value, label: t(props.tab === "subagents" && value === "machine" ? "tools.subagents.global" : `tools.scope.${value}`), testID: `tools-scope-${value}`,
               }))}
               value={scope()}
               onPick={(next) => scope.set(next)}
             /></If>
           </View>
         </PageHeader>
-        <If when={scope() === "machine" || props.tab === "cli"}><SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} /></If>
+        <If when={props.tab !== "subagents" && (scope() === "machine" || props.tab === "cli")}><SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} /></If>
       </View>
       <Scroll class="flex-1 min-h-0" contentClass="px-8 pt-2 pb-12 gap-4">
         <If when={props.tab === "connectors"}>
           <Text class="text-sm text-muted-foreground">{t("tools.connectors.unavailable")}</Text>
         </If>
         <If when={props.tab === "cli"}><RecommendedClis snapshot={props.snapshot} /></If>
-        <If when={scope() === "machine" && props.tab !== "cli"}>
+        <If when={props.tab === "subagents"}>
+          <NativeSubagentsPanel origin={props.origin ?? null} scope={scope() === "machine" ? "global" : "project"}
+            repositoryId={props.repository?.id ?? null} refreshGeneration={props.refreshGeneration ?? 0}/>
+        </If>
+        <If when={scope() === "machine" && props.tab !== "cli" && props.tab !== "subagents"}>
           <SetupNotice snapshot={props.snapshot} loading={props.loading} failedReason={props.failedReason} icon="sparkles" />
           <If when={props.tab === "skills"}><SkillsSection setup={readySetup(props.snapshot)} /></If>
           <If when={readySetup(props.snapshot)}>
@@ -127,7 +134,7 @@ export function ToolsPage(props:{
             </>}
           </If>
         </If>
-        <If when={scope() === "project" && props.tab !== "cli"}>
+        <If when={scope() === "project" && props.tab !== "cli" && props.tab !== "subagents"}>
           <If when={props.repository} else={<Text class="text-sm text-muted-foreground">{t("tools.project.none")}</Text>}>
             {(repository) => <Card size="sm" testID="project-tool-declarations">
               <Text class="text-sm font-semibold text-strong">{t("tools.project.title", { project: repository().label })}</Text>

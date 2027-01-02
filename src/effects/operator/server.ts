@@ -39,8 +39,13 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute } from './repository-open-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
-import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
+import { admitPmConfigurationChannel } from './pm-configuration-channel';
+import { OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE, OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE } from '../../core/operator/pm-default-brain';
+import { pmDefaultBrainWriteRoute, readPmDefaultBrainRoute } from './pm-default-brain-route';
 import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
+import { NATIVE_SUBAGENTS_GLOBAL_PATH, NATIVE_SUBAGENTS_PROJECT_ROUTE } from '../../core/setup/native-subagents';
+import { createNativeSubagentsRead } from './native-subagents-route';
 import { createProjectToolsRead } from './project-tools-route';
 import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
@@ -52,7 +57,6 @@ import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { sharedSettingsRefusal } from './global-cli';
-import { readAgentsConfiguration } from '../configuration/agents-configuration';
 import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
 import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute } from './seats-settings-route';
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
@@ -110,6 +114,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
+  Object.freeze({ id: 'native_subagents_global', method: 'GET', pattern: NATIVE_SUBAGENTS_GLOBAL_PATH, write: false }),
+  Object.freeze({ id: 'native_subagents_project', method: 'GET', pattern: NATIVE_SUBAGENTS_PROJECT_ROUTE.source, write: false }),
   Object.freeze({ id: 'project_tool_declarations', method: 'GET', pattern: PROJECT_TOOLS_ROUTE.source, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
@@ -133,6 +139,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_unknown_status', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true }),
+  Object.freeze({ id: 'pm_default_brain_read', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_default_brain_apply', method: 'POST', pattern: OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_unknown_dispose', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source, write: true }),
@@ -249,7 +257,6 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
-  readonly prepareConversation?: (signal: AbortSignal) => Promise<void>;
   /** The one durable PM client. Missing service never starts a resident host. */
   readonly pm_queue?: PmSupervisorClient;
   /** Read-only architecture contract drift port for synthetic tests. */
@@ -332,7 +339,6 @@ export async function startOperatorServer(
   const writeToken = createOperatorWriteToken();
   const bbsHome = createOperatorBbsHome({ env: options.env, token: writeToken, max_concurrency: maxConcurrency });
   const conversation = createOperatorConversationRoute({
-    prepareConversation: options.prepareConversation,
     env: options.env, token: writeToken, max_concurrency: maxConcurrency, timeout_ms: timeoutMs,
   });
   const readAgentRuntimes = (): AgentRuntimesCacheV1 =>
@@ -364,6 +370,7 @@ export async function startOperatorServer(
     const match = readRepoHarnessRegistrySnapshot({ env: options.env }).repos.find(entry => entry.id === repositoryId);
     return match ? match.path : null;
   };
+  const readNativeSubagents = createNativeSubagentsRead(options.env);
   const readProjectTools = createProjectToolsRead(options.env);
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment, queue: options.pm_queue });
@@ -388,7 +395,6 @@ export async function startOperatorServer(
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       read_setup: readSetupCache,
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
@@ -399,12 +405,12 @@ export async function startOperatorServer(
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
     pmConfigurationWriteRoute(options.env),
+    pmDefaultBrainWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
     architectureDocsRunsWriteRoute({
       host: architectureDocsHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
     questions.write_route,
@@ -506,7 +512,12 @@ export async function startOperatorServer(
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
       return;
     }
-    if (OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
+    if (OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE.test(pathname)) {
+      if (write) await readPmDefaultBrainRoute({ request, response, url, headOnly }, writeToken, options.env);
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
+      return;
+    }
+    if ((OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) || OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE.test(pathname)) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
     if (OPERATOR_QUESTION_ANSWERS_ROUTE.test(pathname) && (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined || url.search !== '')) {
       sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can answer questions.','Use the desktop app.'),headOnly);return;
     }
@@ -569,6 +580,7 @@ export async function startOperatorServer(
       || readDirection(read)
       || readFeatureTree(read)
       || readProjectTools(read)
+      || readNativeSubagents(read)
       || await readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;

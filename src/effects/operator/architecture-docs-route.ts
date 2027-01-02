@@ -27,9 +27,7 @@ export {
 export type ArchitectureDocsFailure =
   | ArchitectureDocsHostFailure
   | 'repository_not_found'
-  | 'registry_unavailable'
-  | 'runtime_not_enabled'
-  | 'agents_config_unavailable';
+  | 'registry_unavailable';
 
 export const ARCHITECTURE_DOCS_REFUSALS: Readonly<
   Record<ArchitectureDocsFailure, { readonly status: number; readonly message: string; readonly next_action: string }>
@@ -64,20 +62,10 @@ export const ARCHITECTURE_DOCS_REFUSALS: Readonly<
     message: 'Could not read the default branch of origin, so no architecture docs run started.',
     next_action: 'Check the network and the Git sign-in for origin, then retry.',
   },
-  runtime_not_enabled: {
-    status: 422,
-    message: 'The selected agent runtime is not enabled.',
-    next_action: 'Enable Claude Code on the Environment page, then retry.',
-  },
   runtime_not_supported: {
     status: 422,
     message: 'Agent-backed architecture docs authoring currently runs only in Claude Code.',
     next_action: 'Select Claude Code, or run `rh arch` commands manually.',
-  },
-  agents_config_unavailable: {
-    status: 503,
-    message: 'The host agent configuration could not be read.',
-    next_action: 'Check ~/.repo-harness/config.json, then retry.',
   },
   runtime_unavailable: {
     status: 503,
@@ -93,7 +81,6 @@ function refusal(code: ArchitectureDocsFailure): OperatorWriteRefusal {
 
 export interface ArchitectureDocsRouteInput {
   readonly host: () => ArchitectureDocsHost;
-  readonly enabled_runtimes: () => readonly string[];
   readonly resolve_repository_path: (repositoryId: string) => string | null;
 }
 
@@ -116,14 +103,8 @@ export function architectureDocsRunsWriteRoute(input: ArchitectureDocsRouteInput
           }
           if (repositoryPath === null) throw refusal('repository_not_found');
 
-          let enabled: readonly string[];
-          try {
-            enabled = input.enabled_runtimes();
-          } catch {
-            throw refusal('agents_config_unavailable');
-          }
+          // The explicit authoring action is independent of RH Seats/agents config.
           const chosen = request.runtime ?? 'claude';
-          if (!enabled.includes(chosen)) throw refusal('runtime_not_enabled');
           if (!isArchitectureDocsRuntimeId(chosen)) throw refusal('runtime_not_supported');
 
           let started: { readonly run_id: string; readonly mode: 'agent' };

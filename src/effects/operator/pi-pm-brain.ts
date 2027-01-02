@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,9 +123,26 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
     const { server } = served;
     const promptId = input.attempt_id;
     const stateId = randomUUID();
-    const images = await Promise.all((input.images ?? []).map(async ({ path }) => ({
-      type: 'image', mimeType: Bun.file(path).type, data: (await readFile(path)).toString('base64'),
-    })));
+    // Pi echoes the complete user input in one RPC record, including the base64 payload.
+    const images: { type: 'image'; mimeType: string; data: string }[] = [];
+    let remaining = MAX_LINE - JSON.stringify(input.context).length;
+    for (const { path } of input.images ?? []) {
+      const file = await open(path, 'r');
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || !stat.size || 4 * Math.ceil(stat.size / 3) > remaining) throw Error('pi_image_unreadable');
+        const bytes = Buffer.alloc(stat.size);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset);
+          if (!bytesRead) throw Error('pi_image_incomplete');
+          offset += bytesRead;
+        }
+        const image = { type: 'image' as const, mimeType: Bun.file(path).type, data: bytes.toString('base64') };
+        remaining -= JSON.stringify(image).length;
+        images.push(image);
+      } finally { await file.close(); }
+    }
     const observed = new PiPmTurnObservation(promptId, input.context, images.length);
     const lines = new PiPmRpcLines();
     const state = Promise.withResolvers<Record<string, unknown> | null>();

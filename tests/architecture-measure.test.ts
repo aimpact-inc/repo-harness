@@ -303,3 +303,16 @@ describe('architecture measure reads declared state machines', () => {
     expect(failure.stderr).toContain(`state_machine_uncovered:${MACHINE}`);
   });
 });
+
+test('architecture measure refuses to run without --model', () => {
+  let failure: { status?: number | null; stderr?: Buffer | string } | undefined;
+  try {
+    execFileSync('bun', [MEASURE], { cwd: join(import.meta.dir, '..'), encoding: 'utf-8', stdio: 'pipe' });
+  } catch (error) {
+    failure = error as { status?: number | null; stderr?: Buffer | string };
+  }
+
+  expect(failure).toBeDefined();
+  expect(failure?.status).toBe(2);
+  expect(String(failure?.stderr)).toContain('--model is required');
+});

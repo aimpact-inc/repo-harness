@@ -107,7 +107,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
       operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
     const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
@@ -166,7 +166,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       return { ok: false, code: 'failed' };
     };
     const executor = (run_brain: (input: PmBrainInput) => Promise<PmBrainResult>, other = async (_input: PmBrainInput):Promise<PmBrainResult> => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' })) => createProjectPmExecutor({
-      env, run_process: run, run_brain: input => input.harness === 'pi' ? run_brain(input) : other(input), readPmBbs: readBbs,
+      env, run_process: run, read_resources: async () => { world.resourceReads++; return {scope:'owner_local_private',machines:null,allowances:[],dispatch:'local_only'}; }, run_brain: input => input.harness === 'pi' ? run_brain(input) : other(input), readPmBbs: readBbs,
       recordPmNativeCompletion(accepted) {
         world.nativeFacts++;
         return world.nativeFactWritable&&store.recordPmNativeCompletion(accepted);
@@ -198,6 +198,48 @@ const call = async (brain: PmBrainInput, name: string, args: Record<string, unkn
   return tool!.handler(args, { signal: signal() });
 };
 
+test.skipIf(process.platform === 'win32')('the actual PM executor exposes exactly the existing ordered tool surface in every admitted turn context', async () => {
+  // Pin observed behavior, not a list derived from the production registry.
+  const ordinary = ['read_board','read_bbs','read_resources','change_board','read_issue','search_issues','list_documents',
+    'read_document','read_guide','read_architecture','read_architecture_drift','read_feature_tree','propose_feature_tree',
+    'create_issue','change_issue','dispatch_issue','stop_work','review_pull_request'];
+  const shared = ['read_board','read_bbs','read_issue','search_issues','list_documents','read_document','read_guide',
+    'read_architecture','read_architecture_drift','read_feature_tree'];
+  const background = ['read_board','read_bbs','change_board',...shared.slice(2)];
+  const continued = ['read_board','read_bbs','read_resources','change_board',...shared.slice(2),'review_pull_request'];
+  const cases = [
+    { label:'typed owner', open:()=>fixture(), expected:ordinary },
+    { label:'goal', open:()=>fixture(false,false,false,true), expected:shared },
+    { label:'note', open:()=>fixture(true), expected:background },
+    { label:'unverified work', open:()=>fixture(false,true), expected:background },
+    { label:'verified continuation', open:()=>fixture(false,true,false,false,undefined,true), expected:continued },
+    { label:'mail', open:()=>fixture(false,false,true), expected:background },
+    { label:'ordinary question', open:()=>fixture(false,false,true,false,'ordinary'), expected:[...background,'answer_question'] },
+    { label:'restricted question', open:()=>fixture(false,false,true,false,'release'), expected:background },
+    { label:'legacy recovery', open:()=>fixture(false,false,false,false,undefined,false,false,true), expected:background },
+  ];
+  for (const { label, open, expected } of cases) {
+    const f=await open();
+    try {
+      if(label==='legacy recovery')expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
+      let called=false;
+      let callbackError:unknown;
+      await f.executor(async brain=>{try{
+        called=true;
+        expect(brain.tools.map(tool=>tool.name),label).toEqual([...expected,'record_distillation']);
+        expect(brain.before_submit?.()).toBe(true);
+        if(label==='legacy recovery')expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
+        expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+        return nativeDone;
+      }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
+      if(callbackError)throw callbackError;
+      expect(called,label).toBe(true);
+      expect(f.world.comments,label).toEqual([]);
+      expect(f.world.resourceReads,label).toBe(0);
+    } finally { f.close(); }
+  }
+});
+
 test.skipIf(process.platform === 'win32')('actual PM attempt reads only current verified BBS pages and rejects stale identity', async () => {
   const f=await fixture();
   try {
@@ -225,6 +267,29 @@ test.skipIf(process.platform === 'win32')('actual PM attempt reads only current 
     } catch(error) { callbackError = error; throw error; } })(f.row,signal(),f.registration);
     if(callbackError) throw callbackError;
     expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  }finally{f.close();}
+});
+
+test.skipIf(process.platform === 'win32')('PM resource observation is on demand, scoped to the actual running attempt and read-only', async () => {
+  const f=await fixture();
+  try {
+    let callbackError:unknown;
+    const result=await f.executor(async brain=>{try {
+      expect(f.world.resourceReads).toBe(0);
+      expect(await call(brain,'read_resources')).toMatchObject({isError:true});
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'read_resources',{machine:'foreign'})).toMatchObject({isError:true});
+      expect(f.world.resourceReads).toBe(0);
+      expect(JSON.parse(await call(brain,'read_resources') as string)).toEqual({scope:'owner_local_private',machines:null,allowances:[],dispatch:'local_only'});
+      expect(f.world.resourceReads).toBe(1);
+      expect(f.world.commands).toEqual([]);
+      expect(f.world.comments).toEqual([]);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
+    if(callbackError)throw callbackError;
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(f.world.resourceReads).toBe(1);
   }finally{f.close();}
 });
 

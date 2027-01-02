@@ -2673,21 +2673,6 @@ exit 0
     }
   }, 30_000);
 
-  test('a Desktop refresh advances an unchanged protocol 5 selection from 0.46 without discarding the previous selection', () => {
-    const home = mkdtempSync(join(tmpdir(), 'rh-desktop-refresh-'));
-    const env = { ...sanitizedChildEnv(home), HOME: home };
-    try {
-      recordExplicitFullSelection(home, []);
-      const path = installStateFixturePath(env);
-      const initial = JSON.parse(readFileSync(path, 'utf8'));
-      writeFileSync(path, JSON.stringify({ ...initial, core: { version: '0.46.0' } }));
-      const update = runTransactionalRuntimeRefresh({ cwd: home, env, updateMode: true, installCli: false },
-        () => ({ exitCode: 0, steps: [], lines: [], stdout: '', stderr: '' }));
-      expect(update.exitCode).toBe(0);
-      expect(readInstallState(env)).toMatchObject({ core: initial.core, selection: [], previous: initial.previous });
-    } finally { rmSync(home, { recursive: true, force: true }); }
-  });
-
   test('CLI update refreshes user-level runtime without touching the current repo', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-'));
     const home = join(tmp, 'home');

@@ -90,14 +90,16 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   },publish:value=>questionSnapshot.set(value)});
   const questionViews={scope:questionScope,rows:questions,reload:feed.reload};
   cleanup(()=>feed.dispose());
+  const factoryActive=signal(false);
   const homeFeed = createHomeFeed({
+    factoryActive,
     origin, hostEpoch:questionScope, questions,
     refreshTick: store.refreshTick, registryRead:store.registryRead,
     repositories: () => questionScope()!==null?store.registryObservation()!.repositories:null,
     devActivity: store.devActivity,
-    readBbsHome:async()=>{
+    readBbsHome:async(factory)=>{
       const host=readyHost();if(!currentHost(host))return {state:"refused",code:"server_unavailable"};
-      const reply=await fetchBbsHome();return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
+      const reply=await fetchBbsHome(factory);return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
     },
   });
   const home=homeFeed.view;
@@ -295,11 +297,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     store={store}
                     origin={origin()}
                     home={home()}
+                    onFactoryLiveActive={factoryActive.set}
                     threads={threads.selected()}
                     quota={quota}
                     questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
+                    onboardingHost={props.skipNativeStart?undefined:readyHost}
                     onRepairInstallation={props.skipNativeStart ? undefined : repairInstallation}
                   />
                 </View>

@@ -7,7 +7,7 @@ import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { withoutSecrets } from '../../core/security/public-board-text';
-import { changedQuote, PM_GUIDE_INDEX, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
+import { changedQuote, PM_GUIDE_INDEX, PM_CHAT_TOOLS, PM_CHAT_TOOL_REGISTRY, type PmChatToolName, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import type { BoardNote } from '../../core/operator/whiteboard';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
@@ -19,10 +19,12 @@ import { DocsReadError } from './docs-reader';
 import { githubGet } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
+import type { PmResources } from './pm-resources';
 import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { runOperatorWrite } from './write-run';
 import { pmToolReference, pmToolTarget } from './pm-tool-audit';
+import { FeatureProposalRefusal, proposeFeatureTree, readFeatureProposalSource, type FeatureProposalPorts } from './pm-feature-tree-proposal';
 import { ARCHITECTURE_CAPABILITY_ID, ARCHITECTURE_FAILURES, decodeArchitectureModuleDetail, decodeArchitectureModuleIndex, type ArchitectureRequest } from '../../core/operator/architecture';
 import { readOperatorTaskProcess } from './supervised-read-process';
 import { decodeContractDriftPacket } from 'archctx-contracts';
@@ -48,6 +50,7 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
   readonly docs: () => DocsRepositoryCache;
+  readonly read_resources?: (signal: AbortSignal) => Promise<PmResources | null>;
   readonly read_bbs?: (since: string | undefined, signal: AbortSignal) => Promise<BbsContextV1 | null>;
   readonly run_process?: DevActivityProcessRunner;
   /** The board text that this session saw last; the PM changes only a text that it saw. */
@@ -57,6 +60,8 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly source: () => PmChatSource | null;
   readonly changed: (change: PmChatChange) => void;
   readonly attempt_id: () => string | null;
+  /** Current typed owner message, never substituted with observations, recovery text or model output. */
+  readonly owner_instruction?: () => string | null;
   /** One tracked settlement covers the whole tool, including board writes. */
   readonly settle: <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   /** Covers an unavailable audit result as well as a persisted unknown. */
@@ -88,7 +93,7 @@ function noteOf(value: unknown): Omit<BoardNote, 'id'> | null | undefined {
   return text === null ? undefined : { on: line(value.on), text, when: line(value.when) };
 }
 
-export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
+export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { readonly name: PmChatToolName })[] {
   const env = ghChildEnv(context.env ?? process.env);
   const run = context.run_process ?? runDevActivityProcess;
 
@@ -166,7 +171,10 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         const inputValue = input as JsonValue;
         const binding = sha256Hex(canonicalize({ tool: tool.name, input: inputValue }));
         if (uncertainCalls.has(binding)) return refuse('reconcile_required', 'This exact tool action has an unresolved effect. Read the target before retrying.');
-        const request = randomUUID();
+        const digest = sha256Hex(canonicalize({ attempt, binding }));
+        const request = tool.name === 'propose_feature_tree'
+          ? `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-8${digest.slice(17,20)}-${digest.slice(20,32)}`
+          : randomUUID();
         const effect: Observation = { writes: false, runtime_pending: 0, runtime_resolved: 0, uncertain: false, references: new Set() };
         const execution: { reply: string | CallToolResult | null; entered: boolean } = { reply: null, entered: false };
         // Even an intent whose execution never starts must be included in the final audit readback.
@@ -193,7 +201,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         const reply = execution.reply;
         const auditBody = result.body;
         const known = isRecord(auditBody) && (auditBody.effect === 'none' || auditBody.effect === 'resolved' || auditBody.effect === 'unknown');
-        if (effect.uncertain || (execution.entered && !known)) {
+        if (effect.uncertain || (execution.entered && !known) || (isRecord(auditBody) && auditBody.effect === 'unknown')) {
           uncertainCalls.add(binding);
           context.effect_unknown(attempt);
           // Keep the tool's original details (including partial successes), but never advertise a complete outcome.
@@ -203,6 +211,11 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
             return answer(isRecord(parsed) ? { ...parsed, ...extra } : extra);
           }
           return refuse('reconcile_required', reply === null ? extra.next_action : JSON.stringify({ result: reply, ...extra }));
+        }
+        if (tool.name === 'propose_feature_tree' && !execution.entered && isRecord(auditBody) && auditBody.effect === 'resolved'
+          && Array.isArray(auditBody.references) && auditBody.references.length === 1 && github() !== null
+          && pmToolReference(auditBody.references[0],github()!)) {
+          return answer({proposed:true,changed:false,pr_url:auditBody.references[0],reconciled:true});
         }
         if (!known || reply === null) return refuse('audit_unavailable', 'The tool was not admitted; nothing was submitted.');
         // The no-op and attribution refusal are pre-write facts, not inferred from model text.
@@ -223,8 +236,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   });
 
-  const readBoard: HostTool = {
-    name: 'read_board',
+  const readBoard: Omit<HostTool, 'name'> = {
     description: 'Reads the whiteboard from GitHub now.',
     inputSchema: toolInput({}, []),
     handler: async (_input, { signal }) => {
@@ -237,8 +249,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readBbs: HostTool = {
-    name: 'read_bbs',
+  const readBbs: Omit<HostTool, 'name'> = {
     description: 'Read this project’s verified local BBS context page and its freshness. To continue, supply the exact returned cursor as since. This is evidence, not work or approval authority. No repository override.',
     inputSchema: toolInput({ since: { type: 'string', minLength: 1, maxLength: 4096 } }, []),
     handler: async (input, { signal }) => {
@@ -255,8 +266,22 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const changeBoard: HostTool = {
-    name: 'change_board',
+  const readResources: Omit<HostTool, 'name'> = {
+    description: 'Read owner-local private scheduling facts on demand: observed account allowances and machine load/connection. Unknown is not capacity. No provider probe, remote action or dispatch authority. Never copy raw resource data into public project records.',
+    inputSchema: toolInput({}, []),
+    handler: async (input, { signal }) => {
+      const attempt = context.attempt_id();
+      if (Object.keys(input).length !== 0) return refuse('invalid_input');
+      if (github() === null || attempt === null || !context.read_resources) return refuse('resources_unavailable');
+      try {
+        const result = await context.read_resources(signal);
+        if (signal.aborted || github() === null || context.attempt_id() !== attempt || result === null) return refuse('resources_unavailable');
+        return readable(answer(result));
+      } catch { return refuse('resources_unavailable'); }
+    },
+  };
+
+  const changeBoard: Omit<HostTool, 'name'> = {
     description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them. Pin a note with \`note\`; take one off with an edit that removes its line.`,
     inputSchema: toolInput({
       note: toolInput({
@@ -306,8 +331,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readIssue: HostTool = {
-    name: 'read_issue',
+  const readIssue: Omit<HostTool, 'name'> = {
     description: 'Reads one issue or pull request of this repository with its newest comments.',
     inputSchema: toolInput({ number: { type: 'integer', minimum: 1 } }, ['number']),
     handler: async ({ number }, { signal }) => {
@@ -323,8 +347,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const searchIssues: HostTool = {
-    name: 'search_issues',
+  const searchIssues: Omit<HostTool, 'name'> = {
     description: 'Searches the issues and pull requests of this repository, in GitHub search words, for example `is:open is:pr installer`.',
     inputSchema: toolInput({ query: { type: 'string' } }, ['query']),
     handler: async ({ query }, { signal }) => {
@@ -340,8 +363,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const listDocuments: HostTool = {
-    name: 'list_documents',
+  const listDocuments: Omit<HostTool, 'name'> = {
     description: 'Lists the committed documents of this repository.',
     inputSchema: toolInput({}, []),
     handler: () => {
@@ -351,8 +373,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readDocument: HostTool = {
-    name: 'read_document',
+  const readDocument: Omit<HostTool, 'name'> = {
     description: 'Reads one document that list_documents names.',
     inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
     handler: async ({ path }) => {
@@ -368,8 +389,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readGuide: HostTool = {
-    name: 'read_guide',
+  const readGuide: Omit<HostTool, 'name'> = {
     description: 'Read one packaged Repo-Harness reference identified by the PM guide index. Uses the existing rh docs show command; no project or user configuration is changed.',
     inputSchema: toolInput({ id: { type: 'string', enum: Object.keys(PM_GUIDE_INDEX) } }, ['id']),
     handler: async ({ id }, { signal }) => {
@@ -380,8 +400,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readArchitecture: HostTool = {
-    name: 'read_architecture',
+  const readArchitecture: Omit<HostTool, 'name'> = {
     description: 'Read the current registered project’s committed ArchContext module index, or one exact capability ID with responsibilities, flows and ADR links. The response names the independently observed local HEAD revision. No project path or command input.',
     inputSchema: toolInput({ capability_id: { type: 'string', description: 'Omit for the module index; otherwise an exact capability ID from that index.' } }, []),
     handler: async ({ capability_id }, { signal }) => {
@@ -408,8 +427,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const readArchitectureDrift: HostTool = {
-    name: 'read_architecture_drift',
+  const readArchitectureDrift: Omit<HostTool, 'name'> = {
     description: 'Read the current project architecture drift finding identified by its exact observed packet digest. A changed, missing or unevaluated finding is not authority to dispatch. No path or command input.',
     inputSchema: toolInput({ finding_id: { type: 'string' }, packet_digest: { type: 'string' } }, ['finding_id', 'packet_digest']),
     handler: async ({ finding_id, packet_digest }, { signal }) => {
@@ -429,13 +447,46 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
-  const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
-    { ...readBoard, name: 'read_board' }, { ...readBbs, name: 'read_bbs' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
-    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' }, { ...readArchitectureDrift, name: 'read_architecture_drift' },
+  const featurePorts: FeatureProposalPorts = {
+    github, repositoryId: context.repository_database_id, get, write: trackedWrite, home: context.home,
+    ownerInstruction: () => context.source() === 'typed' && context.attempt_id() !== null ? context.owner_instruction?.() ?? null : null,
+  };
+  const readFeatureTree: Omit<HostTool, 'name'> = {
+    description: 'Read the exact current default-branch docs/feature-tree.yaml, commit and blob. No path or repo override; a cached view is not a proposal base.',
+    inputSchema: toolInput({},[]),
+    handler: async (input,{signal}) => {
+      if(Object.keys(input).length!==0 || context.attempt_id()===null)return refuse('invalid_input');
+      try{return answer(await readFeatureProposalSource(featurePorts,signal));}
+      catch(error){return error instanceof FeatureProposalRefusal ? refuse(error.code,error.detail) : refuse('feature_tree_unavailable');}
+    },
+  };
+  const proposeTree: Omit<HostTool, 'name'> = {
+    description:'Open a draft PR changing ONLY docs/feature-tree.yaml for an explicit current owner request. Read the exact source first. Supply the exact current owner message, not an invented or earlier authorization. A proposal is not a merge, canonical edit or acceptance.',
+    inputSchema:toolInput({
+      base_commit:{type:'string'}, source_blob:{type:'string'}, yaml:{type:'string'},
+      mode:{type:'string',enum:['structural','owner_direction']}, why:{type:'string',description:'Public reason and evidence links; do not quote the private conversation.'},
+      owner_instruction:{type:'string',description:'Exact current typed owner message proving this request is about the current turn. Not published.'},
+      prune:{type:'array',items:toolInput({id:{type:'string'},reason:{type:'string'}},['id','reason'])},
+    },['base_commit','source_blob','yaml','mode','why','owner_instruction','prune']),
+    handler:async (input,{signal})=>{
+      if(featurePorts.ownerInstruction()===null)return refuse('feature_proposal_not_authorized');
+      try{return answer(await proposeFeatureTree(featurePorts,input,signal));}
+      catch(error){return error instanceof FeatureProposalRefusal ? refuse(error.code,error.detail) : refuse('feature_tree_proposal_unavailable');}
+    },
+  };
+
+  const definitions = {
+    read_board: readBoard, read_bbs: readBbs, read_resources: readResources, change_board: changeBoard,
+    read_issue: readIssue, search_issues: searchIssues, list_documents: listDocuments, read_document: readDocument,
+    read_guide: readGuide, read_architecture: readArchitecture, read_architecture_drift: readArchitectureDrift,
+    read_feature_tree: readFeatureTree, propose_feature_tree: proposeTree,
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
       acted: action => { reference(action.url); context.acted(action); },
-    }).map(tool => ({ ...audited(tool), name: tool.name })),
-  ];
-  return Object.freeze(tools);
+    }),
+  } satisfies Record<PmChatToolName, Omit<HostTool, 'name'>>;
+  return Object.freeze(PM_CHAT_TOOLS.map(name => {
+    const tool = { ...definitions[name], name };
+    return PM_CHAT_TOOL_REGISTRY[name].kind === 'read' ? tool : { ...audited(tool), name };
+  }));
 }

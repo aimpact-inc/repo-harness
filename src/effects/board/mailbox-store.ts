@@ -1653,6 +1653,22 @@ export class MailboxStore {
     ).all(repositoryId).map(row=>targetFromRow(row).seat);
   }
 
+  /** Factory reads the same first unresolved input used by PM execution; no body/attempt identifier leaves this projection. */
+  readFactoryPmState(scope: PmInputScope): import('../../core/board/bbs/factory').FactoryPmV1['state'] {
+    const first = this.firstUnsettledPmInput(scope.repository_id);
+    if (!first) return 'idle';
+    if (!samePmScope(first, scope)) return 'unknown';
+    return first.state === 'completed' || first.state === 'cancelled' ? 'unknown' : first.state;
+  }
+
+  /** Every active worker assignment, including those with no native process binding. */
+  listFactoryWorkerBindings(repositoryId: string): readonly MailboxAssignmentTarget[] {
+    return this.db.query<AssignmentRow,[string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE repository_id=? AND role='worker' AND status='active' ORDER BY assignment_id`,
+    ).all(repositoryId).map(targetFromRow);
+  }
+
   /** Current worker execution bindings; no credential or message body leaves this port. */
   listPmWorkerBindings(repositoryId: string): readonly MailboxAssignmentTarget[] {
     return this.db.query<AssignmentRow, [string]>(

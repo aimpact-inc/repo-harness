@@ -559,6 +559,7 @@ describe("Sidebar", () => {
         if (path.endsWith("/pm-chat/read")) return { status: 503, body: JSON.stringify({ error: { code: "pm_project_unverified" } }) };
         if (path.endsWith("/pm-configuration/read")) return { status: 200, body: JSON.stringify({
           settings: { registration_id: FIRST, repository_id: "101", github: "owner/repo", config_revision: revision, pm_config_revision: null, pm: null },
+          default_brain: { harness: "codex", model: "local-default" },
           choices: [{ harness: "codex", model: "local-default", preferred: true }],
         }) };
         if (path.endsWith("/pm-configuration/apply")) {

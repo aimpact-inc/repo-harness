@@ -750,8 +750,8 @@ semantics. The retired `archcontext-boundaries-v1` format is rejected.
 
 ## Refactor recommendations
 
-repo-harness supplies pure-Git refactor evidence on demand through `archctx@0.20.0`
-in-process commands (`scan`, `decide`, `verify`). No hook scans for it and no
+repo-harness supplies Git-backed refactor evidence on demand through its pinned
+package-local ArchContext commands (`scan`, `decide`, `verify`). No hook scans for it and no
 setting enables it. The Bot reads the evidence and decides whether to schedule
 work or ask the user. Incomplete import coverage returns `proof_required` with a
 `rh arch index seed --json` hint (or a `--import-node-limit` hint on

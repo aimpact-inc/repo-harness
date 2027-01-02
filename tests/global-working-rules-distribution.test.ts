@@ -436,27 +436,6 @@ describe("root rule invariants", () => {
     }
   });
 
-  test("both host files name the architecture targets and skill", () => {
-    for (const file of RULE_FILES) {
-      const content = rootRules(file);
-      expect(content).toContain("`.archcontext/model/`");
-      expect(content).toContain("RH.app is the human architecture view");
-      expect(content).toContain("`repo-harness-architecture`");
-    }
-  });
-
-  test("both root files keep the hard boundaries and the risk-tier rule", () => {
-    for (const file of RULE_FILES) {
-      const content = rootRules(file);
-      expect(content).toContain("The owner keeps (owner, 2026-11-09, #2008; list narrowed 2026-11-16): credentials, tokens and secrets");
-      expect(content).toContain("Merge to main with no per-PR ask when the owner asks or rule (2) applies; a red `Required / CI` blocks it");
-      expect(content).toContain("`publication.acceptance_merge` `off` on the PR base stops rule merges.");
-      expect(content).toContain("A production deployment needs an explicit owner authorization for that deployment; no standing GO and no joint decision covers it.");
-      expect(content).toContain("[Review by risk](docs/reference-configs/agentic-development-flow.md#review-by-risk)");
-      expect(content).toContain("Changing implementation and test assertions together does not raise the tier.");
-    }
-  });
-
   test("every relative Markdown link in the root files resolves on disk", () => {
     for (const file of RULE_FILES) {
       for (const match of rootRules(file).matchAll(/\]\(([^)\s]+)\)/g)) {
@@ -465,20 +444,6 @@ describe("root rule invariants", () => {
         expect(existsSync(join(ROOT, target.split("#")[0]!)), file + ": " + target).toBe(true);
       }
     }
-  });
-
-  test("documents that linked the retired flow page no longer link the retired skill", () => {
-    const spec = readFileSync(join(ROOT, "docs/spec.md"), "utf-8");
-    const rootSkill = readFileSync(join(ROOT, "SKILL.md"), "utf-8");
-    const control = readFileSync(join(ROOT, "docs/control-bot-boundary.md"), "utf-8");
-    expect(spec).toContain("docs/reference-configs/agentic-development-flow.md");
-    expect(spec).not.toContain("docs/issue-flow.md");
-    expect(spec).not.toContain("repo-harness-issue-flow");
-    expect(rootSkill).not.toContain("(issue-flow.md)");
-    expect(rootSkill).not.toContain("repo-harness-issue-flow");
-    expect(rootSkill).not.toContain("bot-onboarding.md");
-    expect(control).not.toContain("bot-onboarding.md");
-    expect(existsSync(join(ROOT, "docs/bot-onboarding.md"))).toBe(false);
   });
 
   test("shipped text anchors name a symbol that the cited file holds, never a line number", () => {

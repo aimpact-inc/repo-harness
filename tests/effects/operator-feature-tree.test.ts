@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,22 +126,34 @@ test('preserves a released baseline while an actual iteration waits for release,
   expect(findFeature((await ready({ ...hub(), files: ['my-app-other.sha256', 'my-application.zip'] })).needs, 'window')!.node).toMatchObject({ state: 'waiting', released: null });
 });
 
-test('an optional ancestry timeout leaves time to verify the branch and tag', async () => {
-  const run = runner(hub());
-  let proofBudget = 0;
-  let tagBudget = 0;
-  const result = await readFeatureTree({ id: 'repo-a', github: 'owner/repo', env: { ...process.env, REPO_HARNESS_HOME: tmpdir() }, signal: new AbortController().signal, now: new Date(),
-    run: (command, argv, options) => {
-      if (argv[1]?.includes('...' + RELEASE + '?')) {
-        proofBudget = options.timeout_ms;
-        return Promise.resolve({ ok: false, code: 'failed' });
-      }
-      if (argv[1]?.includes('per_page=1&')) tagBudget = options.timeout_ms;
-      return run(command, argv, options);
-    } });
-  expect(result.state).toBe('ready');
-  expect(proofBudget).toBeGreaterThan(0);
-  expect(tagBudget).toBeGreaterThan(proofBudget);
+test('a slow optional ancestry proof cannot consume the mandatory branch and tag verification budget', async () => {
+  // Simulate a slow gh process using exactly the supplied timeout. Before the
+  // fix, optional ancestry monopolizes the whole 30s read and no tree returns.
+  const state = { ...hub(), files: ['my-app-macos.zip'] };
+  const calls: string[][] = [];
+  const run = runner(state, calls);
+  let wallClock = 1_000_000;
+  const clock = spyOn(Date, 'now').mockImplementation(() => wallClock);
+  try {
+    const observed = await readFeatureTree({
+      id: 'repo-a', github: 'owner/repo', env: { ...process.env, REPO_HARNESS_HOME: tmpdir() },
+      signal: new AbortController().signal, now: new Date(),
+      run: (command, argv, options) => {
+        if (argv[1]?.includes(`...${RELEASE}?`)) {
+          wallClock += options.timeout_ms;
+          return Promise.resolve({ ok: false, code: 'timeout' });
+        }
+        wallClock += 1_000;
+        return run(command, argv, options);
+      },
+    });
+    expect(observed.state).toBe('ready');
+    if (observed.state !== 'ready') return;
+    expect(findFeature(observed.snapshot.needs, 'window')!.node).toMatchObject({ state: 'unknown', released: null });
+    expect(calls.some(argv => argv.join(' ').includes('branch: defaultBranchRef') && !argv.join(' ').includes('file: object'))).toBe(true);
+    expect(calls.some(argv => argv[1]?.includes(`...${HEAD}?per_page=1&page=1`))).toBe(true);
+    expect(wallClock - 1_000_000).toBeLessThanOrEqual(30_000);
+  } finally { clock.mockRestore(); }
 });
 
 test('reads the 21st labelled merge and closing references instead of inferring complete from page one', async () => {

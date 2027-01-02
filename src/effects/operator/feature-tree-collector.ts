@@ -96,6 +96,8 @@ const OID = /^[a-f0-9]{40}$/u;
 const MAX_EXTRA_PAGES = 50;
 const MAX_ANCESTRY_CHECKS = 50;
 const MAX_READ_MS = 30_000;
+/** The final branch and release tag checks are mandatory; optional historical ancestry may leave a feature unknown. */
+const CONSISTENCY_RESERVE_MS = 10_000;
 const CONSISTENCY_QUERY = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { branch: defaultBranchRef { name target { oid } } release: latestRelease { id tagName } } }`;
 const invalid = (what: string): never => { throw new Error(what); };
 
@@ -229,8 +231,7 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
     // A labelled PR can predate a rewritten branch. Absence from the compare tail
     // is not positive release ancestry. Prove it, within a bounded read budget.
     const included = new Set<string>();
-    // Keep the final branch and tag reads independent of optional proof latency.
-    const proofDeadline = deadline - 10_000;
+    const proofDeadline = deadline - CONSISTENCY_RESERVE_MS;
     let checks = 0;
     const attempted = new Set<string>();
     const names = assets.map(asset => asset.name);
@@ -239,10 +240,11 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
       const candidates = (work.get(feature)?.merged ?? []).filter(merge => !missing.has(merge));
       if (candidates.some(merge => included.has(merge))) continue;
       for (const merge of candidates) {
-        if (checks >= MAX_ANCESTRY_CHECKS || Date.now() >= proofDeadline) break;
+        // Exact equality needs no optional GitHub call, even when the proof budget is exhausted.
+        if (merge === first.base) { included.add(merge); break; }
+        if (checks >= MAX_ANCESTRY_CHECKS || Date.now() >= proofDeadline) continue;
         if (attempted.has(merge)) continue;
         attempted.add(merge);
-        if (merge === first.base) { included.add(merge); break; }
         checks += 1;
         try {
           const proof = await compare(merge, first.base, 1, 1, proofDeadline);

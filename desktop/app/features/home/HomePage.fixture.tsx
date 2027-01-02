@@ -22,16 +22,17 @@ const MANY: readonly OperatorRepositoryV1[] = Array.from({ length: 16 }, (_, n) 
 const registry = signal<readonly OperatorRepositoryV1[] | null>(REPOSITORIES);
 const online = signal(true);
 const tick = signal(1);
+const factoryActive=signal(false);
 const route = signal("");
 const controls = signal(true);
 
 // A pending native-module stand-in blocks the test driver, so the decoded reply waits inside the app.
 let holdNext = false;
 let release: (() => void) | undefined;
-const readHome = async () => {
+const readHome = async (factory?:boolean) => {
   const hold = holdNext;
   holdNext = false;
-  const reply = await fetchBbsHome();
+  const reply = await fetchBbsHome(factory);
   if (hold) await new Promise<void>(resolve => { release = resolve; });
   return reply;
 };
@@ -43,6 +44,7 @@ mount(() => {
   const feed=createQuestionFeed({read:fetchQuestions,publish:value=>snapshot.set(value)});
   cleanup(()=>feed.dispose());
   const homeFeed = createHomeFeed({
+    factoryActive,
     origin: () => (online() ? "http://127.0.0.1:43123" : null), hostEpoch:scope,
     questions:()=>{const current=snapshot();return current.scope===scope()?current.rows:new Map();},
     refreshTick: tick, repositories: registry, devActivity: () => homeActivity(Date.now()), readBbsHome: readHome,
@@ -55,6 +57,7 @@ mount(() => {
         <View class="flex-row flex-wrap gap-2 p-2">
           <Button size="sm" testID="hold" onPress={() => { holdNext = true; tick.update(n => n + 1); }}>hold</Button>
           <Button size="sm" testID="release" onPress={() => release?.()}>release</Button>
+          <Button size="sm" testID="factory-active" onPress={()=>factoryActive.update(v=>!v)}>Live factory</Button>
           <Button size="sm" testID="refresh" onPress={() => tick.update(n => n + 1)}>refresh</Button>
           <Button size="sm" testID="remove" onPress={() => registry.set(REPOSITORIES.slice(1))}>remove</Button>
           <Button size="sm" testID="many" onPress={() => registry.set(MANY)}>many</Button>

@@ -129,23 +129,22 @@ export function environmentChatPorts(origin: Accessor<string | null>): Environme
 
 /** One entry of the runtime menu; `blocked` is the reason why the chat cannot open it. */
 export type EnvironmentChatRuntimeChoice =
-  | { readonly id: EnvironmentChatRuntimeId; readonly blocked: "not_enabled" | null }
+  | { readonly id: EnvironmentChatRuntimeId; readonly blocked: null }
   | { readonly id: string; readonly blocked: "not_restrictable" };
 
 /**
- * The runtime menu: the runtimes that the chat can restrict to rh tools, then
+ * Explicit user-started environment repair is independent of RH runtime settings.
+ * The menu lists supported restricted adapters (native launch checks availability), then
  * every other runtime that the setup probe finds on this machine, in its order.
  */
 export function environmentChatRuntimes(form: AgentsSettingsForm): readonly EnvironmentChatRuntimeChoice[] {
   const view = form.view();
-  const saved = form.base();
-  if (view.kind !== "ready" || saved === null) return [];
   return [
     ...ENVIRONMENT_CHAT_RUNTIME_IDS.map((id) => ({
       id,
-      blocked: saved.enabled.includes(id) ? null : ("not_enabled" as const),
+      blocked: null,
     })),
-    ...view.settings.runtimes.entries
+    ...(view.kind === "ready" ? view.settings.runtimes.entries : [])
       .filter((entry) => entry.installation.kind === "available" && !isEnvironmentChatRuntimeId(entry.id))
       .map((entry) => ({ id: entry.id, blocked: "not_restrictable" as const })),
   ];

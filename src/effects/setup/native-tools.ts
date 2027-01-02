@@ -1,3 +1,4 @@
+import { parseDocument } from 'yaml';
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
@@ -5,6 +6,8 @@ import { isRecord } from '../../core/evidence/is-record';
 import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
 import { unknownProjectToolDeclarations, type PiProjectMcpDeclaration, type ProjectToolDeclarations, type ProjectToolsV1 } from '../../core/setup/project-tools';
 import { MAX_NATIVE_TOOLS, safeClaudePluginId, safeMcpServerId, safeNativeToolHostname, safeNativeToolVersion, unknownNativeTools, type SetupNativeTools } from '../../core/setup/native-tools';
+
+import { safeNativeSubagentModel, isNativeSubagentEffort, unknownNativeSubagents, type NativeSubagentParameters, type NativeSubagent, type NativeSubagentDeclarations } from '../../core/setup/native-subagents';
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
@@ -391,4 +394,150 @@ export function readProjectToolDeclarations(root: string): ProjectToolDeclaratio
     pi_skill_folders: currentRows(piSkills), pi_mcp: currentRows(piConfiguredMcp), antigravity_mcp: currentRows(agyConfiguredMcp),
   };
   return directoryCurrent(observedRoot) ? declarations : unknown;
+}
+
+/** Only inspect the documented standard folder, never a config_file reference or native loader. */
+function nativeAgentFiles(root:DirectoryObservation,provider:'.claude'|'.codex'):readonly Record<string,unknown>[]|null {
+  try {
+    const parts=[provider,'agents'];
+    const parents=observeProjectParents(root,parts);
+    if(!parents){
+      // A missing standard directory is an empty declaration set, not a failed read.
+      let path=root.path;
+      for(const part of parts){
+        path=join(path,part);
+        try { const stat=lstatSync(path); if(stat.isSymbolicLink()||!stat.isDirectory())return null; }
+        catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT'&&directoryCurrent(root)?[]:null;}
+      }
+      return null;
+    }
+    const directory=parents.at(-1)!;
+    const entries=opendirSync(directory.path);
+    const result:Record<string,unknown>[]=[];
+    let scanned=0;
+    try {
+      for(let entry=entries.readSync();entry!==null;entry=entries.readSync()){
+        if(++scanned>MAX_NATIVE_TOOLS||!parents.every(directoryCurrent))return null;
+        if(!entry.name.endsWith(provider==='.claude'?'.md':'.toml'))continue;
+        if(entry.isSymbolicLink()||!entry.isFile())return null;
+        const text=readToolMetadata(root.path,[...parts,entry.name]);
+        if(text===null)return null;
+        let data:unknown;
+        if(provider==='.claude'){
+          const frontmatter=/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(text);
+          if(!frontmatter)return null;
+          const doc=parseDocument(frontmatter[1]!,{uniqueKeys:true});
+          if(doc.errors.length||doc.warnings.length)return null;
+          data=doc.toJS({maxAliasCount:0});
+        }else data=parseTomlText(text,null);
+        if(!isRecord(data)||!safeMcpServerId(data.name)||typeof data.description!=='string'
+          ||(provider==='.codex'&&typeof data.developer_instructions!=='string'))return null;
+        result.push(data);
+      }
+      return parents.every(directoryCurrent)?result:null;
+    }finally {entries.closeSync();}
+  }catch{return null;}
+}
+
+function claudeAgentDeclarations(root:DirectoryObservation,project:boolean):{ rows:NativeSubagentDeclarations['claude']; parameters:NativeSubagentParameters['claude'] } {
+  const files=nativeAgentFiles(root,'.claude');
+  const deny=new Set<string>();
+  const sources:('settings.json'|'settings.local.json')[]= [];
+  let parsed=false, uncertain=false;
+  let agent_teams_enabled:boolean|null=null, agent_teams_source:typeof sources[number]|null=null;
+  const names=project?['settings.json','settings.local.json'] as const:['settings.json'] as const;
+  for(const name of names){
+    const text=currentRows(projectMetadata(root,['.claude',name],value=>value));
+    if(text===null){
+      // An absent optional file is not an invalid native policy.
+      try{lstatSync(join(root.path,'.claude',name));uncertain=true;}
+      catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')uncertain=true;}
+      continue;
+    }
+    try{
+      const data=parseJsonText(text,null);
+      if(!hasUniqueJsonMembers(text)||!isRecord(data)){uncertain=true;continue;}
+      // Explicit settings-file value only, not shell/launch overrides or managed policy.
+      const flag=isRecord(data.env)?data.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS:undefined;
+      if(flag==='1'||flag==='0'){agent_teams_enabled=flag==='1';agent_teams_source=name;}
+      const permissions=data.permissions;
+      if(permissions!==undefined&&!isRecord(permissions)){uncertain=true;continue;}
+      const denied=permissions?.deny;
+      if(denied!==undefined&&(!Array.isArray(denied)||!denied.every(rule=>typeof rule==='string'))){uncertain=true;continue;}
+      parsed=true;
+      for(const rule of denied??[])deny.add(rule);
+      if(denied?.includes('Agent'))sources.push(name);
+    }catch{uncertain=true;}
+  }
+  const parameters=parsed||agent_teams_source?{agent_tool_denied:sources.length?true:uncertain?null:false,deny_sources:sources,agent_teams_enabled,agent_teams_source}:null;
+  const rows=files?.map((data):NativeSubagent=>({
+    id:data.name as string,source:'agent_file',model:safeNativeSubagentModel(data.model)&&data.model!=='inherit'?data.model:null,
+    configured_state:deny.has('Agent')||deny.has(`Agent(${data.name})`)?'disabled':'unknown',
+    description_configured:typeof data.description==='string'&&data.description.trim().length>0,
+  }));
+  return {rows:rows?uniqueAgentRows(rows):null,parameters};
+}
+function uniqueAgentRows(rows:NativeSubagent[]):readonly NativeSubagent[]|null {
+  return rows.length<=MAX_NATIVE_TOOLS&&new Set(rows.map(row=>row.id)).size===rows.length
+    ?rows.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0):null;
+}
+type CodexAgentConfig = { readonly state:'absent'|'unknown' } | { readonly state:'observed'; readonly agents:Record<string,unknown> };
+
+/** A missing optional source is empty; a failed observation is not. Never follow an unsafe parent. */
+function codexAgentConfig(root:DirectoryObservation):CodexAgentConfig {
+  const directoryPath=join(root.path,'.codex');
+  if(!directoryCurrent(root))return {state:'unknown'};
+  try{lstatSync(directoryPath);}
+  catch(error){return {state:(error as NodeJS.ErrnoException).code==='ENOENT'&&directoryCurrent(root)?'absent':'unknown'};}
+  const parents=observeProjectParents(root,['.codex']);
+  if(!parents)return {state:'unknown'};
+  try{lstatSync(join(directoryPath,'config.toml'));}
+  catch(error){return {state:(error as NodeJS.ErrnoException).code==='ENOENT'&&parents.every(directoryCurrent)?'absent':'unknown'};}
+  const text=readToolMetadata(root.path,['.codex','config.toml']);
+  if(text===null||!parents.every(directoryCurrent))return {state:'unknown'};
+  try{
+    const data=parseTomlText(text,null);
+    if(data.agents===undefined)return {state:'observed',agents:{}};
+    if(isRecord(data.agents))return {state:'observed',agents:data.agents};
+  }catch{/* Invalid configuration cannot prove a complete declaration inventory. */}
+  return {state:'unknown'};
+}
+function codexAgentDeclarations(root:DirectoryObservation):{rows:NativeSubagentDeclarations['codex'];parameters:NativeSubagentParameters['codex']} {
+  const config=codexAgentConfig(root);
+  if(config.state==='unknown')return {rows:null,parameters:null};
+  const files=nativeAgentFiles(root,'.codex');
+  const agents=config.state==='observed'?config.agents:null;
+  const count=(v:unknown):number|null=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:null;
+  const parameters=agents?{
+    enabled:typeof agents.enabled==='boolean'?agents.enabled:null,
+    max_concurrent_threads_per_session:count(agents.max_concurrent_threads_per_session),
+    max_threads:count(agents.max_threads),
+    default_subagent_model:safeNativeSubagentModel(agents.default_subagent_model)?agents.default_subagent_model:null,
+    default_subagent_reasoning_effort:isNativeSubagentEffort(agents.default_subagent_reasoning_effort)?agents.default_subagent_reasoning_effort:null,
+  }:null;
+  if(files===null)return {rows:null,parameters};
+  const configured_state=parameters?.enabled===true?'enabled':parameters?.enabled===false?'disabled':'unknown';
+  const rows=files.map((data):NativeSubagent=>({
+    id:data.name as string,source:'agent_file',model:safeNativeSubagentModel(data.model)?data.model:null,configured_state,
+    description_configured:typeof data.description==='string'&&data.description.trim().length>0,
+  }));
+  // Previous native config role table uses named declarations and a config_file.
+  // Do not open that path (it can refer outside the inspected scope).
+  if(agents)for(const [id,data] of Object.entries(agents)){
+    if(!isRecord(data)||typeof data.config_file!=='string')continue;
+    if(!safeMcpServerId(id))return {rows:null,parameters};
+    rows.push({id,source:'config_declaration',model:null,configured_state,description_configured:typeof data.description==='string'&&data.description.trim().length>0});
+  }
+  return {rows:uniqueAgentRows(rows),parameters};
+}
+
+/** Metadata only, no commands, state cache, or configuration writes. Explicit alternate home is not scanned. */
+export function readNativeSubagentDeclarations(env:NodeJS.ProcessEnv,projectRoot?:string):NativeSubagentDeclarations {
+  const rootPath=projectRoot??env.HOME??env.USERPROFILE;
+  if(!rootPath||!isAbsolute(rootPath))return unknownNativeSubagents();
+  const root=observeDirectory(rootPath);
+  if(!root)return unknownNativeSubagents();
+  const claude=projectRoot===undefined&&env.CLAUDE_CONFIG_DIR!==undefined?null:claudeAgentDeclarations(root,projectRoot!==undefined);
+  const codex=projectRoot===undefined&&env.CODEX_HOME!==undefined?null:codexAgentDeclarations(root);
+  return directoryCurrent(root)?{claude:claude?.rows??null,codex:codex?.rows??null,parameters:{claude:claude?.parameters??null,codex:codex?.parameters??null}}:unknownNativeSubagents();
 }

@@ -5,7 +5,11 @@ import type { AvailableInstallation, Runtime, RawEvent, Session, PromptRun } fro
 import type { PmBrainInput, PmBrainResult } from './pm-brain';
 import { decodePmBrainIdentity } from '../../core/board/pm-configuration';
 import type { PmBrainChoice } from '../../core/operator/pm-configuration';
+import { seatRuntimeForAgent, type PmAgentBrainInventory, type PmAgentRuntimeObservation } from '../../core/operator/pm-default-brain';
+import { isAgentRuntimeId } from '../../core/board/seats-dispatch/agents-settings';
+import { containsSecret } from '../../core/security/secret-patterns';
 import { resolvePiPathTarget } from '../pi-executable';
+import { runHostProbe } from '../board/host-catalog-reader';
 import { isPiPmModel } from './pi-pm-brain';
 import { serveHostTools } from './host-tools';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
@@ -37,42 +41,98 @@ interface OarPmPorts {
   readonly open_ms?: number;
   readonly cleanup_ms?: number;
 }
-/** First open and manual connection share the native listing. No inference runs here. */
-export async function discoverPmBrainChoices(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  sdk?: OarProcessBundle): Promise<readonly PmBrainChoice[]> {
+/** Pi's native --list-models table is the authenticated model list; the packed
+ * OAR process registry intentionally excludes its in-process SDK. No SDK or
+ * session is started here, and unfamiliar/partial output is not a capability. */
+export function decodeNativePiModels(stdout: string): readonly PmBrainChoice[] {
+  const lines = stdout.trim().split(/\r?\n/u);
+  const header = lines.findIndex(line => /^provider\s+model\s+context\s+max-out\s+thinking\s+images\s*$/u.test(line));
+  if (header < 0) return [];
+  const choices: PmBrainChoice[] = [];
+  for (const line of lines.slice(header + 1)) {
+    if (!line.trim()) continue;
+    const match = /^(\S+)\s+(\S+)\s+\d+(?:\.\d+)?[KM]?\s+\d+(?:\.\d+)?[KM]?\s+(?:yes|no)\s+(?:yes|no)\s*$/u.exec(line);
+    if (!match) return [];
+    const model = `${match[1]}/${match[2]}`;
+    const identity = decodePmBrainIdentity({ harness: 'pi', model });
+    if (identity !== null && isPiPmModel(model)) choices.push({ ...identity, preferred: false });
+  }
+  return choices;
+}
+
+async function discoverNativePi(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  const row: PmAgentRuntimeObservation = { harness:'pi', installation:'not_found', pm_connectable:false, seat_runtime:'pi', seat_models:[] };
+  const target = resolvePiPathTarget(env, { repoRoot: cwd, requireDirectLaunch: true });
+  if (!target || signal.aborted) return { row, choices: [] as readonly PmBrainChoice[] };
+  const installed = { ...row, installation:'installed' as const };
+  const unverified = { ...row, installation:'unverified' as const };
+  try {
+    const output = await runHostProbe(target.command, [...target.args, '--list-models'], {cwd,env}, 7_000);
+    if (signal.aborted || output.status !== 0) return { row: unverified, choices: [] as readonly PmBrainChoice[] };
+    const choices = decodeNativePiModels(output.stdout);
+    const verified = choices.length > 0 || /^No models available\.?\s*$/iu.test(output.stdout.trim());
+    return { row: { ...(verified ? installed : unverified), pm_connectable: choices.length > 0, seat_models: [...new Set(choices.map(choice => choice.model))].slice(0,128) }, choices };
+  } catch { return { row: unverified, choices: [] as readonly PmBrainChoice[] }; }
+}
+
+/** Only local adapter installation probes and native model listing. No model prompt, session, install, or new credentials. */
+export async function discoverPmBrainInventory(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  sdk?: OarProcessBundle): Promise<PmAgentBrainInventory> {
   sdk ??= await loadOarProcessBundle();
-  if (signal.aborted) return [];
+  if (signal.aborted) return { choices: [], runtimes: [] };
   const overlay = scopedOverlay(env);
   const pi = resolvePiPathTarget(env, { repoRoot: cwd, requireDirectLaunch: true }) !== null;
-  const listed = await Promise.all(sdk.defaultRuntimes.list().map(async runtime => {
-    if (signal.aborted || !runtime.installation || !runtime.listModels
-      || (runtime.id === 'pi' ? !pi : runtime.execution !== 'process')) return [];
-    try {
-      const installation = await runtime.installation({ env: overlay, timeoutMs: 5_000 });
-      if (signal.aborted || installation.kind !== 'available') return [];
-      if (runtime.id !== 'pi') {
+  const runtimes = sdk.defaultRuntimes.list().filter(runtime => isAgentRuntimeId(runtime.id) && !containsSecret(runtime.id));
+  const listed = await Promise.all([...runtimes.map(async runtime => {
+    const seat_runtime = seatRuntimeForAgent(runtime.id);
+    const observation: PmAgentRuntimeObservation = { harness: runtime.id, installation: 'unverified', pm_connectable: false, seat_runtime, seat_models: [] };
+    const none = (row: PmAgentRuntimeObservation = observation) => ({ row, choices: [] as PmBrainChoice[] });
+    if (signal.aborted || !runtime.installation) return none();
+    let installation: Awaited<ReturnType<NonNullable<Runtime['installation']>>>;
+    try { installation = await runtime.installation({ env: overlay, timeoutMs: 5_000 }); }
+    catch { return none(); }
+    if (signal.aborted) return none();
+    if (installation.kind !== 'available') return none({ ...observation, installation: installation.kind });
+    const row: PmAgentRuntimeObservation = { ...observation, installation: installation.via === 'executable' ? 'installed' : 'bundled' };
+    const seatAvailable = seat_runtime !== null && (installation.via === 'executable' || runtime.id === 'pi' && pi);
+    let pmCapable = runtime.id === 'pi' ? pi : runtime.execution === 'process';
+    if (pmCapable && runtime.id !== 'pi') {
+      try {
         const caps = sdk.installedSessionCapabilities(runtime, installation);
-        if (!caps.mcpTransports?.includes('http')
-          || ['appendSystemPrompt', 'mcpServers', 'mcpServerCredentials', ...(Object.keys(overlay).length ? ['env'] : [])]
-            .some(option => Object.hasOwn(caps.refusedSessionOptions ?? {}, option))) return [];
-      }
+        pmCapable = Boolean(caps.mcpTransports?.includes('http')) &&
+          !['appendSystemPrompt', 'mcpServers', 'mcpServerCredentials', ...(Object.keys(overlay).length ? ['env'] : [])]
+            .some(option => Object.hasOwn(caps.refusedSessionOptions ?? {}, option));
+      } catch { pmCapable = false; }
+    }
+    if ((!pmCapable && !seatAvailable) || !runtime.listModels) return none(row);
+    try {
       const models = await runtime.listModels(installation, { cwd, env: overlay, timeoutMs: 7_000 });
-      if (signal.aborted || models.kind !== 'ok') return [];
-      const available = models.models.filter(model => !model.disabled && (runtime.id !== 'pi' || isPiPmModel(model.id)));
-      return available.flatMap(model => {
+      if (signal.aborted || models.kind !== 'ok') return none(row);
+      const available = models.models.filter(model => !model.disabled);
+      const identities = available.flatMap(model => {
         const identity = decodePmBrainIdentity({ harness: runtime.id, model: model.id });
-        return identity === null ? [] : [{ ...identity, preferred: model.default === true || available.length === 1 }];
+        return identity === null ? [] : [{ ...identity, preferred: model.default === true }];
       });
-    } catch { return []; }
-  }));
-  if (signal.aborted) return [];
+      const choices = pmCapable ? identities.filter(model => runtime.id !== 'pi' || isPiPmModel(model.model)) : [];
+      return { row: { ...row, pm_connectable: choices.length > 0,
+        seat_models: seatAvailable ? [...new Set(identities.map(model => model.model))].slice(0, 128) : [] }, choices };
+    } catch { return none(row); }
+  }), ...(runtimes.some(runtime => runtime.id === 'pi') ? [] : [discoverNativePi(cwd, env, signal)])]);
+  if (signal.aborted) return { choices: [], runtimes: [] };
   const seen = new Set<string>();
-  return listed.flat().filter(choice => {
+  const choices = listed.flatMap(entry => entry.choices).filter(choice => {
     const key = JSON.stringify([choice.harness, choice.model]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   }).sort((left, right) => Number(right.preferred) - Number(left.preferred)).slice(0, 128);
+  // Flags describe only the actual published selectable choices, including the bound.
+  return { choices, runtimes: listed.map(({ row }) => ({ ...row, pm_connectable: choices.some(choice => choice.harness === row.harness) })) };
+}
+
+export async function discoverPmBrainChoices(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  sdk?: OarProcessBundle): Promise<readonly PmBrainChoice[]> {
+  return (await discoverPmBrainInventory(cwd, env, signal, sdk)).choices;
 }
 
 const defaultPorts = (sdk: OarProcessBundle): OarPmPorts => ({
