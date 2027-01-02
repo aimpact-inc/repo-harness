@@ -7,7 +7,7 @@ review, hooks, the operator console, skills and maintainer notes.
 ## Contents
 
 - [Install in depth](#install-in-depth)
-- [Update, upgrade and remove](#update-upgrade-and-remove)
+- [Update and remove](#update-and-remove)
 - [Long-running product loops](#long-running-product-loops)
 - [Work across sessions](#work-across-sessions)
 - [Persistent acceptance review](#persistent-acceptance-review)
