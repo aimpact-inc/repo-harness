@@ -14,7 +14,7 @@ import type { Location } from '../../src/cli/installer/types';
 import { requestUserInputFragment } from '../../src/cli/installer/targets/codex';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
-import { planSkillSync, supportedPathRecord } from '../../src/cli/installer/install-profile';
+import { planSkillSync, supportedPathRecord, versions } from '../../src/cli/installer/install-profile';
 import { hostSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
@@ -1903,3 +1903,26 @@ describe('Windows native hook rendering (#3939)', () => {
     });
   });
 });
+
+test('same-selection complete update refreshes the running version receipt without changing selection or rollback history', () => withTempHome('rh-refresh-version', home => {
+  const env = { ...process.env, HOME:home, REPO_HARNESS_HOME:path.join(home,'.repo-harness'),
+    XDG_CONFIG_HOME:path.join(home,'.config'),XDG_STATE_HOME:path.join(home,'.local','state'), BUN_INSTALL:path.join(home,'.bun') };
+  recordPluginSelection(env, ['peer-runtime'], ['peer-runtime'], 'local');
+  const file=installStateFixturePath(env);
+  const state = JSON.parse(fs.readFileSync(file,'utf8'));
+  const {previous:_previous,...snapshot}=state;
+  const stale={...state,core:{version:'0.46.9'},plugins:[{id:'peer-runtime',version:'0.46.9'}],previous:{...snapshot,core:{version:'0.46.8'},plugins:[{id:'peer-runtime',version:'0.46.8'}],transaction_id:'older-transaction'}};
+  fs.writeFileSync(file,JSON.stringify(stale));
+  const initial=fs.readFileSync(file);
+  const options={env,cwd:home,updateMode:true,installCli:false};
+  const success=()=>({exitCode:0,steps:[],lines:[],stdout:'',stderr:''});
+  expect(runTransactionalRuntimeRefresh({...options,syncSkill:false},success).exitCode).toBe(0);
+  expect(fs.readFileSync(file)).toEqual(initial);
+  expect(runTransactionalRuntimeRefresh(options,()=>({...success(),exitCode:1})).exitCode).toBe(1);
+  expect(fs.readFileSync(file)).toEqual(initial);
+  expect(runTransactionalRuntimeRefresh(options,success).exitCode).toBe(0);
+  expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({...stale,...versions(['peer-runtime'])});
+  const current=fs.readFileSync(file);
+  expect(runTransactionalRuntimeRefresh(options,success).exitCode).toBe(0);
+  expect(fs.readFileSync(file)).toEqual(current);
+}));
