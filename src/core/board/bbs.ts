@@ -1,3 +1,5 @@
+import { decodeFactoryLive } from './bbs/factory';
+export type { FactoryLiveV1, FactoryRepositoryV1, FactoryWorkerV1, FactoryPmV1 } from './bbs/factory';
 import {
   BbsError, bounded, count, d, freshness, invalid, list, MAX_MERGES, MAX_REPOSITORIES, MAX_SUGGESTIONS, MAX_TAGS,
   MAX_WAITS, operatorId, positive, readCounts, readParents, readRow, repository, rowKey, timestamp,
@@ -113,7 +115,9 @@ export function bbsHome(journals: readonly BbsJournalV1[]): BbsHomeV1 {
 }
 
 export function decodeBbsHome(value: unknown): BbsHomeV1 {
-  const v = d.obj(value, ['status', 'repositories', 'owner_waits', 'recent_merges', 'next_check_at'], 'home');
+  const keys = ['status', 'repositories', 'owner_waits', 'recent_merges', 'next_check_at'];
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'factory')) keys.push('factory');
+  const v = d.obj(value, keys, 'home');
   const cards = list(v.repositories, MAX_REPOSITORIES).map(item => {
     const card = d.obj(item, ['repository_id', 'operator_repository_id', 'freshness', 'parents', 'unread', 'active_assignments',
       'held_slots', 'open_issues', 'owner_waits', 'next_check_at'], 'card');
@@ -133,5 +137,9 @@ export function decodeBbsHome(value: unknown): BbsHomeV1 {
   });
   const result = home(cards, waits, merges);
   if (v.status !== result.status || v.next_check_at !== result.next_check_at) invalid();
-  return result;
+  if (!Object.hasOwn(v, 'factory')) return result;
+  const factory = decodeFactoryLive(v.factory);
+  const scope = new Map(cards.map(card => [card.repository_id, card.operator_repository_id]));
+  if (factory.repositories.some(row => scope.get(row.repository_id) !== row.operator_repository_id)) invalid();
+  return { ...result, factory };
 }
