@@ -22,24 +22,6 @@ import { resolveInsideRepo } from "../path-safety";
 import { redactProcessOutput } from "../process-runner";
 import { gitExecFileSync } from '../git/runner';
 
-const OPERATIONAL_PATHS = [
-  "tasks/contracts",
-  "tasks/reviews",
-  "tasks/notes",
-  "tasks/archive",
-  ".ai/harness/active-worktree",
-  ".ai/harness/events.jsonl",
-  ".ai/harness/capability-context",
-  ".ai/harness/architecture-projection",
-  ".ai/harness/checks",
-  ".ai/harness/evidence",
-  ".ai/harness/failures",
-  ".ai/harness/planning",
-  ".ai/harness/runs",
-  ".ai/harness/state",
-  ".claude/.active-plan",
-] as const;
-
 function filterNonOperationalStatus(statusOutput: string): string {
   if (!statusOutput) return "";
   return statusOutput.split("\n").filter((line) => {
@@ -105,7 +87,27 @@ function virtualTreeOnce(repoRoot: string): string {
       git(repoRoot, ["read-tree", "--empty"], indexEnv);
     }
     git(repoRoot, ["add", "-A", "--", "."], indexEnv);
-    git(repoRoot, ["rm", "-q", "--cached", "--ignore-unmatch", "-r", "--", ...OPERATIONAL_PATHS], indexEnv);
+    // Select actual index entries using the same exact predicate as readonly
+    // observation and diff review. NUL-delimited raw paths avoid directory
+    // pathspec expansion, glob interpretation and argv length limits.
+    const env = { ...process.env, ...indexEnv };
+    const entries = gitExecFileSync(["-C", repoRoot, "ls-files", "--cached", "-z"], {
+      env, stdio: ["ignore", "pipe", "pipe"], encoding: "buffer",
+    });
+    const excluded: Buffer[] = [];
+    for (let start = 0; start < entries.length;) {
+      const end = entries.indexOf(0, start);
+      if (end === -1) throw new Error("malformed Git index path list");
+      if (isOperationalReviewPath(entries.subarray(start, end).toString("utf8"))) {
+        excluded.push(entries.subarray(start, end + 1));
+      }
+      start = end + 1;
+    }
+    if (excluded.length > 0) {
+      gitExecFileSync(["-C", repoRoot, "update-index", "--force-remove", "-z", "--stdin"], {
+        env, input: Buffer.concat(excluded), stdio: ["pipe", "pipe", "pipe"], encoding: "buffer",
+      });
+    }
     return git(repoRoot, ["write-tree"], indexEnv);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -197,6 +199,13 @@ export function resolveToolchain(env: NodeJS.ProcessEnv): { readonly hash: strin
     protocol: 1,
     package_version: packageVersion,
     platform: { os: process.platform, arch: process.arch },
+    // Commands may invoke additional tools (python, node, etc.) via the
+    // child process search path without declaring each executable as an input.
+    // Bind the observed search environment by hash, never persist the raw path.
+    executable_search: Object.fromEntries(Object.entries(verificationChildEnv(env))
+      .filter(([name]) => process.platform === "win32" ? /^(PATH|PATHEXT)$/iu.test(name) : name === "PATH")
+      .filter(([, value]) => value !== undefined)
+      .map(([name, value]) => [name, sha256Prefixed(value!)])),
     tools: {
       git: versionOf(git, () => gitExecFileSync(["--version"], { ...probe, gitBin: git })),
       bash: versionOf(bash, () => execFileSync(bash, ["--version"], probe)),

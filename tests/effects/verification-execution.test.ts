@@ -218,6 +218,30 @@ describe("evidence reads inside a read-only observation", () => {
       expect(objects()).toBe(before);
     });
   });
+  test("readonly and writable snapshots select only actual operational paths, not exact-name product files or descendant collisions", () => {
+    withRepo("operational-path-parity", (repoRoot) => {
+      mkdirSync(join(repoRoot, ".claude", ".active-plan"), {recursive:true});
+      mkdirSync(join(repoRoot, ".ai", "harness", "active-worktree"), {recursive:true});
+      writeFileSync(join(repoRoot, "tasks", "notes"), "product file\n");
+      writeFileSync(join(repoRoot, ".ai", "harness", "state"), "product state file\n");
+      writeFileSync(join(repoRoot, ".claude", ".active-plan", "actual"), "product child\n");
+      writeFileSync(join(repoRoot, ".ai", "harness", "active-worktree", "actual"), "product child\n");
+      const operational = join(repoRoot, "tasks", "contracts", "note with [glob] and space.txt");
+      writeFileSync(operational, "transient\n");
+      git(repoRoot, "add", ".");
+      const beforeIndex = git(repoRoot, "ls-files", "--stage");
+      const expected = captureGitVirtualTreeSnapshot(repoRoot);
+      expect(withReadonlyObservation(io(repoRoot), () => captureGitVirtualTreeSnapshot(repoRoot))).toEqual(expected);
+      expect(git(repoRoot, "ls-files", "--stage")).toBe(beforeIndex);
+      writeFileSync(operational, "changed transient\n");
+      expect(captureGitVirtualTreeSnapshot(repoRoot)).toEqual(expected);
+      writeFileSync(join(repoRoot, "tasks", "notes"), "different product file\n");
+      const changed = captureGitVirtualTreeSnapshot(repoRoot);
+      expect(changed.tree_hash).not.toBe(expected.tree_hash);
+      expect(withReadonlyObservation(io(repoRoot), () => captureGitVirtualTreeSnapshot(repoRoot))).toEqual(changed);
+    });
+  });
+
 });
 
 describe("verification execution lifecycle", () => {
@@ -951,6 +975,31 @@ describe("verification execution lifecycle", () => {
       expect(forced.status).toBe("passed");
       expect(forced.results[0]!.force_reason).toBe("operator approved rerun after scope review");
       expect(readFileSync(counterPath, "utf8").trim().split("\n")).toHaveLength(3);
+    });
+  }, 30_000);
+
+  test("a PATH-selected executable change cannot reuse passing verification from a previous environment", () => {
+    withRepo("verification-path-selection", (repoRoot, contractPath, counterPath) => {
+      const firstDir = join(repoRoot, ".ai", "harness", "runs", "venv-one");
+      const secondDir = join(repoRoot, ".ai", "harness", "runs", "venv-two");
+      mkdirSync(firstDir, {recursive:true}); mkdirSync(secondDir, {recursive:true});
+      for (const [dir, status] of [[firstDir, 0], [secondDir, 1]] as const) {
+        const executable = join(dir, "rh-fixture-interpreter");
+        writeFileSync(executable, `#!/bin/sh\nprintf 'selected:${status}\\n' >> "$COUNTER_PATH"\nexit ${status}\n`);
+        chmodSync(executable, 0o755);
+      }
+      writeFileSync(join(repoRoot, contractPath), contract({protocol:1, checks:[commandCheck({command:"rh-fixture-interpreter"})]}));
+      const authority = currentAuthority(repoRoot, contractPath);
+      const firstEnv = {...process.env, COUNTER_PATH:counterPath, PATH:`${firstDir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`};
+      const first = executeAdmittedVerification({repoRoot,authority,env:firstEnv});
+      expect(first.status).toBe("passed");
+      const repeated = executeAdmittedVerification({repoRoot,authority,env:firstEnv});
+      expect(repeated.results[0]!.execution).toBe("reused");
+      const second = executeAdmittedVerification({repoRoot,authority,env:{...firstEnv,PATH:`${secondDir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`}});
+      expect(second.status).not.toBe("passed");
+      expect(second.results[0]!.execution).not.toBe("reused");
+      expect(second.results[0]!.cache_key).not.toBe(first.results[0]!.cache_key);
+      expect(readFileSync(counterPath,"utf8")).toBe("selected:0\nselected:1\n");
     });
   }, 30_000);
 
