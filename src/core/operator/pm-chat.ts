@@ -16,6 +16,7 @@ export const PM_CHAT_PROTOCOL = 1 as const;
 export const PM_CHAT_VIEW_KIND = 'operator_pm_chat' as const;
 export const PM_CHAT_ACCEPTED_KIND = 'operator_pm_chat_accepted' as const;
 export const WHITEBOARD_GOAL_KIND = 'operator_whiteboard_goal' as const;
+export const WHITEBOARD_CHOICE_KIND = 'operator_whiteboard_choice' as const;
 /** Bounded conversational context, never project state authority. */
 const HISTORY_TURNS = 12;
 const HISTORY_MAX_CHARS = 40_000;
@@ -101,7 +102,7 @@ export interface PmChatQuote {
 }
 
 export interface PmChatChange {
-  /** The address of the change report. */
+  /** The address of the change report, or of the whiteboard issue while the report is still to come. */
   readonly report: string;
   readonly entries: readonly ChangedEntry[];
 }
@@ -159,9 +160,8 @@ export interface PmChatAcceptedV1 {
 export interface WhiteboardGoalV1 {
   readonly protocol: typeof PM_CHAT_PROTOCOL;
   readonly kind: typeof WHITEBOARD_GOAL_KIND;
-  readonly report: string;
-  /** The follow-up PM request was accepted; execution may still be queued. */
-  readonly pm_accepted: boolean;
+  /** The PM compares the entries with the goal once GitHub has it. False without a PM. */
+  readonly pm_follows: boolean;
 }
 
 const fail = (what: string): never => { throw new Error(`pm chat invalid: ${what}`); };
@@ -240,10 +240,20 @@ export function decodePmChatAccepted(value: unknown): PmChatAcceptedV1 {
 }
 
 export function decodeWhiteboardGoal(value: unknown): WhiteboardGoalV1 {
-  const body = obj(value, ['protocol', 'kind', 'report', 'pm_accepted'], 'goal');
-  if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_GOAL_KIND || typeof body.pm_accepted !== 'boolean') fail('protocol');
-  reportUrl(body.report);
+  const body = obj(value, ['protocol', 'kind', 'pm_follows'], 'goal');
+  if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_GOAL_KIND || typeof body.pm_follows !== 'boolean') fail('protocol');
   return value as WhiteboardGoalV1;
+}
+
+export interface WhiteboardChoiceV1 {
+  readonly protocol: typeof PM_CHAT_PROTOCOL;
+  readonly kind: typeof WHITEBOARD_CHOICE_KIND;
+}
+
+export function decodeWhiteboardChoice(value: unknown): WhiteboardChoiceV1 {
+  const body = obj(value, ['protocol', 'kind'], 'choice');
+  if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_CHOICE_KIND) fail('protocol');
+  return value as WhiteboardChoiceV1;
 }
 
 /** `before` is the goal that the owner saw, so a goal that changed meanwhile is not overwritten. */

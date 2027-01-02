@@ -2,6 +2,7 @@ import { SETUP_REPAIR_ROUTE } from '../../src/core/setup/repair';
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
+import { OPERATOR_DIRECTION_CHOICE_ROUTE } from '../../src/core/operator/direction';
 import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../src/core/operator/pm-chat';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../src/core/operator/pm-configuration';
 import { OPERATOR_PM_DEFAULT_BRAIN_READ_ROUTE, OPERATOR_PM_DEFAULT_BRAIN_APPLY_ROUTE } from '../../src/core/operator/pm-default-brain';
@@ -68,7 +69,7 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'conversation_feedback', 'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
       'setup_repair', 'environment_chat_messages', 'environment_chat_abort',
-      'pm_configuration_apply', 'pm_default_brain_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
+      'pm_configuration_apply', 'pm_default_brain_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal', 'whiteboard_choice',
       'question_answers', 'mcp_remove', 'settings_report_language_write',
       'repository_open', 'repository_create', 'repository_setup', 'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
@@ -150,6 +151,7 @@ describe('operator structural write boundary', () => {
       'pm_unknown_dispose',
       'pm_approval_decide',
       'whiteboard_goal',
+      'whiteboard_choice',
       'pages_list',
       'page_version',
       'questions',
@@ -228,6 +230,7 @@ describe('operator structural write boundary', () => {
       { id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true },
       { id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true },
       { id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true },
+      { id: 'whiteboard_choice', method: 'POST', pattern: OPERATOR_DIRECTION_CHOICE_ROUTE.source, write: true },
     ]);
     expect(patterns.get('bot_access')).toBe(OPERATOR_BOT_ACCESS_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'bot_access')).toEqual({ id: 'bot_access', method: 'GET', pattern: '/api/v1/bot-access', write: false });
