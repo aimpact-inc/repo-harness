@@ -32,10 +32,9 @@ function runsSeatHost({ seat, host, hc_address }: MailboxAssignmentTarget, termi
   const { labels, foreground } = terminal;
   const { live, matched } = observeTerminal(seat, hc_address, terminal);
   if (!live || !matched || labels[RH_LABEL.role] || labels[RH_LABEL.service]) return false;
-  // The launcher binds a worker that has both an issue and a PR to the issue thread. An orchestrator keeps its one
-  // thread, and its issue and PR labels only describe the launch.
-  const seated = seat.role === 'orchestrator' || (seat.role === 'worker' && isWorkerSeat(labels[RH_LABEL.seat]!)
-    && (seat.thread_id.startsWith('issue:') || !labels[RH_LABEL.issue]));
+  // The launcher binds a worker that has both an issue and a PR to the issue thread.
+  const seated = seat.role === 'worker' && isWorkerSeat(labels[RH_LABEL.seat]!)
+    && (seat.thread_id.startsWith('issue:') || !labels[RH_LABEL.issue]);
   const runtime = basename(foreground?.argv[0] ?? '');
   return seated && SEAT_RUNTIMES.some(id => id === runtime && seatHostId(id) === host);
 }
@@ -107,6 +106,7 @@ function createHostPins(env: NodeJS.ProcessEnv) {
   const pins = new Map<string, { readonly key: string; readonly pid: number | null }>();
   return {
     async record(target: MailboxAssignmentTarget): Promise<WorkerForegroundObservation | null> {
+      if (target.seat.role !== 'worker') return null;
       const pin = { key: pinKey(target), pid: null as number | null };
       // A later bind replaces this entry, so a slow read for an earlier bind cannot overwrite it.
       pins.set(target.seat.assignment_id, pin);
@@ -145,7 +145,7 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
       const rows = store.listActiveTargetsAtAddress(address);
       const target = rows[0];
       if (rows.length !== 1 || !target || target.seat.repository_id !== repositoryId
-        || (target.seat.role !== 'orchestrator' && target.seat.role !== 'worker')
+        || target.seat.role !== 'worker'
         || !target.host || !target.native_session_id || !SESSION_ID.test(target.native_session_id)
         || !SESSION_ID.test(target.seat.session_id)) return null;
       const terminal = await hcGetAsync(address, { env, signal });
@@ -167,10 +167,10 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
   const bound = (target: MailboxAssignmentTarget): Promise<WorkerForegroundObservation | null> => pins.record(target);
   // The native viewer already sampled this foreground. Renew against the
   // original bind without launching hc list/get for each paint.
-  function terminal(repositoryId: string, address: string, pid: number, role: 'worker' | 'orchestrator'): MailboxAssignmentTarget[] {
+  function terminal(repositoryId: string, address: string, pid: number): MailboxAssignmentTarget[] {
     const rows = store.listActiveTargetsAtAddress(address);
     const current = rows[0];
-    return rows.length === 1 && current?.seat.role === role && current.seat.repository_id === repositoryId
+    return rows.length === 1 && current?.seat.role === 'worker' && current.seat.repository_id === repositoryId
       && pins.matches(current, pid) && !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
   }
   return Object.assign(read, { bound, terminal });

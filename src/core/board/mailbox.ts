@@ -93,7 +93,6 @@ export type MailboxOperation =
   /** `sender` is null for mail from outside a seat. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
-  | { readonly kind: 'conversation_reports'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'manage_pm_inputs' | 'grant_bbs_home' | 'grant_conversation' };
 
@@ -133,11 +132,6 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
     case 'conversation_roster':
       return binding.kind === 'conversation' && binding.repository_id === operation.repository_id
-        ? null : 'mail_scope_denied';
-    case 'conversation_reports':
-      return binding.kind === 'conversation' && binding.repository_id === operation.recipient.repository_id
-        && operation.recipient.role === 'orchestrator' && operation.recipient.thread_id === ORCHESTRATOR_THREAD_ID
-        && sameMailboxSeatBinding(operation.recipient, currentRecipientAssignment)
         ? null : 'mail_scope_denied';
     case 'read':
     case 'acknowledge':

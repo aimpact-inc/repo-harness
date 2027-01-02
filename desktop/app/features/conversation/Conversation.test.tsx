@@ -2,7 +2,7 @@ import { describe, expect, open, test, type App } from "nsh/test";
 import {
   conversationSeatRef,
   decodeOperatorConversation,
-  type ConversationSpokenMessageV1,
+  type ConversationMessageV1,
   type ConversationThreadV1,
   type OperatorConversationV1,
 } from "@rh/core/operator/conversation";
@@ -35,7 +35,7 @@ const binding = (digit: string) => `binding_${digit.repeat(64)}`;
 const threadId = (digit: string) => `thread_${digit.repeat(32)}`;
 const en = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
 
-const text = (id: string, body: string, role: ConversationSpokenMessageV1["role"] = "assistant"): ConversationSpokenMessageV1 => ({
+const text = (id: string, body: string, role: ConversationMessageV1["role"] = "assistant"): ConversationMessageV1 => ({
   id,
   role,
   parts: [{ kind: "text", text: body, truncated: false }],
@@ -58,10 +58,10 @@ const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): Con
 
 const page = (repository_id: string, changes: Partial<OperatorConversationV1> = {}): OperatorConversationV1 =>
   decodeOperatorConversation({
-    protocol: 3,
+    protocol: 4,
     kind: "operator_conversation",
     repository_id,
-    orchestrator: thread("a", { messages: [text("m1", "Plan the next wave.")] }),
+
     workers: [],
     shells: [],
     ...changes,
@@ -165,8 +165,7 @@ describe("Current project worker conversations", () => {
       seat_ref: conversationSeatRef(FIRST, "t" + digit), ...changes,
     });
     const observed = page(FIRST, {
-      // A real old coordinator can still exist in the read. It is not the project PM.
-      orchestrator: thread("9", { messages: [text("m1", "Retired coordinator history")] }),
+
       workers: [
         worker("a", { omitted_messages: 7, source_truncated: true,
           messages: [text("m1", "Ship the panes", "user"), {
@@ -242,7 +241,7 @@ describe("Current project worker conversations", () => {
     expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
   });
 
-  test("historic coordinator reports stay out of current Worker transcripts; the user chooses the actual thread", async () => {
+  test("retired coordinator DTO and reports are rejected; the user chooses the actual thread", async () => {
     const source = thread("a", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Actual first thread")] });
     const target = thread("b", { issue: 502, seat_ref: conversationSeatRef(FIRST, "t3"), messages: [text("m1", "Actual second thread")] });
     // Protocol reports are the old coordinator's log records, not legal Worker messages.
@@ -251,8 +250,9 @@ describe("Current project worker conversations", () => {
       { id: "report_" + "9".repeat(32), role: "report" as const, thread_id: threadId("b"), issue: 502 },
       text("m1", "Read the historic report"),
     ];
-    const observed = page(FIRST, { orchestrator: thread("9", { messages: reports }), workers: [source, target] });
-    expect(() => page(FIRST, { workers: [{ ...source, messages: reports }, target] })).toThrow("operator conversation is invalid");
+    const observed = page(FIRST, { workers: [source, target] });
+    expect(() => decodeOperatorConversation({ ...observed, orchestrator: { ...source, messages: reports } })).toThrow("operator conversation is invalid");
+    expect(() => decodeOperatorConversation({ ...observed, workers: [{ ...source, messages: reports }, target] })).toThrow("operator conversation is invalid");
     const { app, bodies } = await openProject({ read: () => ok(observed) }, 900,
       () => ({ "board/seats": { ...SEATS, seats: [workerSeat("t2"), workerSeat("t3", 502)] } }), 1440);
     await pickWorker(app, "t2");
@@ -669,7 +669,7 @@ test("New terminal opens a shell beside the chosen terminal, keeps the panes, an
   const agents = workers;
   let refused = false;
   const { app, bodies } = await openConsole({
-    read: () => ok(page(FIRST, { orchestrator: null, workers, shells })),
+    read: () => ok(page(FIRST, { workers, shells })),
     "shell-open": () => {
       if (refused) return refuse(503, "unavailable");
       const next = shell(["c", "d", "e"][bodies("shell-open").length - 1]!);
@@ -745,7 +745,7 @@ test("Bot and Code share one native lease for the exact selected worker of two o
   const seats = [workerSeat("t1"), workerSeat("t2")];
   let nonce = 0, replaced = false, grant = false;
   const observation = (repositoryId: string, generation: number, replacement: boolean) => page(repositoryId, {
-    orchestrator: null,
+
     workers: [
       thread("5", { binding: binding(generation === 1 ? "5" : "d"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages: [text("m1", "First same-name worker")] }),
       thread("6", { binding: binding(replacement ? "a" : generation === 1 ? "6" : "e"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", replacement ? "Replacement process" : "Second same-name worker")] }),
@@ -813,7 +813,7 @@ test("Code while the selected Worker's first read is delayed never opens a diffe
     thread("5", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages:[text("m1","First worker")] }),
     thread("6", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages:[text("m1","Second worker")] }),
   ];
-  const observed = page(FIRST, {orchestrator:null,workers});
+  const observed = page(FIRST, {workers});
   const { app, bodies, clock } = await openProject({
     read: ({mode}) => ({...ok(observed), ...(mode === "open" ? {delayMs:6000} : {})}),
   }, 900, () => ({"board/seats":{...SEATS,seats:[workerSeat("t1"),workerSeat("t2")]}}), 1440);
@@ -980,7 +980,7 @@ test("terminal close refusal and unknown outcome leave the actual pane until a n
   const terminal={thread_id:threadId("c"),binding:binding("c")};
   let shells=[terminal], unknown=false;
   const {app,bodies}=await openConsole({
-    read:()=>ok(page(FIRST,{orchestrator:null,workers:[],shells})),
+    read:()=>ok(page(FIRST,{workers:[],shells})),
     "shell-end":()=>refuse(409,unknown?"reconcile_required":"conversation_shell_unavailable"),
   });
   const said:string[]=[];

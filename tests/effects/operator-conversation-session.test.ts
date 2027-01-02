@@ -1,12 +1,10 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
-import { historicalOrchestratorAddress, historicalOrchestratorLabels } from '../helpers/mailbox-service-fixture';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
-import * as reset from '../../src/core/board/seats-dispatch/seat-reset';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
 import { projectConversationMessages } from '../../src/core/operator/conversation';
 import { isConversationCheckout, readConversationSession, type ConversationSessionInput } from '../../src/effects/operator/conversation-session';
@@ -19,7 +17,6 @@ const native = '01a28e38-7390-7a11-8b22-00c0ffee0007';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const unavailable = { source: 'unavailable' } as const;
 const pane = { source: 'pane', text: 'visible screen' } as const;
-const recordPath = spyOn(reset, 'seatSessionPath');
 const bin = realpathSync(mkdtempSync(join(tmpdir(), 'conversation-bin-')));
 beforeAll(() => {
   const executable = join(bin, 'hc');
@@ -39,11 +36,9 @@ else if (args === 'read --json --lines 0 -- t8') {
   expect(spawnSync(executable, ['--fixture-ready'], { env: { HOME: bin, PATH: bin }, timeout: 10_000 }).status).toBe(0);
 });
 afterAll(() => {
-  recordPath.mockRestore();
   rmSync(bin, { recursive: true, force: true });
 });
 afterEach(() => {
-  recordPath.mockReset();
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
@@ -68,8 +63,8 @@ function launchedProgram(runtime: 'claude' | 'codex' | 'pi' | 'agy'): string {
 }
 
 // The launcher gives the terminal no hc name. Its login shell keeps the pane and is not the foreground program.
-function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', linked = false,
-  item: { issue?: string; qualifier?: string; pr?: string } = role === 'worker' ? { issue: '11', qualifier: 'red' } : {}) {
+function fixture(host: MailboxHost, linked = false,
+  item: { issue?: string; qualifier?: string; pr?: string } = { issue: '11', qualifier: 'red' }) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'conversation-')));
   homes.push(home);
   const repoRoot = join(home, 'primary');
@@ -82,24 +77,21 @@ function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', 
     put(join(admin, 'gitdir'), join(cwd, '.git') + '\n');
   }
   const runtime = host === 'antigravity' ? 'agy' : host;
-  const worker = role === 'worker';
   const seat = host === 'claude' ? 'worker-opus-high' : 'worker-astra-medium';
   const launch = { repositoryId: '42', parent: '10', ...item };
   const terminal = {
     state: 'live', address: 't8', name: null, turn: 18, cwd, pid: 200,
-    labels:worker?{ ...seatLabels(seat, launch) }:historicalOrchestratorLabels(launch),
+    labels: { ...seatLabels(seat, launch) },
     status: { state: 'working', app: host === 'claude' ? 'claude-code' : host },
     foreground: { pid: 201, name: host === 'pi' ? 'node' : runtime, argv: [launchedProgram(runtime)], cwd },
   };
   const shell = { ...terminal, status: { ...terminal.status, state: 'done' },
     foreground: { pid: 200, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd } };
-  const record = join(home, 'seat', 'session.json');
-  recordPath.mockReturnValue(record);
   const input: ConversationSessionInput = {
     repoRoot, repositoryId: '42', isCurrent: () => true,
     env: { HOME: home, PATH: bin },
     target: { host, native_session_id: native, hc_address: 't8',
-      seat: { ...(worker?launchMailboxAddress(seat, launch)!:historicalOrchestratorAddress(launch.repositoryId)), assignment_id: 'assigned-9', session_id: 'session-12' } },
+      seat: { ...launchMailboxAddress(seat, launch)!, assignment_id: 'assigned-9', session_id: 'session-12' } },
   };
   const calls = join(home, 'calls');
   const get = join(home, 'terminal');
@@ -111,9 +103,7 @@ function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', 
     codex: join(home, '.codex/sessions/2026/12/19', 'rollout-2026-12-19T12-13-14-' + native + '.jsonl'),
     antigravity: join(home, '.gemini/antigravity-cli/brain', native, '.system_generated/logs/transcript.jsonl'),
   }[host];
-  const session = { host, session_id: native, transcript_path: path, started_at: '2026-12-19T12:13:14.000Z', source: 'startup' };
-  if (!worker) put(record, jsonl(session));
-  return { input, home, cwd, path, admin, get, terminal, shell, record, session,
+  return { input, home, cwd, path, admin, get, terminal, shell,
     calls: () => existsSync(calls) ? readFileSync(calls, 'utf8') : '' };
 }
 
@@ -126,7 +116,7 @@ function codexLog(cwd: string, id = native) {
 
 for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
   test(`reads only the active ${host} worker in its linked checkout`, async () => {
-    const f = fixture(host, 'worker', true);
+    const f = fixture(host, true);
     const content = [{ type: 'thinking', thinking: 'private' }, { type: 'text', text: 'visible' },
       { type: 'text', hidden: true, text: 'private' }, { type: 'unmapped', data: 'private' }];
     const cwd = f.cwd;
@@ -171,7 +161,6 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     expect(result.source).toBe('log');
     if (result.source !== 'log') throw new Error('missing log');
     const entries = [...result.log.entries.values()];
-    expect(entries.at(-1)!.at).toBe(Date.parse(host === 'antigravity' ? '2026-12-19T12:20:30Z' : timestamp));
     const parts = entries.flatMap(entry => entry.kind === 'message' ? entry.parts : []);
     expect(parts.filter(part => part.kind === 'text' || part.kind === 'thinking')).toEqual([
       { kind: 'thinking', text: '' }, { kind: 'text', text: 'visible' },
@@ -237,7 +226,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
 
   test(`an unnamed ${host} pane is readable until its host returns to the login shell`, async () => {
     for (const item of [{ issue: '11' }, { issue: '11', qualifier: 'red', pr: '12' }, { pr: '12' }]) {
-      const f = fixture(host, 'worker', false, item);
+      const f = fixture(host, false, item);
       expect(await readConversationSession(f.input)).toEqual(pane);
       const before = f.calls();
       put(f.get, JSON.stringify(f.shell));
@@ -247,40 +236,10 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
   });
 }
 
-test('checks the orchestrator hook evidence against the native id and the exact host location', async () => {
-  const f = fixture('antigravity', 'orchestrator');
-  put(f.path, jsonl({ type: 'USER_INPUT', content: 'visible' }));
-  expect((await readConversationSession(f.input)).source).toBe('log');
-  for (const patch of [{ session_id: 'session-12' }, { host: 'pi' }, { transcript_path: join(f.home, 'foreign.jsonl') }]) {
-    put(f.record, jsonl({ ...f.session, ...patch }));
-    expect(await readConversationSession(f.input)).toEqual(unavailable);
-  }
-  expect(f.calls()).not.toContain('read ');
-});
-
-test('the mailbox binding locates a Codex orchestrator when the reset record describes an earlier seat', async () => {
-  const f = fixture('codex', 'orchestrator');
-  put(f.path, codexLog(f.cwd));
-  const records = [{ host: 'claude', session_id: 'earlier', transcript_path: join(f.home, 'earlier.jsonl') }, { session_id: 'earlier' }, {}];
-  for (const patch of records) {
-    put(f.record, jsonl({ ...f.session, ...patch }));
-    expect((await readConversationSession(f.input)).source).toBe('log');
-  }
-  // A record of this exact session must agree with its location.
-  put(f.record, jsonl({ ...f.session, transcript_path: join(f.home, 'foreign.jsonl') }));
-  expect(await readConversationSession(f.input)).toEqual(unavailable);
-  rmSync(f.record);
-  for (const log of [codexLog(f.cwd, 'other'), codexLog(f.home)]) {
-    put(f.path, log);
-    expect(await readConversationSession(f.input)).toEqual(unavailable);
-  }
-  expect(f.calls()).not.toContain('read ');
-});
-
-test('an orchestrator launched with an issue or PR label keeps its thread and its native log', async () => {
+test('a worker launched with an issue or PR label keeps its thread and its native log', async () => {
   for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', qualifier: 'red', pr: '12' }]) {
-    const f = fixture('codex', 'orchestrator', false, item);
-    expect(f.input.target.seat.thread_id).toBe('orchestrator');
+    const f = fixture('codex', false, item);
+    expect(f.input.target.seat.thread_id).toBe(item.issue ? 'issue:' + item.issue + (item.qualifier ? ':' + item.qualifier : '') : 'pr:' + item.pr);
     put(f.path, codexLog(f.cwd));
     expect((await readConversationSession(f.input)).source).toBe('log');
     for (const patch of [
@@ -296,8 +255,7 @@ test('an orchestrator launched with an issue or PR label keeps its thread and it
 });
 
 test('finds a Codex rollout by the time in its session id, not by a walk of the account history', async () => {
-  const f = fixture('codex', 'orchestrator');
-  rmSync(f.record);
+  const f = fixture('codex');
   const sessions = join(f.home, '.codex/sessions');
   for (let day = 0; day < 300; day++) {
     mkdirSync(join(sessions, '2025', String(day % 12 + 1).padStart(2, '0'), String(day % 25 + 1).padStart(2, '0')), { recursive: true });
@@ -363,7 +321,7 @@ test('refuses client paths, other grants, roles, placeholders and remote address
 });
 
 test('an action target runs in the registered checkout, one of its linked worktrees or a directory below one', () => {
-  const f = fixture('claude', 'orchestrator', true);
+  const f = fixture('claude', true);
   const other = join(f.home, 'other');
   mkdirSync(join(other, '.git'), { recursive: true });
   mkdirSync(join(f.cwd, 'src', 'deep'), { recursive: true });
@@ -374,7 +332,7 @@ test('an action target runs in the registered checkout, one of its linked worktr
 });
 
 test('the bound pane must match the repository, issue qualifier, live host and reciprocal worktree link', async () => {
-  const f = fixture('codex', 'worker', true);
+  const f = fixture('codex', true);
   for (const patch of [
     { labels: { ...f.terminal.labels, [RH_LABEL.repository]: '43' } }, { name: 'rh-w-11-blue' },
     { labels: { ...f.terminal.labels, [RH_LABEL.issue]: '12' } },
@@ -460,14 +418,13 @@ test('one extra byte evicts the first row and an incomplete final record still r
   expect(f.calls()).not.toContain('read ');
 });
 
-test('a replaced hook session cannot publish the log observed before the lease check', async () => {
-  const f = fixture('pi', 'orchestrator');
+test('a changed worker binding cannot publish the log observed before the lease check', async () => {
+  const f = fixture('pi');
   put(f.path, jsonl({ type: 'session', id: native, cwd: f.cwd },
     { type: 'message', message: { role: 'user', content: 'superseded' } }));
   let checks = 0;
   const isCurrent = () => {
-    if (++checks === 2) put(f.record, jsonl({ ...f.session, session_id: 'replacement' }));
-    return true;
+    return ++checks < 2;
   };
   expect(await readConversationSession({ ...f.input, isCurrent })).toEqual(unavailable);
   expect(checks).toBe(2);
@@ -523,7 +480,7 @@ test('cancellation releases the in-flight slot without retaining a stale respons
 });
 
 test('admits typed Claude mid-turn queued_command records once in log order and hides non-human or harness origins', async () => {
-  const f = fixture('claude', 'worker', true);
+  const f = fixture('claude', true);
   const { cwd } = f;
   const at = (sec: string) => `2026-12-19T12:20:${sec}.000Z`;
   const queued = (attachment: Record<string, unknown>, sec: string, extra: Record<string, unknown> = {}) => ({
@@ -597,7 +554,6 @@ test('admits typed Claude mid-turn queued_command records once in log order and 
     { id: offsetOf(midArrayIndex + 1), role: 'assistant', parts: [{ kind: 'text', text: 'Stopped.', truncated: false }] },
     { id: offsetOf(rows.length - 1), role: 'user', parts: [{ kind: 'text', text: 'Run typecheck.', truncated: false }] },
   ]);
-  expect(result.log.entries.get(Buffer.byteLength(serialized.slice(0, midTextIndex).join('')) + 1)?.at).toBe(Date.parse(at('05')));
 
   // A typed mid-turn record missing cwd or carrying a foreign sessionId fails closed.
   put(f.path, jsonl(human('Missing cwd.', '05', {}, { cwd: undefined })));

@@ -197,7 +197,7 @@ which can read that user's files.
 | Worker | Read and acknowledge its assignment's messages. Report to its logical project PM. Coordinate another current same-repository Worker assignment; read its own verified project BBS context and match. Void or inspect messages it sent. No execution-slot read. |
 | Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
 | Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to its logical project PM; read its own verified project BBS context and match. Void or inspect messages it sent. |
-| Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list the live orchestrator and worker bindings of that repository and submit ordinary feedback to the displayed current orchestrator. Neither grant has the rights of the other. |
+| Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list live Worker bindings of that repository. The persistent project PM has its separate input channel. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client (retired) | Historically used the Supervisor key only for validated registered-repository and parent watcher registration. It had no seat binding and was removed with the legacy attention engine. |
 
@@ -369,11 +369,13 @@ are refused.
 
 ### Desktop conversation
 
-The owner approved three rights for the native Desktop. The first shows the
-visible messages of the current orchestrator and worker sessions of one
-registered repository. The second sends ordinary feedback, started by the user,
-to the current orchestrator of that repository. The third opens a login shell in
-the registered checkout and ends it. No seat gets a new right.
+The native Desktop reads the visible current Worker sessions of one registered
+repository, focuses their exact Herdr panes, and opens or ends owner shells.
+The persistent project PM owns its separate conversation and receives mailbox
+reports through the PM input channel. The retired coordinator slot, historical
+report projection and feedback route have no reader or alias. The Worker-only
+conversation page uses protocol 4; the bundled Desktop and Operator must use
+the same current protocol.
 
 The Operator exchanges the Supervisor key for a conversation grant, separate
 from the home grant. The grant lasts at most five minutes and names one
@@ -383,8 +385,7 @@ the authorization revision for each request. The one current registered checkout
 its verified remote and an active bound native foreground are sufficient. A home
 board observation is not required, and the conversation adds none. Expiry,
 revocation, Operator close or a change of the registration ends the grant. A
-new orchestrator or worker assignment or session in that repository also ends
-it. A seat cannot get one.
+new Worker assignment or session in that repository also ends it. A seat cannot get one.
 
 Each read states its mode. Only a user action sends `open`, which can acquire a
 grant. The user enters the conversation, selects a repository or connects again.
@@ -394,8 +395,7 @@ grant and does not switch the repository. The split is deliberate. A timer is
 not a user action, so it cannot restore access after a close, an expiry, a
 failed first read or an Operator restart.
 
-The service lists only live panes whose labels match one active orchestrator or
-worker assignment with a recorded session and whose foreground runs the bound
+The service lists only live panes whose labels match one active Worker assignment with a recorded session and whose foreground runs the bound
 host. A worker needs no generated hc name. A leftover interactive shell is not
 a recipient or a focus target. Gatekeepers are not listed. The Operator takes
 role, host, session and pane from this list. The Desktop request supplies none
@@ -404,11 +404,9 @@ of them.
 The Operator reads the host log of each listed session. The Supervisor gets no
 log text. The Operator reads the visible pane only when that log is absent or
 empty. A log that fails a check is unavailable and does not permit a pane read.
-For Codex, a reset record that belongs to another session is ignored. The
-Operator locates the rollout from the creation time in the current native id
-and accepts it only when the session header names the current native id and
-checkout directory and is not a fork. A reset record for the current session
-must agree with the located rollout. `source_truncated` is a boolean marker for
+For Codex, the Operator locates the rollout from the creation time in the
+current native id and accepts it only when the session header names the current
+native id and checkout directory and is not a fork. `source_truncated` is a boolean marker for
 earlier log bytes that were not read. It is not a message count.
 `omitted_messages` is the exact count of messages omitted from the page. The
 Operator filters the text before it replies. The filter checks both sides of a
@@ -418,40 +416,18 @@ recognizes, and host or session ids do not reach the renderer. The filter uses
 patterns and known values. It cannot prove that free prose holds no secret, so
 the read stays local, has a size limit and is not cached.
 
-A worker report is mail. It is never a message of a host log: the wake and the
-inbox lines are host-written input, and the body is only the result of a mailbox
-read by the orchestrator. The conversation therefore shows each report as an
-entry of its own, with one rule for all hosts. The conversation grant can list
-the worker reports of the exact current orchestrator session: the message id,
-the thread of the sender and the time of storage. The service returns no body.
-Supervisor notices, gatekeeper results, feedback and withdrawn reports are not
-in the list. The Operator turns the ids into opaque ids, and it uses the time
-only to put the entry between the timed rows of the log. The Desktop gets the
-public thread id and the issue number. No thread comes from message text. A pane
-and a log with an untimed row show no report.
+A Worker report is mail delivered to the persistent project's PM, not a
+synthetic message in a Worker transcript.
 
-Feedback names the assignment and session that the user saw. The service
-refuses it when either is no longer current. A `busy` or `audit_unavailable`
-refusal happens before execution, and a restart refusal stores no message.
-Desktop keeps the draft unsent for a deliberate retry. A missing or changed
-answer and `reconcile_required` leave delivery uncertain, and nothing sends the
-message again. The stored message has the sender `desktop-feedback` and the
-purpose `feedback`. Only the Supervisor can void or inspect it as a
-non-recipient. Feedback is data for the orchestrator. It is not an owner
-decision, an answer to a question, a confirmation, a dispatch or a merge
-instruction.
-
-When a step needs the owner's authority, Desktop focuses the orchestrator pane
-and types nothing. Desktop can also focus the Herdr pane of any bound worker
+Desktop can focus the Herdr pane of any bound worker
 thread shown on the current conversation page, and types nothing there. Each
 focus request sends only the displayed binding, never a terminal address.
 Before focusing, the Operator proves the current assignment, session, bound
-host and checkout terminal again. Feedback stays limited to the orchestrator; a
-feedback request with a worker binding is refused before execution. A worker
+host and checkout terminal again. A worker
 window that cannot be confirmed (it may have closed or belong to another task)
 returns a 409 `conversation_pane_unavailable` refusal and keeps the
 conversation view and draft in place. A worker that leaves the list is removed
-from the page, and a new or changed target or a lost orchestrator ends the
+from the page, and a new or changed target ends the
 view. A `busy` or `audit_unavailable` refusal happens before focus and allows a
 deliberate retry. A missing confirmation leaves the focus result uncertain and
 is not retried. The owner gives any authority or direct input in the focused

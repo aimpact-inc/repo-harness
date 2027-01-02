@@ -115,12 +115,6 @@ export interface InsertPmMessageInput {
   readonly created_at: string;
 }
 
-export interface MailboxWorkerReport {
-  readonly message_id: string;
-  readonly thread_id: string;
-  readonly created_at: string;
-}
-
 export interface MailboxInboxPage {
   readonly messages: readonly MailboxInboxMessageRecord[];
   readonly cursor: number;
@@ -1772,20 +1766,6 @@ export class MailboxStore {
       cursor: last === undefined ? cursor : last.seq,
       has_more: hasMore,
     };
-  }
-
-  /**
-   * The newest reports of workers to this session. Mail that came before the first bind of the assignment names its
-   * launch placeholder. Supervisor notices have the same purpose, but no sender assignment. A superseded report is void.
-   */
-  listWorkerReports(recipient: MailboxSeatBinding, limit: number): readonly MailboxWorkerReport[] {
-    return this.db.query<MailboxWorkerReport, [string, string, number]>(
-      `SELECT m.message_id, s.thread_id, m.created_at
-       FROM messages m JOIN assignments s ON s.assignment_id = m.sender_assignment_id
-       WHERE m.recipient_kind='seat' AND m.recipient_assignment_id = ? AND (m.recipient_session_id = ? OR m.recipient_session_id LIKE 'launch:%')
-         AND m.purpose = 'report' AND s.role = 'worker' AND m.state != 'superseded'
-       ORDER BY m.seq DESC LIMIT ?`,
-    ).all(recipient.assignment_id, recipient.session_id, limit);
   }
 
   insertWake(wake: MailboxWakeRecord): MailboxWakeRecord {

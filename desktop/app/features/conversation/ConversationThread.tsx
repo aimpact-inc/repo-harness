@@ -5,14 +5,12 @@ import type {
   ConversationMessageV1,
   ConversationPartV1,
   ConversationPlanV1,
-  ConversationReportV1,
-  ConversationSpokenMessageV1,
   ConversationThreadV1,
   ConversationToolSummary,
 } from "@rh/core/operator/conversation";
 import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
-import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion, QuotedAbove } from "../../ui";
+import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion } from "../../ui";
 
 export const TOOL_ICON: Readonly<Record<ConversationToolSummary, IconName>> = {
   read: "book-open",
@@ -287,7 +285,7 @@ function imageBox(png: string): { readonly width: number; readonly aspectRatio: 
 /** One run. The row key holds the kind, so a run view keeps the kind that it was made for. */
 function RunView(props: {
   readonly run: MessageRun;
-  readonly role: ConversationSpokenMessageV1["role"];
+  readonly role: ConversationMessageV1["role"];
   /** What the user chose. Undefined: the run still has its first state. */
   readonly open: boolean | undefined;
   readonly onOpenChange: (open: boolean) => void;
@@ -339,7 +337,7 @@ function RunView(props: {
   }
 }
 
-const messageWords = (message: ConversationSpokenMessageV1): string =>
+const messageWords = (message: ConversationMessageV1): string =>
   message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
 
 /** Shows over the message while the pointer or the keyboard focus is in it. */
@@ -358,7 +356,7 @@ function MessageActions(props: { readonly id: string; readonly text: string; rea
 }
 
 function Message(props: {
-  readonly message: ConversationSpokenMessageV1;
+  readonly message: ConversationMessageV1;
   readonly opened: Readonly<Record<string, boolean>>;
   readonly onOpenChange: (key: string, open: boolean) => void;
   readonly onQuote?: (text: string) => void;
@@ -400,65 +398,15 @@ function Message(props: {
   );
 }
 
-interface ReportRowProps {
-  readonly report: ConversationReportV1;
-  readonly name: string;
-  readonly onOpen: (() => void) | undefined;
-  /** What stands above and below the row: another report, or the message that answers it. */
-  readonly above: ConversationMessageV1 | undefined;
-  readonly below: ConversationMessageV1 | undefined;
-}
-
-/** A worker reported. The row quotes the thread of the report, and opens it while the thread is in the read. Its line turns down into the answer. */
-function ReportRow(props: ReportRowProps) {
-  const row = () => (
-      <Item
-        testID={`conversation-${props.report.id}`}
-        size="sm"
-        accessibilityLabel={`${t("conversation.role.report")}: ${props.name}`}
-        onPress={props.onOpen}
-        class="min-h-8 min-w-0 flex-1 gap-2 px-2 py-1"
-      >
-        <Icon name="mail" class="size-4 shrink-0 text-muted-foreground" />
-        <Text class="shrink-0 text-xs text-muted-foreground">{t("conversation.role.report")}</Text>
-        <Text class={`min-w-0 flex-1 text-sm line-clamp-1 ${props.onOpen ? "font-medium text-foreground" : "text-muted-foreground"}`}>
-          {props.name}
-        </Text>
-        <If when={props.onOpen}>
-          <Icon name="arrow-right" class="size-4 shrink-0 text-muted-foreground" />
-        </If>
-      </Item>
-  );
-  return (
-    <If when={answered(props.below)} else={row()}>
-      <QuotedAbove continues={props.above?.role === "report"}>{row()}</QuotedAbove>
-    </If>
-  );
-}
-
 interface TranscriptProps {
   readonly thread: ConversationThreadV1;
-  /** The worker threads of this read. A report of any other thread has nothing to open. */
-  readonly workers: readonly ConversationThreadV1[];
-  readonly titles: ReadonlyMap<number, string>;
-  readonly onOpenThread: (threadId: string) => void;
-  /** Starts a message to the orchestrator that quotes this text. */
   readonly onQuote?: (text: string) => void;
 }
-
-/** A report hangs on the next row while that is the answer, or one more report. */
-const answered = (below: ConversationMessageV1 | undefined) => below?.role === "assistant" || below?.role === "report";
-
-const reportOf = (entry: ConversationMessageV1) => (entry.role === "report" ? entry : null);
-const spokenOf = (entry: ConversationMessageV1) => (entry.role === "report" ? null : entry);
 
 function Transcript(props: TranscriptProps) {
   // The list reuses its rows, so what is open is kept here by message and run.
   const opened = signal<Readonly<Record<string, boolean>>>({});
-  const openerOf = ({ thread_id }: ConversationReportV1) =>
-    props.workers.some((worker) => worker.thread_id === thread_id) ? () => props.onOpenThread(thread_id) : undefined;
   const rows = computed(() => joinSteps(props.thread.messages));
-  const beside = (id: string, by: number) => rows()[rows().findIndex((row) => row.id === id) + by];
   return (
     <List
       each={rows()}
@@ -482,28 +430,10 @@ function Transcript(props: TranscriptProps) {
       }
     >
       {(entry) => (
-        <View class={entry().role === "report" && answered(beside(entry().id, 1)) ? "" : "pb-4"}>
-          <If when={reportOf(entry())}>
-            {(report) => (
-              <ReportRow
-                report={report()}
-                name={threadName(report().issue, props.titles)}
-                onOpen={openerOf(report())}
-                above={beside(report().id, -1)}
-                below={beside(report().id, 1)}
-              />
-            )}
-          </If>
-          <If when={spokenOf(entry())}>
-            {(message) => (
-              <Message
-                message={message()}
-                opened={opened()}
-                onOpenChange={(key, open) => opened.update((all) => ({ ...all, [key]: open }))}
-                onQuote={props.onQuote}
-              />
-            )}
-          </If>
+        <View class="pb-4">
+          <Message message={entry()} opened={opened()}
+            onOpenChange={(key, open) => opened.update((all) => ({ ...all, [key]: open }))}
+            onQuote={props.onQuote} />
         </View>
       )}
     </List>
