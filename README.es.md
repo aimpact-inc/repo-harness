@@ -64,11 +64,10 @@ El instalador comprueba la descarga, instala la aplicación y la conecta con tus
 
 La aplicación está en inglés y en chino. Los botones de abajo llevan su nombre en inglés.
 
-1. Abre **Repo Harness**. Elige **Open repository** para un proyecto que ya tienes, o **New project** para empezar de cero.
-2. Si la carpeta es nueva para Repo Harness, pulsa **Set up and open**. Añade una carpeta `.ai` y unas líneas en `.gitignore`. Tu código no cambia.
-3. Elige el agente y el modelo de tu PM. La aplicación muestra los que encuentra en tu ordenador.
-4. Elige quién escribe y quién revisa el código, o pulsa **Keep current preferences**.
-5. Pulsa **Start project introduction**. Lee el mensaje preparado, cámbialo si quieres y envíalo.
+1. Abre **Repo Harness** y elige tu PM. La aplicación muestra los agentes que encuentra en tu ordenador. Tus siguientes proyectos empiezan con el mismo PM.
+2. Elige quién escribe y quién revisa el código, o pulsa **Keep the current team**.
+3. Elige **Open repository** para un proyecto que ya tienes, o **New project** para empezar de cero. Si la carpeta es nueva para Repo Harness, pulsa **Set up and open**. Añade una carpeta `.ai` y unas líneas en `.gitignore`. Tu código no cambia.
+4. Di lo que quieres. Para empezar fácil, pulsa **Draft the first message**. Lee el mensaje preparado, cámbialo si quieres y envíalo.
 
 El PM lee el proyecto, te cuenta lo que ya existe y solo pregunta lo que necesita que decidas.
 
@@ -84,11 +83,11 @@ Para actualizar, ejecuta otra vez el instalador: la aplicación no se actualiza 
 | --- | --- |
 | Ver el objetivo y lo decidido, y corregirlo con una frase | **Whiteboard** |
 | Ver qué hace el producto por sus usuarios y cómo va cada función | **Whiteboard** y luego **feature tree** |
-| Saber qué te espera en todos los proyectos | **Home** |
+| Saber qué te espera y ver el día de todos tus proyectos | **Home** |
 | Hablar con el PM de un proyecto y seguir a sus agentes | El proyecto en la barra lateral |
 | Ver por dónde va el trabajo | **Progress** |
 | Ver cómo está hecho el código y qué toca un cambio | **Architecture** |
-| Leer lo que hicieron los agentes y lo que se decidió | **Conversation** y **Docs** |
+| Leer lo que se decidió | **Docs** |
 | Elegir agentes y modelos, ver la cuota que queda, reparar la configuración | **Environment** y **Tools** |
 
 Cambia de **Bot** a **Code** para trabajar en las terminales de tus agentes. Lo que la aplicación no puede leer aparece como desconocido, nunca como cero ni como terminado.

@@ -64,11 +64,10 @@ Kurulum betiği indirilen dosyayı doğrular, uygulamayı kurar ve ajanlarınız
 
 Uygulama İngilizce ve Çincedir. Aşağıdaki düğmeler İngilizce adlarıyla yazılmıştır.
 
-1. **Repo Harness** uygulamasını açın. Elinizdeki proje için **Open repository**, sıfırdan başlamak için **New project** seçin.
-2. Klasör Repo Harness için yeniyse **Set up and open** düğmesine basın. Yalnızca bir `.ai` klasörü ve birkaç `.gitignore` satırı eklenir. Kodunuz değişmez.
-3. PM için ajanı ve modeli seçin. Uygulama bilgisayarınızda bulduklarını listeler.
-4. Kodu kimin yazıp kimin inceleyeceğini seçin ya da **Keep current preferences** düğmesine basın.
-5. **Start project introduction** düğmesine basın. Hazırlanan mesajı okuyun, isterseniz değiştirin ve gönderin.
+1. **Repo Harness** uygulamasını açın ve PM’inizi seçin. Uygulama bilgisayarınızda bulduğu ajanları listeler. Sonraki projeleriniz de aynı PM ile başlar.
+2. Kodu kimin yazıp kimin inceleyeceğini seçin ya da **Keep the current team** düğmesine basın.
+3. Elinizdeki proje için **Open repository**, sıfırdan başlamak için **New project** seçin. Klasör Repo Harness için yeniyse **Set up and open** düğmesine basın. Yalnızca bir `.ai` klasörü ve birkaç `.gitignore` satırı eklenir. Kodunuz değişmez.
+4. Ne istediğinizi söyleyin. Kolay bir başlangıç için **Draft the first message** düğmesine basın. Hazırlanan mesajı okuyun, isterseniz değiştirin ve gönderin.
 
 PM projeyi okur, neyin hazır olduğunu anlatır ve yalnızca sizin vermeniz gereken kararları sorar.
 
@@ -84,11 +83,11 @@ Güncellemek için kurulum betiğini yeniden çalıştırın. Uygulama kendiliğ
 | --- | --- |
 | Hedefi ve kararları görmek, tek cümleyle düzeltmek | **Whiteboard** |
 | Ürünün kullanıcılara ne sağladığını ve her özelliğin durumunu görmek | **Whiteboard**, ardından **feature tree** |
-| Tüm projelerde sizi bekleyenleri görmek | **Home** |
+| Sizi bekleyenleri bilmek ve tüm projelerinizin gününü görmek | **Home** |
 | Bir projenin PM’iyle konuşmak ve ajanlarını izlemek | Kenar çubuğundaki proje |
 | İşin nereye geldiğini görmek | **Progress** |
 | Kodun yapısını ve bir değişikliğin nereye dokunduğunu görmek | **Architecture** |
-| Ajanların ne yaptığını ve neye karar verildiğini okumak | **Conversation** ve **Docs** |
+| Neye karar verildiğini okumak | **Docs** |
 | Ajan ve model seçmek, kalan kotayı görmek, kurulumu onarmak | **Environment** ve **Tools** |
 
 Ajanlarınızın terminallerinde çalışmak için **Bot** görünümünden **Code** görünümüne geçin. Uygulama okuyamadığı şeyi bilinmiyor olarak gösterir, sıfır ya da bitti saymaz.

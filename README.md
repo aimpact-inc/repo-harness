@@ -73,14 +73,14 @@ instruction, follow it. Codex runs the new hooks only after you approve them wit
 
 ### 2. Open your first project
 
-1. Open **Repo Harness**. Choose **Open repository** for a project folder that you
-   have, or **New project** to start from an empty one.
-2. If the folder is new to Repo Harness, press **Set up and open**. The setup adds
-   an `.ai` folder and a few `.gitignore` lines. Your code stays unchanged.
-3. Choose the agent and the model for your PM. The app lists the ones that it
-   finds on your computer.
-4. Choose which agents write and review code, or press **Keep current preferences**.
-5. Press **Start project introduction**. Read the message that the app prepares,
+1. Open **Repo Harness** and pick your PM. The app lists the agents that it finds on
+   your computer. Your later projects start with the same PM.
+2. Choose who writes the code and who checks it, or press **Keep the current team**.
+3. Choose **Open repository** for a project folder that you have, or **New project** to
+   start from an empty one. If the folder is new to Repo Harness, press
+   **Set up and open**. The setup adds an `.ai` folder and a few `.gitignore` lines.
+   Your code stays unchanged.
+4. Say what you want. For an easy start, press **Draft the first message**. Read it,
    change it if you want, and send it.
 
 The PM reads the project, tells you what is already there and asks only for the
@@ -103,11 +103,11 @@ details.
 | --- | --- |
 | See the goal and what is decided, and correct it in one sentence | **Whiteboard** |
 | See what the product does for its users, and how far each feature is | **Whiteboard**, then the **feature tree** |
-| Know what needs you, in all projects | **Home** |
+| Know what needs you, and see the day of all your projects | **Home** |
 | Talk with the PM of a project and follow its agents | The project in the sidebar |
 | See where the work is | **Progress** |
 | See how the code is built and what a change touches | **Architecture** |
-| Read what the agents did and what was decided | **Conversation** and **Docs** |
+| Read what was decided | **Docs** |
 | Choose agents and models, see the quota, repair the setup | **Environment** and **Tools** |
 
 Switch from **Bot** to **Code** to work in the terminals of your agents. The app is in

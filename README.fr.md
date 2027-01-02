@@ -64,11 +64,10 @@ L’installateur vérifie le téléchargement, installe l’application et la re
 
 L’application est en anglais et en chinois. Les boutons ci-dessous portent leur nom anglais.
 
-1. Ouvrez **Repo Harness**. Choisissez **Open repository** pour un projet existant, ou **New project** pour partir de zéro.
-2. Si le dossier est nouveau pour Repo Harness, cliquez sur **Set up and open**. Cela ajoute un dossier `.ai` et quelques lignes dans `.gitignore`. Votre code ne change pas.
-3. Choisissez l’agent et le modèle de votre PM. L’application liste ceux qu’elle trouve sur votre ordinateur.
-4. Choisissez qui écrit et qui relit le code, ou cliquez sur **Keep current preferences**.
-5. Cliquez sur **Start project introduction**. Lisez le message préparé, modifiez-le si besoin, puis envoyez-le.
+1. Ouvrez **Repo Harness** et choisissez votre PM. L’application liste les agents qu’elle trouve sur votre ordinateur. Vos projets suivants commencent avec le même PM.
+2. Choisissez qui écrit et qui relit le code, ou cliquez sur **Keep the current team**.
+3. Choisissez **Open repository** pour un projet existant, ou **New project** pour partir de zéro. Si le dossier est nouveau pour Repo Harness, cliquez sur **Set up and open**. Cela ajoute un dossier `.ai` et quelques lignes dans `.gitignore`. Votre code ne change pas.
+4. Dites ce que vous voulez. Pour démarrer facilement, cliquez sur **Draft the first message**. Lisez le message préparé, modifiez-le si besoin, puis envoyez-le.
 
 Le PM lit le projet, vous dit ce qui existe déjà et ne demande que les décisions dont il a besoin.
 
@@ -84,11 +83,11 @@ Pour mettre à jour, relancez l’installateur : l’application ne se met pas �
 | --- | --- |
 | Voir l’objectif et les décisions, et les corriger en une phrase | **Whiteboard** |
 | Voir ce que le produit fait pour ses utilisateurs et où en est chaque fonctionnalité | **Whiteboard**, puis **feature tree** |
-| Savoir ce qui vous attend, tous projets confondus | **Home** |
+| Savoir ce qui vous attend et revoir la journée de tous vos projets | **Home** |
 | Parler au PM d’un projet et suivre ses agents | Le projet dans la barre latérale |
 | Voir où en est le travail | **Progress** |
 | Voir comment le code est construit et ce qu’un changement touche | **Architecture** |
-| Lire ce que les agents ont fait et ce qui a été décidé | **Conversation** et **Docs** |
+| Lire ce qui a été décidé | **Docs** |
 | Choisir agents et modèles, voir le quota restant, réparer la configuration | **Environment** et **Tools** |
 
 Passez de **Bot** à **Code** pour travailler dans les terminaux de vos agents. Ce que l’application ne peut pas lire s’affiche comme inconnu, jamais comme zéro ou terminé.
