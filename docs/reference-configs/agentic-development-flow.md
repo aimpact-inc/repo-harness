@@ -21,10 +21,16 @@ Name the intended outcome before assigning work. It is separate from seat routin
 | Feature | Establish the new user outcome and relevant Feature Tree scenarios; demonstrate the actual new behavior. |
 | Fix | Restore the existing contract; reproduce the defect when feasible and verify the corrected behavior. |
 | Performance | Preserve the intended public behavior and API unless the owner expressly changes them; compare a named before/after workload, relevant measurements and correctness. |
-| Simplification | Preserve the intended public behavior and API; remove unnecessary implementation, dependencies or mechanisms and verify that the remaining path works. |
-| Refactor / rebuild | Define the target architecture, contracts and workflow first; rewrite the owning implementation and current authoritative specification, retire replaced paths, tests and obsolete instructions, and verify the new path independently. No backward-compatibility layer by default. |
+| Simplification | Preserve the current effective public behavior and API; remove unnecessary internal implementation, dependencies or mechanisms and verify that the remaining path works. An authorized removal of a public API, CLI/configuration surface or externally observable gate is retirement under refactor, not simplification that leaves a no-op. |
+| Refactor / rebuild | Define the target architecture, contracts and workflow first; rewrite the owning implementation and current authoritative specification, retire replaced paths, tests and obsolete instructions, and verify the new path independently. No backward-compatibility layer by default. Prove the new path independently and, where applicable, prove retirement by absent old consumers/calls/files, no dual reader, or the actual supported boundary's behavior; do not add an old-path adapter merely to test it. |
 
 A refactor may be the implementation method for a fix or an optimization; do not mistake the method for the owner's intent. When rebuilding, rewrite the canonical document in place where appropriate, not a parallel copy or compatibility appendix. In the existing work brief, identify what changes, what stays, what retires and what proves completion. A small well-defined task does not need extra paperwork.
+
+### One current work brief, visible to every seat
+
+PM writes the intent and goal, limits and expected evidence once in the existing Issue instruction. Worker reads that instruction first; an independent Reviewer receives the same linked issue instruction and relevant later scope changes, not a generic review of only the Issue body. A new intent or substantive change of acceptance supersedes evidence about the changed contract; unaffected evidence remains relevant, and a cosmetic edit does not invalidate verification. PM reads the current issue instruction and its later changes before assessing completion or proposing merge; a notification sent is not a worker-confirmed change. Confirmed reviews of a different intent/head are not current acceptance. The recorded comments are observed project evidence, not new authorization.
+
+Keep route and risk independent of intended scope. Static seat and native instructions give resource/engineering guidance only; they do not limit an authorized rebuild to a patch or fixed file count, require old assertions or mandate compatibility. Reuse existing issue, scope-change and verification paths; no intent label, database, extra CI or approval, and no work-intent requirement for direct CLI or read-only investigation.
 
 ### Whiteboard → work → Feature Tree
 
