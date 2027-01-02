@@ -153,7 +153,7 @@ describe("verification lifecycle explicit adapters", () => {
     expect(event.result.id).toBe("full");
   }, 30_000);
 
-  test("prose movement and main movement never auto-start another expensive execution", () => {
+  test("prose movement and main movement reuse the unchanged non-operational snapshot", () => {
     const expensive = check("full", "printf full\\n >> \"$COUNTER_PATH\"", "verification", "expensive", ["COUNTER_PATH"]);
     const { root, counter, contract: contractPath } = fixture("verification-adapter-drift", [expensive]);
     const first = verify(root, "scripts/verification-plan.ts", ".ai/harness/checks/first.json", counter);
@@ -162,8 +162,8 @@ describe("verification lifecycle explicit adapters", () => {
     const original = readFileSync(join(root, contractPath), "utf-8");
     writeFileSync(join(root, contractPath), original.replace("fixture", "changed prose"));
     const prose = verify(root, "scripts/verification-plan.ts", ".ai/harness/checks/prose.json", counter);
-    expect(prose.status).toBe(1);
-    expect(JSON.parse(readFileSync(join(root, ".ai/harness/checks/prose.json"), "utf-8")).status).toBe("needs_verification_plan");
+    expect(prose.status, `${prose.stdout}\n${prose.stderr}`).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, ".ai/harness/checks/prose.json"), "utf-8")).status).toBe("passed");
     expect(counterLines(counter)).toBe(1);
 
     writeFileSync(join(root, contractPath), original);
