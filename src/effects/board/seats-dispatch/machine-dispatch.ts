@@ -178,9 +178,9 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
   }
   const result = decodeResult(run);
   if (result === null) {
-    if (run.code === 0) throw unknown('its answer has another form');
-    // rh there names what it kept: its own message says if nothing was started or if a claim stays.
-    throw new DispatchError(`${name}: ${refusalText(run)}`);
+    // Only the error line of rh there says what it kept: nothing, or a claim. An end without it can come after the seat started.
+    const message = lastObject(run.stderr)?.message;
+    throw typeof message === 'string' ? new DispatchError(`${name}: ${message}`) : unknown(`rh there ended with code ${run.code} and no result`);
   }
   const hidden = space === null ? `\nHerdr.app here has no space for the project on ${name}, so it does not show the seat; hc ls lists it.` : '';
   return { machine: name, text: result.text.trim() + hidden, started: result.started };

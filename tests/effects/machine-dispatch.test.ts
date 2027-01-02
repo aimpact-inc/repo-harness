@@ -111,9 +111,12 @@ describe('dispatch on another machine', () => {
   });
 
   test('a lost answer after the start request is unknown, not a refusal', async () => {
-    const lost = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: new HerdrCoreError('hc', 'timeout') } } });
-    expect((lost.result as Error).message).toContain('launch_unknown on box');
-    expect(lost.calls).toHaveLength(2);
+    const ended = (code: number, stderr = '', stdout = ''): HcMachineRun => ({ code, stdout, stderr });
+    for (const start of [new HerdrCoreError('hc', 'timeout'), ended(143), ended(1, 'Killed: 9\n'), ended(0, '', 'no result')]) {
+      const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 10 } });
+      expect((lost.result as Error).message).toContain('launch_unknown on box');
+      expect(lost.calls.map(call => call.name)).toEqual(['box', 'box']);
+    }
     const said = await dispatch({ machine: 'box', answers: { box: { plan: READY, start: refused('git fetch failed; nothing was started') } } });
     expect((said.result as Error).message).toBe('box: git fetch failed; nothing was started');
   });
