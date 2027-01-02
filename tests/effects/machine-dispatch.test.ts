@@ -89,8 +89,11 @@ describe('dispatch on another machine', () => {
       return (result as Error).message;
     };
     expect(await reason(refused('o/r is not registered here'))).toContain('box cannot take the work: o/r is not registered here');
-    expect(await reason({ code: 127, stdout: '', stderr: 'zsh: command not found: rh' })).toContain('rh is not installed there');
-    expect(await reason({ code: 1, stdout: '', stderr: "error: unknown option '--as-machine'" })).toContain('too old');
+    expect(await reason({ code: 127, stdout: '', stderr: 'zsh: command not found: rh' })).toContain('the login shell there finds no rh');
+    // The two forms of an rh without these options: 0.47, and 0.38 as read on a real machine.
+    for (const stderr of ["error: unknown option '--as-machine'\n", "error: required option '--space <id>' not specified\n"]) {
+      expect(await reason({ code: 1, stdout: '', stderr })).toContain('another version');
+    }
     expect(await reason(ok('#7 skipped (claimed): active claim\n'))).toContain('#7 skipped (claimed)');
     expect(await reason(new HerdrCoreError('hc', 'timeout'))).toContain('no answer in time');
     expect(await reason(READY, 'off')).toContain('it is unreachable');

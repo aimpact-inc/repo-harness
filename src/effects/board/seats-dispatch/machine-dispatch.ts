@@ -99,8 +99,9 @@ function lastObject(text: string): Record<string, unknown> | null {
 function refusalText(run: HcMachineRun): string {
   const error = lastObject(run.stderr);
   if (typeof error?.message === 'string') return error.message;
-  if (run.code === 127) return 'rh is not installed there';
-  if (run.stderr.includes("unknown option '--as-machine'")) return 'rh there is too old. Update it with rh update.';
+  if (run.code === 127) return 'the login shell there finds no rh';
+  // A usage error: that version does not know these options. Before 0.39 it also asks for others.
+  if (/^error: /mu.test(run.stderr)) return 'rh there is another version and does not take this command; update it';
   return run.stderr.trim().split(/\r?\n/u).at(-1) || `rh there ended with code ${run.code}`;
 }
 
@@ -143,7 +144,7 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
     if (machine === undefined) throw new DispatchError(`Herdr has no machine ${JSON.stringify(input.machine)}; hc machine ls lists them. Nothing was started`);
     const refusal = disconnected(machine.state);
     const answer: MachineAnswer = refusal === null ? await ask(machine.name) : { ready: false, text: refusal };
-    if (!answer.ready) throw new DispatchError(`${machine.name} cannot take the work: ${answer.text}. Nothing was started`);
+    if (!answer.ready) throw new DispatchError(`${machine.name} cannot take the work: ${answer.text}`);
     chosen = { name: machine.name, text: answer.text, checkout: answer.checkout ?? null };
   } else {
     const candidates = await Promise.all([null, ...machines].map(async (machine): Promise<MachineCandidate> => {
