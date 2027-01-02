@@ -58,3 +58,19 @@ test('explicit reset discards known retired routes without model remapping, pres
   expect(next.seats.routing.normal).toEqual([]);
   expect(verifySeatsConfiguration(env).status).toBe('ok');
 }));
+test.each(['old-field','retired-model'] as const)('invalid current path remains diagnosed even with recognized obsolete seats (%s)',kind=>fixture((env,path)=>{
+  const active=currentSeatsConfig(DEFAULT_SEATS_CONFIG);
+  const reviewer={...active.reviewer,runtime:'unknown',...(kind==='old-field'?{fleet:[]}: {})};
+  const gatekeeper=kind==='retired-model'?{...active.gatekeeper,runtime:'codex',model:'gpt-6.2-sol'}:active.gatekeeper;
+  const config={seats:{...active,reviewer,gatekeeper},other:'keep'};
+  const original=JSON.stringify(config);
+  writeFileSync(path,original);
+  expect(()=>decodeSeatsConfig(config.seats)).toThrow(expect.objectContaining({code:'seats_config_invalid',field:'seats.reviewer.runtime'}));
+  const check=verifySeatsConfiguration(env);
+  expect(check.status).toBe('failed');
+  expect(check.detail).toContain('seats.reviewer.runtime');
+  expect(check.detail).not.toContain('seats_config_migration_required');
+  expect(planCleanReinstall(env)).toEqual([]);
+  expect(cleanReinstall(env)).toEqual({archived:null,paths:[]});
+  expect(readFileSync(path,'utf8')).toBe(original);
+}));

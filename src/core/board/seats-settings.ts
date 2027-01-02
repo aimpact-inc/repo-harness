@@ -595,6 +595,34 @@ export function retiredSeatModelField(seats: SeatsConfigV1): string | null {
   return null;
 }
 
+/** Candidate for explicit retirement only, never a normal-read result. This keeps the diagnostic and
+ * installer on the same repairability contract; unrelated invalid current settings remain invalid. */
+export function retiredSeatsReset(stored: Record<string, unknown>): { kind: 'flat' } | { kind: 'current'; section: Record<string, unknown> } | null {
+  const strip = (value: Record<string, unknown>, remove: (key: string) => boolean) => Object.fromEntries(Object.entries(value).filter(([key]) => !remove(key)));
+  const retiredSection = (key: string) => isHistoricalControlSeat(key) || RETIRED_SECTION_KEYS.includes(key) || key === 'pi_sub_agent_models';
+  const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
+    && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model))));
+  const stripFleet = (value: unknown) => isRecord(value) ? strip(value, key => key === 'fleet') : value;
+  const keys = Object.keys(stored);
+  if (!Object.hasOwn(stored, 'workers') && keys.some(key => RETIRED_SECTION_KEYS.includes(key))
+      && keys.every(key => retiredSection(key) || isCurrentRoleSeatId(key) || key === 'routing')) return { kind: 'flat' };
+  const cleaned = strip(stored, retiredSection);
+  for (const key of CURRENT_ROLE_SEAT_IDS) if (Object.hasOwn(cleaned, key))
+    cleaned[key] = retiredRoute(cleaned[key]) ? DEFAULT_SEATS_CONFIG[key] : stripFleet(cleaned[key]);
+  const removed = new Set<string>();
+  if (isRecord(cleaned.workers)) cleaned.workers = Object.fromEntries(Object.entries(cleaned.workers).flatMap(([id, seat]) => {
+    if (retiredRoute(seat)) { removed.add(id); return []; }
+    return [[id, stripFleet(seat)]];
+  }));
+  if (isRecord(cleaned.routing)) {
+    const routing = strip(cleaned.routing, key => RETIRED_ROUTING_KEYS.includes(key));
+    for (const key of ROUTING_CLASSES) if (Array.isArray(routing[key])) routing[key] = routing[key].filter(entry => !isRecord(entry) || typeof entry.seat !== 'string' || !removed.has(entry.seat));
+    if (Array.isArray(routing.unavailable_pi_providers)) routing.unavailable_pi_providers = routing.unavailable_pi_providers.filter(value => !isRetiredGeminiPiProvider(value));
+    cleaned.routing = routing;
+  }
+  return JSON.stringify(cleaned) === JSON.stringify(stored) ? null : { kind: 'current', section: cleaned };
+}
+
 /** The stored section defaults when absent. Only config editing may display blocked Pi routes. */
 export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
@@ -603,11 +631,20 @@ export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConf
   const active = Object.fromEntries(Object.entries(stored).filter(([id]) => !isHistoricalControlSeat(id)));
   const routing = active.routing;
   const workers = active.workers;
-  if (Object.keys(active).some(id => RETIRED_SECTION_KEYS.includes(id) || id === 'pi_sub_agent_models')
-      || (isRecord(routing) && Object.keys(routing).some(key => RETIRED_ROUTING_KEYS.includes(key)))
-      || Object.values(active).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet'))
-      || (isRecord(workers) && Object.values(workers).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet')))) throw new SeatsConfigMigrationRequiredError();
-  return decodeSeatsRecord(stored, code, forEditing);
+  try {
+    if (Object.keys(active).some(id => RETIRED_SECTION_KEYS.includes(id) || id === 'pi_sub_agent_models')
+        || (isRecord(routing) && Object.keys(routing).some(key => RETIRED_ROUTING_KEYS.includes(key)))
+        || Object.values(active).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet'))
+        || (isRecord(workers) && Object.values(workers).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet')))) throw new SeatsConfigMigrationRequiredError();
+    return decodeSeatsRecord(stored, code, forEditing);
+  } catch (error) {
+    if (!(error instanceof SeatsConfigMigrationRequiredError)) throw error;
+    const reset = retiredSeatsReset(stored);
+    // A mixed current/obsolete section may still fail current validation after removing known
+    // obsolete members. Report that error, not an unfulfillable clean-reinstall suggestion.
+    if (reset?.kind === 'current') decodeSeatsRecord(reset.section, code, forEditing);
+    throw error;
+  }
 }
 
 function decodeAgyModels(value: unknown, code: string): readonly AgyCatalogModel[] {
