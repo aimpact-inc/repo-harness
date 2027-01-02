@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { lstatSync } from 'node:fs';
 import { assertObservationPath, observationReadFileSync, currentReadonlyObservation, rejectObservation } from '../readonly-observation';
 import { gitExecFileSync } from './runner';
-import { isOperationalReviewPath } from '../review/diff-git-observation';
+import { isOperationalReviewPath } from '../../core/review/operational-review-path';
 
 /** Git object identity only. No index, object store, ledger or code is written. */
 function objectHash(type: 'blob' | 'tree', body: Buffer): Buffer {

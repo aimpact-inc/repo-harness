@@ -17,7 +17,7 @@ import {
   type VerificationCheck,
   type VerificationPlan,
 } from "../../core/evidence/verification-plan";
-import { isOperationalReviewPath } from "../review/diff-git-observation";
+import { isOperationalReviewPath } from "../../core/review/operational-review-path";
 import { resolveInsideRepo } from "../path-safety";
 import { redactProcessOutput } from "../process-runner";
 import { gitExecFileSync } from '../git/runner';
