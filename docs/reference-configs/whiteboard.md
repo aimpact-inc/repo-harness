@@ -115,6 +115,8 @@ The PM may change every entry without asking the owner, including the goal and a
 
 The owner can write the goal on the whiteboard page of the Desktop app. The app posts the report with the old text. Then the PM compares the entries with the new goal, and corrects or proposes what no longer fits.
 
+The Desktop app keeps the board of each project on the machine, and the page and the PM of the app both work on that copy. A change of the owner or the PM is on the copy at once. The app sends it to the issue afterwards, with one report for each change and in their order, and tries again by itself when GitHub does not answer. The issue stays the place that everybody else reads. If the issue changed in the meantime, both changes stay when they concern different things: the goal, the order, the work of now, one entry, one note or the free words of a section. If both changed the same thing, the text of the issue stands and the owner takes one of the two versions in the app. A text that must not be public does not go to the issue, and the app shows it to the owner.
+
 1. Update the governing issue, plan or ADR first if the change touches running work.
 2. Read the body again. If it changed since your last read, reconcile it. Then edit it, raise the versions, read it back and check the links and the graph.
 3. Answer the proposal. Say accepted, rejected or deferred, and why.
