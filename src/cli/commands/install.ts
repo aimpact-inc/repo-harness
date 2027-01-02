@@ -16,7 +16,7 @@ import { runUserUninstall } from '../installer/uninstall';
 import { existsSync, readFileSync } from 'fs';
 import type { DefaultTargetId, InstallOptions, Location, TargetId } from '../installer/types';
 import { globalRuntimeContextHosts, preflightGlobalContextRefresh, type ReportLanguageFlag } from '../installer/global-context';
-import { retireUserExcludesBlock, writeRepositoryExcludes } from '../installer/repository-excludes';
+import { writeRepositoryExcludes } from '../installer/repository-excludes';
 import { PACKAGE_ROOT } from '../installer/package-root';
 import { hasRecordedAntigravityState, recordedAntigravityHooks, planAntigravityRules } from '../installer/targets/antigravity';
 import { ALL_TARGETS, getTarget, listTargetIds } from '../installer/targets/registry';
@@ -163,13 +163,8 @@ export function previewRuntimeBlocks(target: InstallTargetSpec, piSelected: bool
     seen.add(path);
   }
   const replaced: string[] = [];
-  const repositories = writeRepositoryExcludes(env, replaced);
+  writeRepositoryExcludes(env, replaced);
   for (const path of replaced) items.push({ path, selector: 'runtime-state', action: 'replace-edited' });
-  if (update) {
-    const removed: string[] = [];
-    retireUserExcludesBlock(env, repositories, removed);
-    for (const path of removed) items.push({ path, selector: 'runtime-state', action: 'remove-edited' });
-  }
   return items;
 }
 

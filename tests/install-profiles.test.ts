@@ -1,3 +1,5 @@
+import { renderManagedBlock } from '../src/core/adoption/managed-block';
+import { runtimeStateIgnoreOperation } from '../src/effects/adoption/gitignore-plan';
 import { stageInstalledSkillCopy } from '../src/cli/installer/skill-sync';
 import { syncCrossReviewSkills } from '../src/cli/commands/init';
 import { architectureSelectionReport, assertPluginCommandSelected, readRecordedSelection } from '../src/cli/installer/architecture-selection';
@@ -412,7 +414,11 @@ describe('install selection', () => {
     const bin = join(home, 'tool-bin');
     writeFakeHc(bin);
     writePath(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\n');
-    const env = { ...base, XDG_CONFIG_HOME: join(home, '.config'), REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+    const env = { ...base, XDG_CONFIG_HOME: join(home, '.config'), GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+    const globalExcludes = join(home, 'git-ignore');
+    const globalIgnoreBytes = `*.log\n\n${renderManagedBlock(runtimeStateIgnoreOperation(''))}\n`;
+    writePath(globalExcludes, globalIgnoreBytes);
+    expect(spawnSync('git', ['config', '--global', 'core.excludesFile', globalExcludes], { env }).status).toBe(0);
     PRE_FLOOR_HOSTS['a protocol 4 ledger']!(env);
     PRE_FLOOR_HOSTS['a protocol 4 repository ledger']!(env);
     PRE_FLOOR_HOSTS['an active configuration receipt']!(env);
@@ -437,10 +443,13 @@ describe('install selection', () => {
     const preview = rh(...args, '--dry-run');
     expect(preview.status, preview.stderr).toBe(0);
     expect(JSON.parse(preview.stdout).retire.length).toBe(oldFiles.length);
+    expect(JSON.parse(preview.stdout).retire_blocks).toEqual([globalExcludes]);
+    expect(readFileSync(globalExcludes, 'utf8')).toBe(globalIgnoreBytes);
     expect(oldFiles.map(path => readFileSync(join(harness, path), 'utf8'))).toEqual(oldBytes);
     const result = rh(...args);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).installed_state.core.version).toBe(versions([]).core.version);
+    expect(readFileSync(globalExcludes, 'utf8')).toBe('*.log\n');
     const archiveRoot = join(harness, 'retired-installations');
     const entries = readdirSync(archiveRoot);
     expect(entries.length).toBe(1);

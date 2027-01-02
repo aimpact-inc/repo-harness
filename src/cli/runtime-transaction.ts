@@ -57,6 +57,7 @@ export interface GlobalRuntimeCommandOptions {
   /** `--profile local|cloud`; undefined keeps the recorded profile. */
   profile?: string;
   dryRun?: boolean;
+  cleanReinstall?: boolean;
   /** Each `--override <path>#<selector>`, in order. */
   override?: string[];
 }
@@ -394,6 +395,7 @@ export async function runGlobalRuntimeBootstrap(
     syncSkill: rawOpts.syncSkill !== false,
     hostAdapters: rawOpts.hooks !== false,
     externalSkills,
+    retireLegacyUserExcludes: rawOpts.cleanReinstall === true,
     reportLanguage: rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage),
     overrides,
   }, (transaction, result) => (

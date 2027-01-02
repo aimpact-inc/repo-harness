@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { delimiter, dirname, join } from 'path';
 import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
 import { runGlobalRuntimeSetup, removeBrainRootConfiguration } from '../../src/cli/commands/global-runtime';
 import { checkSkillProjection } from '../../src/cli/commands/doctor';
@@ -237,12 +237,16 @@ describe('runtime ignore rules step', () => {
   const OLD_BLOCK = renderManagedBlock(runtimeStateIgnoreOperation(''));
   const RETIRE = 'retire user-level runtime ignore block';
   /** A registry fixture with an update runner, a repository maker and a user-level excludes file that holds the old block. */
-  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv, plugins?: readonly PluginId[]) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
+  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv, plugins?: readonly PluginId[], clean?: boolean) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
     const f = registeredReposFixture(realpathSync(mkdtempSync(join(tmpdir(), 'runtime-ignore-'))));
-    const env = { ...f.env, BUN_INSTALL: join(f.root, 'bun') };
+    const bin = join(f.root, 'bin');
+    mkdirSync(bin);
+    writeFakeHc(bin);
+    const env = { ...f.env, PATH: [bin, f.env.PATH].filter(Boolean).join(delimiter), BUN_INSTALL: join(f.root, 'bun'), GIT_CONFIG_GLOBAL: join(f.root, 'home', '.gitconfig') };
     const userExcludes = join(f.env.XDG_CONFIG_HOME!, 'git', 'ignore');
     mkdirSync(dirname(userExcludes), { recursive: true });
     writeFileSync(userExcludes, `*.log\n\n${OLD_BLOCK}\n`);
+    git({ ...f, env }, f.root, 'config', '--global', 'core.excludesFile', userExcludes);
     const repo = (name: string, adopted = true, ...init: string[]) => {
       const path = join(f.root, name);
       mkdirSync(path);
@@ -251,13 +255,13 @@ describe('runtime ignore rules step', () => {
       return path;
     };
     try {
-      run(f, (extra = {}, plugins: readonly PluginId[] = []) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins, updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false }), repo, userExcludes);
+      run(f, (extra = {}, plugins: readonly PluginId[] = [], clean = false) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins, updateMode: !clean, retireLegacyUserExcludes: clean, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false }), repo, userExcludes);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }
   const step = (result: ReturnType<typeof runGlobalRuntimeSetup>, name: string) => result.steps.find(entry => entry.step === name);
   const exclude = (repo: string) => join(repo, '.git', 'info', 'exclude');
 
-  test('failed update restores both levels of Git excludes and the repository ownership ledgers', () => withIgnoreFixture((f, update, repo, userExcludes) => {
+  test('failed clean reset restores current repository ownership and leaves the old global file untouched', () => withIgnoreFixture((f, update, repo, userExcludes) => {
     const fresh = repo('fresh'), listed = repo('listed');
     writeRegistry(f, [fresh, listed]);
     const userBytes = readFileSync(userExcludes);
@@ -272,11 +276,11 @@ describe('runtime ignore rules step', () => {
     const codexSkills = join(f.env.HOME!, '.codex', 'skills');
     mkdirSync(dirname(codexSkills), { recursive: true });
     writeFileSync(codexSkills, 'not a directory\n');
-    const result = update({}, ['cross-review']);
+    const result = update({}, ['cross-review'], true);
     expect(result.exitCode).toBe(1);
     expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['configure required Herdr skill']);
     expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
-    expect(step(result, RETIRE)?.status).toBe('ok');
+    expect(step(result, RETIRE)).toMatchObject({ status: "ok" });
     expect(readFileSync(userExcludes)).toEqual(userBytes);
     expect(readFileSync(exclude(fresh))).toEqual(freshBytes);
     expect(readFileSync(exclude(listed), 'utf8')).toBe(listedBytes);
@@ -284,7 +288,7 @@ describe('runtime ignore rules step', () => {
     for (const path of [fresh, listed]) expect(existsSync(repositoryConfigPaths(f.env, resolveHostConfigRepository(path)).ledger)).toBe(false);
   }));
 
-  test('update writes the block into each adopted repository through the ledger of its clone and then retires the user-level block; uninstall reverts each repository ledger', () => withIgnoreFixture((f, update, repo, userExcludes) => {
+  test('ordinary update writes current repo blocks without touching global excludes; explicit clean reset retires only the old RH block', () => withIgnoreFixture((f, update, repo, userExcludes) => {
     const adopted = repo('adopted'), other = repo('not-adopted', false), away = repo('away'), gone = repo('gone'), moved = repo('moved'), fresh = repo('fresh');
     writeRegistry(f, [adopted, other, away, gone, moved, fresh]);
     const triage = '.ai/harness/triage';
@@ -298,7 +302,8 @@ describe('runtime ignore rules step', () => {
     writeFileSync(exclude(adopted), userBytes);
     // An unavailable registered repository keeps the user-level block.
     renameSync(away, `${away}.moved`);
-    expect(step(update(), RETIRE)).toMatchObject({ status: 'skipped', detail: `${userExcludes}: kept the runtime-state block until every registered repository holds its own proved block` });
+    expect(step(update(), RETIRE)).toBeUndefined();
+    expect(step(update({}, [], true), RETIRE)).toMatchObject({ status: 'skipped', detail: `${userExcludes}: kept the runtime-state block until every registered repository holds its own proved block` });
     expect(readFileSync(userExcludes, 'utf8')).toBe(`*.log\n\n${OLD_BLOCK}\n`);
     renameSync(`${away}.moved`, away);
     // rh created this file; the user replaces it with blank lines, and the next update puts the block back in.
@@ -308,10 +313,10 @@ describe('runtime ignore rules step', () => {
     const inherited = process.env.GIT_DIR;
     process.env.GIT_DIR = hookEnv.GIT_DIR;
     let run: ReturnType<typeof update>;
-    try { run = update(hookEnv); } finally { if (inherited === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = inherited; }
+    try { run = update(hookEnv, [], true); } finally { if (inherited === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = inherited; }
     expect(step(run, 'write runtime ignore rules')).toMatchObject({ status: 'ok', detail: expect.stringContaining(`${exclude(away)}: written`) });
     expect(step(run, RETIRE)).toMatchObject({ status: 'ok' });
-    expect(readFileSync(userExcludes, 'utf8')).toBe('*.log\n');
+    expect(readFileSync(userExcludes, "utf8"), JSON.stringify(run.steps)).toBe('*.log\n');
     for (const path of [adopted, away]) expect(git(f, path, 'check-ignore', '.ai/harness/events.jsonl')).toBe('.ai/harness/events.jsonl');
     expect(readFileSync(join(adopted, triage, 'inbox.md'), 'utf8')).toBe('Local notes\n');
     expect(git(f, adopted, 'ls-files', '--others', '--exclude-standard', '--', triage)).toBe(`${triage}/.gitkeep`);
@@ -343,7 +348,7 @@ describe('runtime ignore rules step', () => {
     expect(readFileSync(exclude(gone), 'utf8')).toBe(`${template}\n${OLD_BLOCK}\n`);
   }));
 
-  test('preview and update cover edited repository and retired user blocks once and keep surrounding bytes', () => withIgnoreFixture((f, update, repo, userExcludes) => {
+  test('current repo preview still reports edits but clean reset preserves edited global blocks', () => withIgnoreFixture((f, update, repo, userExcludes) => {
     const adopted = repo('edited');
     writeRegistry(f, [adopted]);
     const path = exclude(adopted);
@@ -353,16 +358,16 @@ describe('runtime ignore rules step', () => {
     writeFileSync(userExcludes, `*.log\n\n${edited}\n`);
     const preview = previewRuntimeBlocks('both', false, f.env, true);
     expect(preview).toContainEqual({ path, selector: 'runtime-state', action: 'replace-edited' });
-    expect(preview).toContainEqual({ path: userExcludes, selector: 'runtime-state', action: 'remove-edited' });
+    expect(preview.some(item => item.path === userExcludes)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(original);
-    const applied = update();
+    const applied = update({}, [], true);
     const notice = step(applied, 'write runtime ignore rules')!.detail!;
     expect(notice.split('replaced-edited:')).toHaveLength(2);
     expect(notice).toContain('"mine/", "second/"');
     expect(readFileSync(notice.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(original);
     expect(readFileSync(path, 'utf8')).toBe(original.replace('mine/\r\nsecond/\r\n', ''));
-    expect(step(applied, RETIRE)?.detail).toContain(`replaced-edited:${userExcludes}`);
-    expect(readFileSync(userExcludes, 'utf8')).toBe('*.log\n');
+    expect(step(applied, RETIRE)).toMatchObject({status:'skipped',detail:expect.stringContaining('edited block')});
+    expect(readFileSync(userExcludes, 'utf8')).toBe(`*.log\n\n${edited}\n`);
     const inode = lstatSync(path).ino;
     expect(step(update(), 'write runtime ignore rules')!.detail).not.toContain('replaced-edited:');
     expect(lstatSync(path).ino).toBe(inode);
@@ -411,7 +416,7 @@ describe('runtime ignore rules step', () => {
       writeRegistry(f, [path]);
       const target = row.setup(path, f, userExcludes);
       const before = existsSync(target) ? readFileSync(target) : null;
-      const run = update();
+      const run = update({}, [], true);
       expect(step(run, 'write runtime ignore rules'), row.name).toMatchObject({ status: 'ok', detail: expect.stringContaining(row.reason(path)) });
       expect(step(run, RETIRE), row.name).toMatchObject({ status: 'skipped' });
       expect(readFileSync(userExcludes, 'utf8').includes(OLD_BLOCK), row.name).toBe(true);
