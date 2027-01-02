@@ -17,7 +17,7 @@ This contract sets the stop rules, the evidence handoff and the write rules.
 
 ## Writes
 
-- One coordinator posts to GitHub. Workers are read-only and never post.
+- The project PM posts to GitHub. Workers are read-only and never post.
 - Claim first, read back after every post, and never retry an uncertain post
   without a read.
 - This pipeline never merges, deploys or closes the issue.

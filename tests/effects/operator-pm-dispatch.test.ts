@@ -52,7 +52,7 @@ async function start() {
     return url;
   };
   const writer=(issue:number,bind=true,bundle?:readonly number[])=>{
-    const url=post(issue,['repo-harness issue claim','Status: active','Role: writer','Branch: fixture', 'Coordinator: fixture',
+    const url=post(issue,['repo-harness issue claim','Status: active','Role: writer','Branch: fixture',
       ...(bundle?[`Issues: ${bundle.map(n=>`#${n}`).join(', ')}`]:[])].join('\n'));
     if(bind)mailbox.registerAssignment({repository_id:'1',thread_id:`issue:${bundle?.[0]??issue}`,role:'worker',assignment_id:randomUUID(),
       session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
@@ -238,18 +238,24 @@ test('PM reads the actual committed model index and one capability through the e
 
 test('a dispatch goes through rh with one issue number, and the instruction is on the issue and in the conversation', async () => {
   const h = await start();
-  const answers = [no('{"message":"#5 has no active coordinator claim; nothing was started"}'), ok('#7 ready on worker-a: normal\n'), ok('#7 started on worker-a: normal\n')];
+  const answers = [ok('#7 ready on worker-a: normal\n'), ok('#7 started on worker-a: normal\n')];
   h.world.rh = () => answers.shift()!;
   const { actions } = await h.use('dispatch_issue', { ...order, command: 'rm -rf /', permission_mode: 'bypassPermissions' });
   const plan = ['board', 'dispatch', '--parent', '5', '--issues', '7'];
-  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--dry-run'], [...plan, '--json']]);
-  expect(h.comments(5)).toHaveLength(1);
-  expect(h.comments(5)[0]).toStartWith('repo-harness issue claim\nStatus: active\nRole: coordinator\n');
-  expect(h.comments(5)[0]).toContain('Agent: project-pm, logical Bot (PM chat (rh app))');
-  expect(h.comments(5)[0]).not.toContain('Agent: claude, session');
+  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--json']]);
+  expect(h.comments(5)).toEqual([]);
   const instruction = `**Instruction from the PM**\n\nWork intent: feature\nEvidence focus: Deliver the intended user outcome and verify the named scenarios at the actual user or system boundary.\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
   expect(h.comments(7)).toEqual([instruction]);
   expect(actions).toEqual([{ kind: 'dispatched', number: 7, url: `${REPO}/issues/7#issuecomment-71`, text: instruction, parent: 5, issues: [] }]);
+});
+
+test('an old coordinator refusal does not create a synthetic claim or retry the dispatch', async () => {
+  const h = await start();
+  h.world.rh = () => no('#5 has no active coordinator claim; nothing was started');
+  expect((await h.use('dispatch_issue', order)).said).toContain('not_started');
+  expect(h.world.argv).toEqual([['board','dispatch','--parent','5','--issues','7','--dry-run']]);
+  expect(h.comments(5)).toEqual([]);
+  expect(h.comments(7)).toEqual([]);
 });
 
 test('the PM specifies one work intent with its evidence focus; neither route nor tier changes', async () => {

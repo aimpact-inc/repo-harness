@@ -3,8 +3,8 @@ import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { CLAIM_HEADER, field, issueClaim, protocolComments, isObservedLocalWriteComment, type BoardCommentPageV1 } from '../../core/board/source';
-import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
+import { CLAIM_HEADER, issueClaim, protocolComments, isObservedLocalWriteComment, type BoardCommentPageV1 } from '../../core/board/source';
+import { ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
@@ -21,7 +21,6 @@ import { errorMessage } from '../../core/evidence/error-message';
 import { newestComments, type GithubGet } from './github-read';
 import type { GithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
-import { WHITEBOARD_PM } from './whiteboard-store';
 
 /**
  * The tools with which the PM coordinates: it writes issues and starts the
@@ -156,16 +155,13 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     const current=issueClaim(page,target);
     if(current.status!=='active'||current.role!=='writer'||!current.branch||current.branch==='none')return null;
     const members=current.bundle??[target];
-    const first=protocolComments(page,CLAIM_HEADER).find(each=>each.url===current.url);
-    const coordinator=first&&field(first.body,'Coordinator');
-    if(!coordinator)return null;
     const claim_urls:string[]=[];
     for(const issue of members){
       const source=issue===target?page:await comments(issue,signal),claim=issueClaim(source,issue);
       if(claim.status!=='active'||claim.role!=='writer'||claim.branch!==current.branch
         ||JSON.stringify(claim.bundle??[issue])!==JSON.stringify(members))return null;
       const record=protocolComments(source,CLAIM_HEADER).find(each=>each.url===claim.url);
-      if(!record||field(record.body,'Coordinator')!==coordinator||!claim.url.startsWith(itemUrl('issues',issue)+'#issuecomment-'))return null;
+      if(!record||!claim.url.startsWith(itemUrl('issues',issue)+'#issuecomment-'))return null;
       claim_urls.push(claim.url);
     }
     return {target_issue:target,changed_issue:changed,report_url:url,lead_issue:members[0]!,claim_urls};
@@ -357,14 +353,7 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     if (parent === null) throw new Refusal('no_parent', `#${number} has no parent issue. rh starts work from the board of a parent, so set one with change_issue, or create one for this goal.`);
     const dispatch = ['board', 'dispatch', '--parent', String(parent), '--issues', String(number)];
     // The rules of rh are asked first, so a refused start leaves no instruction on the issue.
-    let plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
-    if (!plan.ok && plan.stderr.includes(NO_COORDINATOR_CLAIM)) {
-      await comment(parent, [
-        CLAIM_HEADER, 'Status: active', 'Role: coordinator', `Agent: project-pm, logical Bot (${WHITEBOARD_PM})`, 'Branch: none',
-        `Scope: coordination of the sub-issues of #${parent}`, 'Not in scope: code changes, releases, deployments and credentials',
-      ].join('\n'), signal);
-      plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
-    }
+    const plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
     if (!plan.ok || !new RegExp(`^#${number} ready on `, 'mu').test(plan.stdout)) throw new Refusal('not_started', said(plan));
     const url = await comment(number, instruction, signal);
     const run = await ports.run_rh([...dispatch, '--json'], signal);

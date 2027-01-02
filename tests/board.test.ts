@@ -2428,12 +2428,12 @@ test('board read observes every REST parent page and refuses an incomplete paren
   expect(() => readParent({ ...input, gh_runner: args => args.some(arg => arg.includes('/issues/1474/comments?'))
     ? { status: 1, stdout: '', stderr: 'HTTP 502' }
     : input.gh_runner!(args) })).toThrow(BoardCollectError);
-  // A coordinator claim on an older page is active until its release on the newest page.
+  // Old parent coordinator claims and releases are history, not dispatch inputs.
   const claim = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-01T09:00:00Z');
   const release = comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-02T22:30:00Z');
   const earlier = [claim, ...Array.from({ length: 20 }, (_, index) => comment('Batch progress',
     new Date(Date.parse(claim.createdAt) + (index + 1) * 1_000).toISOString()))];
-  const coordinator = async (released: boolean) => {
+  const planWithoutCoordinator = async (released: boolean) => {
     const { parent } = await readParent(replayInput(mergeReplay({ parent: (data) => { if (released) data.repository.issue.comments.nodes.push(release); } }, { comments: { older: [earlier] } })));
     const quota = {
       claude: { state: 'normal', remaining: 80, mode: 'normal' },
@@ -2443,9 +2443,11 @@ test('board read observes every REST parent page and refuses an incomplete paren
       google_ai_ultra: { state: 'unknown', remaining: null },
       gemini_app: { state: 'unknown', remaining: null },
     } as const;
-    return planDispatch({ seats: FIXED_SEATS, quota, terminals: [], parent }).coordinator;
+    return planDispatch({ seats: FIXED_SEATS, quota, terminals: [], parent });
   };
-  expect([await coordinator(false), await coordinator(true)]).toEqual([claim.url, null]);
+  const [active, retired] = await Promise.all([planWithoutCoordinator(false), planWithoutCoordinator(true)]);
+  expect(active).toEqual(retired);
+  expect(Object.hasOwn(active, 'coordinator')).toBe(false);
 });
 
 test('parseIssueRef reads <n> and <owner>/<repo>#<n> and refuses any other text (#4267)', () => {

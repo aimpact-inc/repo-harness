@@ -1,5 +1,5 @@
 import { isRecord } from '../../core/evidence/is-record';
-import { CLAIM_HEADER, field, issueClaim, protocolComments } from '../../core/board/source';
+import { CLAIM_HEADER, issueClaim, protocolComments } from '../../core/board/source';
 import type { PmWorkInput, PmDispatchClaimProof } from '../../core/board/mailbox';
 import { parseClosingReferences } from '../../core/publication/closing-references';
 import { newestComments, type GithubGet } from './github-read';
@@ -33,7 +33,7 @@ export async function verifyPmContinuation(options: {
     if(parsed.unsupported.length||parsed.references.length===0||parsed.references.length>40||parsed.references.some(ref=>!ref.startsWith(prefix)))return null;
     const issues=parsed.references.map(ref=>Number(ref.slice(prefix.length))).sort((a,b)=>a-b);
     if(!issues.includes(work.issue)||issues.some(number=>!Number.isSafeInteger(number)||number<=0))return null;
-    let expectedUnit:readonly number[]|null=null,coordinator:string|null=null;
+    let expectedUnit:readonly number[]|null=null;
     const claims:string[]=[];
     for(const number of issues){
       const item=await get([`repos/${github}/issues/${number}`,'--jq','{number,state,url:.html_url,parent_url:.parent_issue_url,pull_request:(.pull_request!=null)}'],signal);
@@ -47,15 +47,13 @@ export async function verifyPmContinuation(options: {
       if(JSON.stringify([...unit].sort((a,b)=>a-b))!==JSON.stringify(issues)||expectedUnit&&JSON.stringify(expectedUnit)!==JSON.stringify(unit))return null;
       expectedUnit=unit;
       const record=protocolComments(page,CLAIM_HEADER).find(each=>each.url===claim.url);
-      const owner=record?field(record.body,'Coordinator'):null;
-      if(!owner||coordinator!==null&&coordinator!==owner)return null;
-      coordinator=owner;
+      if(!record)return null;
       const claimPrefix=`https://github.com/${github}/issues/${number}#issuecomment-`;
       if(!claim.url.startsWith(claimPrefix)||!/^[1-9][0-9]*$/u.test(claim.url.slice(claimPrefix.length)))return null;
       // The earlier dispatch audit names the comment ID, not a mutable replacement body.
       const exact=await get([`repos/${github}/issues/comments/${claim.url.slice(claimPrefix.length)}`,
         '--jq','{url:.html_url,body,created_at,updated_at}'],signal);
-      if(!isRecord(exact)||exact.url!==claim.url||exact.body!==record!.body||exact.created_at!==record!.created_at
+      if(!isRecord(exact)||exact.url!==claim.url||exact.body!==record.body||exact.created_at!==record.created_at
         ||exact.updated_at!==exact.created_at)return null;
       claims.push(claim.url);
     }

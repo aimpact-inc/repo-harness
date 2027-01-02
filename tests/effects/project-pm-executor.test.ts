@@ -144,9 +144,9 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
             head:world.workHead,merged:false,head_sha:world.workHead,head_ref:'branch',head_repo_id:101,base_repo_id:101});
           if(route==='repos/example/pm/issues/7'&&argv.at(-1)==='{comments}')return ok({comments:1});
           if(route.startsWith('repos/example/pm/issues/7/comments'))return ok([{url:world.currentClaim,created_at:at,author_association:'OWNER',
-            body:`repo-harness issue claim\nRole: writer\nBranch: branch\nCoordinator: ${repo}/issues/40#issuecomment-2`}]);
+            body:`repo-harness issue claim\nRole: writer\nBranch: branch`}]);
           if(route.startsWith('repos/example/pm/issues/comments/'))return ok({url:world.currentClaim,created_at:at,updated_at:at,
-            body:`repo-harness issue claim\nRole: writer\nBranch: branch\nCoordinator: ${repo}/issues/40#issuecomment-2`});
+            body:`repo-harness issue claim\nRole: writer\nBranch: branch`});
           if(route==='repos/example/pm/issues/7')return ok({id:1007,body:'Issue body',labels:[],number:7,state:'open',pull_request:false,url:`${repo}/issues/7`,
             parent_url:'https://api.github.com/repos/example/pm/issues/40'});
         }
