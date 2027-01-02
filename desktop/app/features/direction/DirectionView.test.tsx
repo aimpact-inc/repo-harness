@@ -600,6 +600,12 @@ describe("Desktop direction board", () => {
     await app.press("id:fixture-waiting");
     await app.waitUntil(() => app.texts().join("\n").includes("Saved on this computer, not on GitHub yet"));
     expect(app.shows("id:direction-canvas-node-G")).toBe(true);
+    // A report without an answer goes out again only by a press.
+    await app.press("id:direction-choices-open");
+    await app.waitFor("id:direction-choice-goal-again");
+    expect(app.shows("id:direction-choice-goal-drop")).toBe(false);
+    await app.press("id:direction-choice-goal-again");
+    await app.waitUntil(() => !app.shows("id:direction-choices-open"));
   });
 
   test("the owner takes one of two versions, and words that cannot be public only leave", async () => {

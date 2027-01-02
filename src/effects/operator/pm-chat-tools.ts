@@ -319,6 +319,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
         );
         if (result.ok) {
           // The change is on the board of this machine. GitHub gets it now, or later by itself.
+          possible();
           const after = await context.store.read(context.repository_id, signal);
           const outcome = context.store.outcome(context.repository_id, result.id);
           const now = after.state === 'ready' ? boardLines(after.snapshot.issue.body) : result.text;
@@ -326,7 +327,6 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
             context.saw(now);
             return refuse('board_changed', `Somebody changed the same words on GitHub, and their words stand. Yours wait for the owner, who can choose them on the whiteboard page. To settle it yourself, change the words again. The board now:\n${now}`);
           }
-          possible();
           const report = outcome.state === 'sent' ? outcome.report : outcome.issue;
           // Words that somebody else changed in the meantime are new to this session.
           if (boardDifferences(result.text.replaceAll(reportToCome(report.replace(/#.*$/u, ''), result.id), report), now).length === 0) context.saw(now);

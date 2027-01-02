@@ -24,6 +24,8 @@ function github() {
   };
   const world = {
     board, offline: false, lose: null as 'POST' | 'PATCH' | null, open: 1, calls: [] as string[], same: 0,
+    /** Runs when GitHub gets a write and before it takes effect. `late`: no answer, and the write arrives when the test calls it. */
+    hold: null as ((method: string) => Promise<void>) | null, late: null as (() => void)[] | null, refuse: false,
     /** Somebody else edits the issue. */
     edit(name: string, from: string, to: string) {
       const own = board(name);
@@ -54,25 +56,33 @@ function github() {
       return { ok: true, stdout: `HTTP/2.0 200 OK\r\nEtag: ${tag}\r\n\r\n${JSON.stringify(Array.from({ length: world.open }, issue))}\n` };
     }
     const { body } = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as { body: string };
-    own.at += 1;
-    if (method === 'POST') own.comments.push(body);
-    else own.body = body;
+    if (world.refuse) return { ok: false, code: 'failed', stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{}' };
+    await world.hold?.(method);
+    const arrive = () => {
+      own.at += 1;
+      if (method === 'POST') own.comments.push(body);
+      else own.body = body;
+    };
+    if (world.late !== null) {
+      world.late.push(arrive);
+      return { ok: false, code: 'timeout' };
+    }
+    arrive();
     if (world.lose === method) return { ok: false, code: 'timeout' };
     return { ok: true, stdout: JSON.stringify(method === 'POST' ? { url: `${url}#issuecomment-${own.comments.length}` } : issue()) };
   };
   return { world, run };
 }
 
-function machine() {
+function machine(shared = github(), clock = { now: Date.UTC(2027, 0, 2) }) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'whiteboard-local-')));
   homes.push(home);
-  const { world, run } = github();
-  const clock = { now: Date.UTC(2027, 0, 2) };
+  const { world, run } = shared;
   /** A new process on the same machine. */
   const start = (options: Partial<Parameters<typeof createWhiteboardStore>[0]> = {}) => createWhiteboardStore({
     env: { ...process.env, REPO_HARNESS_HOME: home }, run_process: run, read_github: id => `owner/${id}`, now: () => new Date(clock.now), ...options,
   });
-  return { home, world, clock, start };
+  return { home, world, clock, start, shared };
 }
 
 const shown = (store: WhiteboardStore, id = 'a'): DirectionSnapshotV1 => {
@@ -143,9 +153,12 @@ test('changes without a network are on the page at once, survive a restart and g
   expect(onGithub(m.world).goal).toEqual({ sentence: 'Goal two.', source: 'https://github.com/owner/a/issues/41#issuecomment-3' });
   expect(m.world.board('owner/a').body).not.toContain('#rh-change-');
   expect(shown(second).local).toBeUndefined();
-  expect(second.waits('a')).toBe(false);
   expect(shown(second).issue.body).toBe(m.world.board('owner/a').body);
+  // It looks once more, when no other computer can still write an older text over it.
+  expect(second.waits('a')).toBe(true);
+  m.clock.now += 120_000;
   await second.read('a', signal());
+  expect(second.waits('a')).toBe(false);
   expect(comments).toHaveLength(3);
 });
 
@@ -288,4 +301,132 @@ test('a file that cannot be read is put aside and not written over', async () =>
   expect(shown(store).issue.body).toBe(BOARD_TEXT);
   const [aside] = readdirSync(folder).filter(name => name.includes('broken'));
   expect(readFileSync(join(folder, aside!), 'utf8')).toBe('{"protocol":1');
+});
+
+/** Two computers that both read the board before either of them writes it. */
+async function atOnce(first: (store: WhiteboardStore) => Promise<unknown>, second: (store: WhiteboardStore) => Promise<unknown>) {
+  const a = machine();
+  const b = machine(a.shared, a.clock);
+  const [one, two] = [a.start(), b.start()];
+  await one.read('a', signal());
+  await two.read('a', signal());
+  await first(one);
+  await second(two);
+  const both = Promise.withResolvers<void>();
+  let waiting = 0;
+  a.world.hold = async (method) => {
+    if (method !== 'PATCH') return;
+    waiting += 1;
+    if (waiting === 2) both.resolve();
+    await both.promise;
+  };
+  await Promise.all([one.read('a', signal()), two.read('a', signal())]);
+  a.world.hold = null;
+  return { ...a, one, two, next: async (ms: number) => { a.clock.now += ms; await one.read('a', signal()); await two.read('a', signal()); } };
+}
+
+test('two computers that write at the same moment both keep their changes', async () => {
+  const w = await atOnce(store => setGoal(store, 'From one.'), store => edit(store, 'queues notices', 'holds notices'));
+  // GitHub has only the later write now, and each computer still watches over its own.
+  const now = w.world.board('owner/a').body;
+  expect([now.includes('From one.'), now.includes('holds notices')].filter(Boolean)).toHaveLength(1);
+  expect([w.one.waits('a'), w.two.waits('a')]).toEqual([true, true]);
+  await w.next(30_000);
+  await w.next(30_000);
+  expect(onGithub(w.world).goal.sentence).toBe('From one.');
+  expect(w.world.board('owner/a').body).toContain('holds notices');
+  // The report of a change that went back on the board is the one that it had.
+  expect(w.world.board('owner/a').comments).toHaveLength(2);
+  await w.next(120_000);
+  await w.next(120_000);
+  for (const store of [w.one, w.two]) {
+    expect(store.waits('a')).toBe(false);
+    expect(shown(store).local).toBeUndefined();
+    expect(goalOf(store)).toBe('From one.');
+  }
+});
+
+test('two computers that change the same words at the same moment: the one that lost shows both to its owner', async () => {
+  const w = await atOnce(store => setGoal(store, 'From one.'), store => setGoal(store, 'From two.'));
+  await w.next(30_000);
+  const goal = onGithub(w.world).goal.sentence;
+  const lost = goal === 'From one.' ? w.two : w.one;
+  expect(shown(lost).local?.choices.map(({ kind, unit, mine, theirs }) => [kind, unit, mine?.text, theirs?.text]))
+    .toEqual([['both_changed', 'goal', goal === 'From one.' ? 'From two.' : 'From one.', goal]]);
+});
+
+test('the owner can change the same words again at once, also back to the ones before', async () => {
+  const m = machine();
+  const store = m.start();
+  await store.read('a', signal());
+  const before = goalOf(store);
+  for (const goal of ['Second.', before, 'Third.', before]) {
+    await setGoal(store, goal);
+    await store.read('a', signal());
+    m.clock.now += 1_000;
+    await store.read('a', signal());
+    expect(onGithub(m.world).goal.sentence).toBe(goal);
+    expect(shown(store).local).toBeUndefined();
+  }
+  expect(m.world.board('owner/a').comments).toHaveLength(4);
+});
+
+test('a later undo on GitHub stands', async () => {
+  const m = machine();
+  const store = m.start();
+  await store.read('a', signal());
+  await edit(store, 'queues notices', 'holds notices');
+  await store.read('a', signal());
+  m.clock.now += 120_000;
+  await store.read('a', signal());
+  expect(store.waits('a')).toBe(false);
+  m.world.edit('owner/a', 'holds notices', 'queues notices');
+  await store.read('a', signal());
+  expect(m.world.board('owner/a').body).toContain('queues notices');
+  expect(shown(store).local).toBeUndefined();
+});
+
+test('the confirmed board is the one on GitHub, not the one that still waits here', async () => {
+  const m = machine();
+  const store = m.start();
+  await store.read('a', signal());
+  await setGoal(store, 'Only here.');
+  m.world.refuse = true;
+  const confirmed = await store.confirmed('a', signal());
+  expect(confirmed.state === 'ready' && confirmed.snapshot.issue.body).toBe(m.world.board('owner/a').body);
+  expect(confirmed.state === 'ready' && confirmed.snapshot.local).toBeUndefined();
+  expect(goalOf(store)).toBe('Only here.');
+  expect(shown(store).local).toEqual({ waiting: 1, choices: [] });
+  // GitHub said no, so the same report can go out again.
+  m.world.refuse = false;
+  await store.read('a', signal());
+  expect(m.world.board('owner/a').comments).toHaveLength(1);
+  expect(onGithub(m.world).goal.sentence).toBe('Only here.');
+});
+
+test('a report without an answer is never sent again by itself, also when it arrives late', async () => {
+  for (const again of [false, true]) {
+    const m = machine();
+    const store = m.start();
+    await store.read('a', signal());
+    await setGoal(store, 'One goal.');
+    m.world.late = [];
+    await store.read('a', signal());
+    const [arrive] = m.world.late;
+    m.world.late = null;
+    for (const wait of [61_000, 300_000, 3_600_000]) {
+      m.clock.now += wait;
+      await store.read('a', signal());
+      expect(m.world.calls.filter(call => call.startsWith('POST'))).toHaveLength(1);
+    }
+    const { waiting, choices } = shown(store).local!;
+    expect([waiting, choices.map(({ kind, unit, mine }) => [kind, unit, mine?.text])]).toEqual([1, [['not_answered', 'goal', 'One goal.']]]);
+    expect(goalOf(store)).toBe('One goal.');
+    if (again) expect(await store.choose('a', { choice: choices[0]!.id, keep: 'mine' })).toBe(true);
+    else arrive!();
+    await store.read('a', signal());
+    expect(m.world.board('owner/a').comments).toHaveLength(1);
+    expect(onGithub(m.world).goal.sentence).toBe('One goal.');
+    expect(shown(store).local).toBeUndefined();
+  }
 });

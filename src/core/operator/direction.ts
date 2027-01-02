@@ -34,9 +34,10 @@ export interface DirectionIssue {
 
 /**
  * `both_changed`: GitHub and this machine changed the same thing. `not_public`: the words hold something that must not be
- * public. `not_fit`: the board on GitHub has no place for them any more.
+ * public. `not_fit`: the board on GitHub has no place for them any more. `not_answered`: they are on the board here, and
+ * GitHub did not say whether it has their report; the owner can only send it again.
  */
-export const DIRECTION_LOCAL_CHOICE_KINDS = ['both_changed', 'not_public', 'not_fit'] as const;
+export const DIRECTION_LOCAL_CHOICE_KINDS = ['both_changed', 'not_public', 'not_fit', 'not_answered'] as const;
 
 /** Words of this machine that are not on the board. The owner keeps them or lets them go. */
 export interface DirectionChoiceV1 {

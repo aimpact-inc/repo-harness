@@ -1,8 +1,9 @@
 // The one writer of a whiteboard in the operator and the Supervisor. A change goes into the file of this machine and is on the
 // board at once. Sending it to GitHub is a step of its own, which can stop at any point and goes on with the next call: first
 // the report comment, then the text of the issue. It reads GitHub again directly before it writes, so it never writes over a
-// text that it has not merged. GitHub has no conditional edit, so a change that somebody else makes on GitHub in the second
-// between the last read and the edit is lost.
+// text that it has not merged. GitHub has no conditional edit, so two computers can still write at the same moment. Each one
+// keeps what it sent until a later read shows that it stayed, and puts it back when an older text went over it. An edit in
+// the browser in that same moment has no such keeper: GitHub has it only in the edit history of the issue.
 
 import { randomUUID } from 'node:crypto';
 
@@ -12,14 +13,14 @@ import { isPrivateBoardText } from '../../core/security/public-board-text';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
 import {
-  addChange, boardLines, chosenText, firstBoard, isSettled, localSnapshot, localText, reportToCome, WHITEBOARD_PM, withIssue, withoutFirst, withReport,
+  addChange, boardLines, chosenText, firstBoard, isSettled, localSnapshot, localText, reportToCome, sharedSnapshot, WHITEBOARD_PM, withIssue, withoutFirst, withoutSettled, withReport,
   type GoalFollowUp, type LocalBoardV1, type LocalChange,
 } from '../../core/operator/whiteboard-local';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
 import { ghChildEnv, GH_TIMEOUT_MS, readBoardIssue, type DirectionRepositoryCache } from './direction-collector';
-import { createGithubWrite } from './github-write';
+import { createGithubSubmit } from './github-write';
 import { createWhiteboardFile } from './whiteboard-file';
 
 export { boardLines, WHITEBOARD_PM };
@@ -43,7 +44,7 @@ export interface WhiteboardStore {
   readonly open: (repositoryId: string, signal: AbortSignal) => Promise<DirectionRepositoryCache>;
   /** Exchanges the changes with GitHub, then gives the board of this machine, also when GitHub did not answer. */
   readonly read: (repositoryId: string, signal: AbortSignal) => Promise<DirectionRepositoryCache>;
-  /** The same, but without an answer of GitHub the board is unavailable. */
+  /** The board that GitHub has now, without the changes that still wait here. Without an answer of GitHub it is unavailable. */
   readonly confirmed: (repositoryId: string, signal: AbortSignal) => Promise<DirectionRepositoryCache>;
   /**
    * Puts a change on the board of this machine. `draft` gets the address that stands for the report and returns the changed
@@ -75,8 +76,8 @@ const COMMENT_MAX_CHARS = 65_536;
 const PART_MAX_CHARS = 20_000;
 /** Another exchange takes a few calls to GitHub. */
 const SEND_WAIT_MS = 60_000;
-/** A comment whose answer was lost can still arrive for this long, so it is not sent again earlier. */
-const REPORT_SETTLE_MS = 60_000;
+/** After this long without an answer and without the comment, the owner is asked. It is never sent again by itself. */
+const REPORT_ASK_MS = 5 * 60_000;
 /** The PM has a day to take a changed goal. Later the next message brings the board anyway. */
 const FOLLOW_UP_MS = 24 * 60 * 60_000;
 const COMMENT_PAGES = 20;
@@ -99,7 +100,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
   const run = options.run_process ?? runDevActivityProcess;
   const now = options.now ?? (() => new Date());
   const file = createWhiteboardFile(env);
-  const write = createGithubWrite({ env, run });
+  const submit = createGithubSubmit({ env, run });
   const closing = new AbortController();
   const running = new Map<string, Promise<DirectionUnavailableReason | null>>();
   const context = () => ({ now: now(), new_id: () => randomUUID() });
@@ -112,9 +113,11 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
   };
 
   /** `gh` prints the text of a jq string without quotes, so each filter here selects an object. */
-  const comment = async (board: LocalBoardV1, github: string, body: string, signal: AbortSignal): Promise<string | null> => {
-    const answer = await write('POST', `repos/${github}/issues/${board.issue.number}/comments`, { body }, '{url: .html_url}', signal);
-    return isRecord(answer) && typeof answer.url === 'string' && answer.url.startsWith(`${board.issue.url}#issuecomment-`) ? answer.url : null;
+  const comment = async (board: LocalBoardV1, github: string, body: string, signal: AbortSignal): Promise<{ readonly url: string } | 'refused' | 'unknown'> => {
+    const sent = await submit('POST', `repos/${github}/issues/${board.issue.number}/comments`, { body }, '{url: .html_url}', signal);
+    if (sent.state !== 'done') return sent.state;
+    const answer = sent.value;
+    return isRecord(answer) && typeof answer.url === 'string' && answer.url.startsWith(`${board.issue.url}#issuecomment-`) ? { url: answer.url } : 'unknown';
   };
 
   /** The report with this marker; null when GitHub has none, undefined when that cannot be read. */
@@ -136,19 +139,23 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
 
   /** Posts the report of the oldest change, or finds the one that GitHub has already. False when it has to wait. */
   const report = async (board: LocalBoardV1, github: string, change: LocalChange, text: string, signal: AbortSignal): Promise<boolean> => {
-    let url: string | null = null;
+    const mark = (fields: Partial<LocalChange>) =>
+      file.update(github, held => held && { ...held, pending: held.pending.map(each => (each.id === change.id ? { ...each, ...fields } : each)) });
+    let url: string;
     if (change.posted_at !== null) {
+      // Not there now is no proof that it will not come, so this only looks for it.
       const found = await findReport(board, github, change, signal);
-      if (found === undefined || (found === null && now().getTime() - Date.parse(change.posted_at) < REPORT_SETTLE_MS)) return false;
+      if (found === null && !change.unanswered && now().getTime() - Date.parse(change.posted_at) >= REPORT_ASK_MS) await mark({ unanswered: true });
+      if (typeof found !== 'string') return false;
       url = found;
+    } else {
+      // The file says so first, so a stop after this line leaves a report to look for and not one to send.
+      await mark({ posted_at: now().toISOString() });
+      const answer = await comment(board, github, `${text}\n\n${markerLine(change.marker)}`, signal);
+      if (answer === 'refused') await mark({ posted_at: null });
+      if (typeof answer === 'string') return false;
+      url = answer.url;
     }
-    if (url === null) {
-      // The file says so first. If the answer is lost, the next call looks for the comment and does not post it twice.
-      const posted_at = now().toISOString();
-      await file.update(github, held => held && { ...held, pending: held.pending.map(each => (each.id === change.id ? { ...each, posted_at } : each)) });
-      url = await comment(board, github, `${text}\n\n${markerLine(change.marker)}`, signal);
-    }
-    if (url === null) return false;
     const own = url;
     await file.update(github, held => held && withReport(held, change.id, own));
     return true;
@@ -166,14 +173,15 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
           if (reason === 'board_missing' || reason === 'board_ambiguous') await file.update(github, held => held && { ...held, gone: reason, etag: null, collected_at: at });
           return reason;
         }
-        await file.update(github, held => read.state === 'same' ? held && { ...held, collected_at: at }
+        await file.update(github, held => read.state === 'same' ? held && withoutSettled({ ...held, collected_at: at }, now())
           : held === null ? firstBoard(read.issue, at, read.etag) : withIssue(held, read.issue, read.etag, context()));
       }
       fresh = false;
       const board = file.read(github);
       if (board === null) return 'direction_invalid';
       for (const url of board.withdrawn) {
-        if (await comment(board, github, `The change in ${url} did not go on the whiteboard.`, signal) === null) break;
+        // A note whose answer was lost is not sent again: the owner has the words in any case.
+        if (await comment(board, github, `The change in ${url} did not go on the whiteboard.`, signal) === 'refused') break;
         await file.update(github, held => held && { ...held, withdrawn: held.withdrawn.filter(each => each !== url) });
       }
       const change = board.pending[0];
@@ -189,9 +197,9 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
       // One try for each change in an exchange. After a lost answer the read above says whether GitHub has it.
       if (edited.has(change.id)) break;
       edited.add(change.id);
-      const answer = await write('PATCH', `repos/${github}/issues/${board.issue.number}`, { body: change.after }, '{number, title, url: .html_url, updated_at, body: (.body // "")}', signal);
+      const answer = await submit('PATCH', `repos/${github}/issues/${board.issue.number}`, { body: change.after }, '{number, title, url: .html_url, updated_at, body: (.body // "")}', signal);
       try {
-        const issue = decodeDirectionIssue(answer);
+        const issue = decodeDirectionIssue(answer.state === 'done' ? answer.value : null);
         await file.update(github, held => held && withIssue(held, issue, null, context()));
         fresh = true;
       } catch { /* the next read says what GitHub has */ }
@@ -239,7 +247,11 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     read: async (id: string, signal: AbortSignal) => after(id, await sync(id, signal)),
     confirmed: async (id: string, signal: AbortSignal) => {
       const reason = await sync(id, signal);
-      return reason === null ? after(id, null) : { state: 'unavailable', reason };
+      if (reason !== null) return { state: 'unavailable', reason };
+      const { github } = nameOf(id);
+      const board = github === undefined ? null : file.read(github);
+      if (board === null) return { state: 'unavailable', reason: 'direction_pending' };
+      return board.gone === null ? { state: 'ready', snapshot: sharedSnapshot(board, id) } : { state: 'unavailable', reason: board.gone };
     },
     async change(id, seen, draft, reason, { goal = false } = {}) {
       const name = nameOf(id);
@@ -259,7 +271,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
         const changeId = randomUUID();
         const stand = reportToCome(board.issue.url, changeId);
         const after = finishBoard(before, draft(stand), { pm: WHITEBOARD_PM, checked: now(), report: stand });
-        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, goal };
+        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, unanswered: false, again: 0, goal };
         const { report: words, fault } = publicReport({ ...board, issue: { ...board.issue, body: before } }, change);
         if (words === null || fault === 'private') {
           result = { ok: false, code: words === null ? 'same' : 'private' };
@@ -277,6 +289,10 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
       if (github === undefined) return false;
       let found = false;
       await file.update(github, (board) => {
+        if (board?.pending[0]?.id === choiceId && board.pending[0].unanswered && keep === 'mine') {
+          found = true;
+          return { ...board, pending: board.pending.map((each, at) => (at === 0 ? { ...each, posted_at: null, unanswered: false } : each)) };
+        }
         const choice = board?.choices.find(each => each.id === choiceId);
         if (!board || choice === undefined) return null;
         found = true;
@@ -288,7 +304,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
         const stand = reportToCome(board.issue.url, changeId);
         const after = finishBoard(before, chosenText(board, choice, changeId), { pm: WHITEBOARD_PM, checked: now(), report: stand });
         const reason: BoardReason = { why: 'Two versions of this existed, and the owner chose this one.', decided_by: 'owner', affects: 'nothing' };
-        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, goal: choice.key === 'goal' };
+        const change: LocalChange = { id: changeId, at: now().toISOString(), reason, after, marker: randomUUID(), posted_at: null, report: null, unanswered: false, again: 0, goal: choice.key === 'goal' };
         return publicReport({ ...board, issue: { ...board.issue, body: before } }, change).report === null ? rest : addChange(rest, change);
       });
       return found;

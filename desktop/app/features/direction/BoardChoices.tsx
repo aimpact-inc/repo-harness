@@ -10,6 +10,12 @@ const UNITS: Readonly<Record<string, OperatorMessageKey>> = {
   now: "direction.now",
 };
 
+/** Why words have no second version to take. */
+const ONE_SIDED: Readonly<Record<string, OperatorMessageKey>> = {
+  not_public: "direction.choice.private",
+  not_answered: "direction.choice.unanswered",
+};
+
 const nameOf = ({ unit, mine, theirs }: DirectionChoiceV1): string => {
   const words = theirs ?? mine;
   return UNITS[unit] !== undefined ? t(UNITS[unit]!) : [words?.id, words?.title].filter(Boolean).join(" ") || t("direction.canvas");
@@ -78,8 +84,13 @@ export function BoardChoices(props: {
                 else={
                   <View class="items-start gap-2">
                     <Text class="text-sm text-foreground">{choice().mine?.text ?? t("direction.choice.removed")}</Text>
-                    <Text class="text-xs text-warning-text">{t(choice().kind === "not_public" ? "direction.choice.private" : "direction.choice.noPlace")}</Text>
-                    <Button testID={`direction-choice-${choice().unit}-drop`} size="sm" variant="outline" disabled={busy()} onPress={() => void choose(choice().id, "theirs")}>{t("direction.choice.drop")}</Button>
+                    <Text class="text-xs text-warning-text">{t(ONE_SIDED[choice().kind] ?? "direction.choice.noPlace")}</Text>
+                    <If
+                      when={choice().kind === "not_answered"}
+                      else={<Button testID={`direction-choice-${choice().unit}-drop`} size="sm" variant="outline" disabled={busy()} onPress={() => void choose(choice().id, "theirs")}>{t("direction.choice.drop")}</Button>}
+                    >
+                      <Button testID={`direction-choice-${choice().unit}-again`} size="sm" variant="outline" disabled={busy()} onPress={() => void choose(choice().id, "mine")}>{t("direction.choice.again")}</Button>
+                    </If>
                   </View>
                 }
               >

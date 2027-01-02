@@ -13,6 +13,9 @@ import { changedUnits, mergeBoards, placeUnit, unitText, unitWords, type BoardCl
 export const WHITEBOARD_PM = 'PM chat (rh app)';
 export const LOCAL_BOARD_KIND = 'whiteboard_local' as const;
 const LANDED_KEPT = 20;
+/** A writer reads the board directly before it writes, and a call to GitHub ends after 30 s. */
+export const SENT_SETTLE_MS = 90_000;
+const MAX_AGAIN = 2;
 
 /** GitHub's web editor writes CRLF, and blank lines at the end say nothing. */
 export const boardLines = (text: string) => `${text.replace(/\r\n?/gu, '\n').trimEnd()}\n`;
@@ -28,8 +31,25 @@ export interface LocalChange {
   /** When the report was sent the last time; null before the first. */
   readonly posted_at: string | null;
   readonly report: string | null;
+  /** GitHub did not say whether it has the report, and does not show it. Only the owner sends it again. */
+  readonly unanswered: boolean;
+  /** How often it went on the board again after another computer wrote over it. */
+  readonly again: number;
   /** The owner changed the goal, and the PM compares the entries with it once GitHub has it. */
   readonly goal: boolean;
+}
+
+/**
+ * A change that GitHub took, until a later read shows that it stayed. GitHub has no conditional edit: another computer that
+ * read the board just before can write its older text over it.
+ */
+export interface SentChange {
+  readonly change: LocalChange;
+  /** What it changed: the words of this machine, and the ones before them. */
+  readonly units: readonly (BoardClash & { readonly before: string | null })[];
+  readonly at: string;
+  /** GitHub's own time of the write. */
+  readonly updated_at: string;
 }
 
 /** One unit of a change that is not on the board, in the words of this machine. */
@@ -58,6 +78,7 @@ export interface LocalBoardV1 {
   readonly gone: 'board_missing' | 'board_ambiguous' | null;
   readonly pending: readonly LocalChange[];
   readonly choices: readonly LocalChoice[];
+  readonly sent: readonly SentChange[];
   /** The last changes that GitHub has, with their reports. */
   readonly landed: readonly { readonly id: string; readonly report: string }[];
   readonly follow_up: GoalFollowUp | null;
@@ -71,15 +92,17 @@ export const reportToCome = (issueUrl: string, changeId: string) => `${issueUrl}
 export const localText = (board: LocalBoardV1): string => board.pending.at(-1)?.after ?? boardLines(board.issue.body);
 
 export const firstBoard = (issue: DirectionIssue, collected_at: string, etag: string | null): LocalBoardV1 =>
-  ({ protocol: 1, kind: LOCAL_BOARD_KIND, etag, collected_at, issue, gone: null, pending: [], choices: [], landed: [], follow_up: null, withdrawn: [] });
+  ({ protocol: 1, kind: LOCAL_BOARD_KIND, etag, collected_at, issue, gone: null, pending: [], choices: [], sent: [], landed: [], follow_up: null, withdrawn: [] });
 
 /** Nothing waits for GitHub, the PM or a comment. */
-export const isSettled = (board: LocalBoardV1) => board.pending.length === 0 && board.follow_up === null && board.withdrawn.length === 0;
+export const isSettled = (board: LocalBoardV1) => board.pending.length === 0 && board.sent.length === 0 && board.follow_up === null && board.withdrawn.length === 0;
 
 const withChoices = (choices: readonly LocalChoice[], clashes: readonly BoardClash[], kind: LocalChoice['kind'], id: () => string): LocalChoice[] => {
   const keys = new Set(clashes.map(({ key }) => key));
   return [...choices.filter((each) => each.kind !== kind || !keys.has(each.key)), ...clashes.map((clash) => ({ ...clash, id: id(), kind }))];
 };
+
+const asClash = ({ key, section, mine }: BoardClash): BoardClash => ({ key, section, mine });
 
 /** A new change. The writer saw both sides of a choice that it changes, so the choice is made. */
 export function addChange(board: LocalBoardV1, change: LocalChange): LocalBoardV1 {
@@ -96,6 +119,10 @@ export function withReport(board: LocalBoardV1, changeId: string, report: string
     choices: board.choices.map((each) => ({ ...each, mine: each.mine?.replaceAll(stand, report) ?? null })),
   };
 }
+
+/** Changes that are still there after a writer with an older text would be done. Call it only when GitHub has the same text. */
+export const withoutSettled = (board: LocalBoardV1, now: Date): LocalBoardV1 =>
+  ({ ...board, sent: board.sent.filter((each) => now.getTime() - Date.parse(each.at) < SENT_SETTLE_MS) });
 
 export interface RebaseContext {
   readonly now: Date;
@@ -114,12 +141,39 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
   const pending: LocalChange[] = [];
   const landed = [...board.landed];
   const withdrawn = [...board.withdrawn];
+  let sent: SentChange[] = [];
+  for (const each of issue.number === board.issue.number ? board.sent : []) {
+    const { change, units } = each;
+    const near = Date.parse(issue.updated_at) - Date.parse(each.updated_at) <= SENT_SETTLE_MS;
+    // A newer change of this machine that says what GitHub has now is the reason itself.
+    const own = (key: string) => board.pending.some(({ after }) => unitText(after, key) === unitText(text, key) && unitText(boardLines(board.issue.body), key) !== unitText(after, key));
+    const gone = units.filter(({ key, mine }) => unitText(text, key) !== mine && !own(key));
+    const back = gone.filter(({ key, before }) => unitText(text, key) === before);
+    const other = gone.filter((unit) => !back.includes(unit));
+    // A later edit of the same words is no loss. One in the same moment can come from a writer that did not see these.
+    const clashes = near ? other : [];
+    if (back.length > 0 && near && change.again < MAX_AGAIN) {
+      // Exactly the words before this change, directly after it: an older text went over it.
+      try {
+        const after = finishBoard(text, back.reduce(placeUnit, text), { pm: WHITEBOARD_PM, checked: now, report: change.report! });
+        pending.push({ ...change, after, again: change.again + 1 });
+        text = after;
+      } catch (error) {
+        if (!(error instanceof BoardEditError)) throw error;
+        choices = withChoices(choices, back.map(asClash), 'not_fit', new_id);
+      }
+    } else clashes.push(...back);
+    choices = withChoices(choices, clashes.map(asClash), 'both_changed', new_id);
+    const kept = units.filter((unit) => !gone.includes(unit));
+    if (kept.length > 0 && now.getTime() - Date.parse(each.at) < SENT_SETTLE_MS) sent.push({ ...each, units: kept });
+  }
   for (const change of board.pending) {
     if (old === text) {
       pending.push(change);
       old = text = change.after;
       continue;
     }
+    const before = old;
     const merged = mergeBoards(old, change.after, text);
     old = change.after;
     choices = withChoices(choices, merged.clashes, 'both_changed', new_id);
@@ -127,6 +181,11 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
     if (!left && merged.clashes.length === 0) {
       // GitHub says all of it. Without a report somebody else wrote the same words.
       if (change.report === null) continue;
+      const units = changedUnits(before, change.after).map((unit) => ({ ...unit, before: unitText(before, unit.key) }));
+      // The words of the newer change are the ones that have to stay.
+      sent = sent.map((each) => ({ ...each, units: each.units.filter(({ key }) => !units.some((unit) => unit.key === key)) })).filter((each) => each.units.length > 0);
+      sent.push({ change, units, at: collected_at, updated_at: issue.updated_at });
+      if (change.again > 0) continue;
       landed.push({ id: change.id, report: change.report });
       if (change.goal) {
         follow_up = { id: change.id, at: collected_at, board_issue: issue.number, report: change.report, goal_sha256: goalFingerprint(readBoardText(text).goal.sentence) };
@@ -142,7 +201,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
     const report = again ? null : change.report;
     try {
       const after = finishBoard(text, draft, { pm: WHITEBOARD_PM, checked: now, report: report ?? stand });
-      pending.push({ ...change, after, report, ...(again ? { marker: new_id(), posted_at: null } : {}) });
+      pending.push({ ...change, after, report, ...(again ? { marker: new_id(), posted_at: null, unanswered: false } : {}) });
       text = after;
     } catch (error) {
       if (!(error instanceof BoardEditError)) throw error;
@@ -152,7 +211,7 @@ export function withIssue(board: LocalBoardV1, issue: DirectionIssue, etag: stri
   }
   // A choice between two equal texts is none.
   const open = choices.filter((each) => each.kind !== 'both_changed' || unitText(text, each.key) !== each.mine);
-  return { ...board, etag, collected_at, issue, gone: null, pending, choices: open, landed: landed.slice(-LANDED_KEPT), follow_up, withdrawn };
+  return { ...board, etag, collected_at, issue, gone: null, pending, choices: open, sent, landed: landed.slice(-LANDED_KEPT), follow_up, withdrawn };
 }
 
 /** Takes the oldest change off the board, because GitHub cannot have it. The owner still sees its words. */
@@ -191,6 +250,9 @@ export function chosenText(board: LocalBoardV1, choice: LocalChoice, changeId: s
   return placeUnit(localText(board), { ...choice, mine });
 }
 
+/** What GitHub has, without the changes that wait here. */
+export const sharedSnapshot = (board: LocalBoardV1, repositoryId: string): DirectionSnapshotV1 => localSnapshot({ ...board, pending: [], choices: [] }, repositoryId);
+
 /** What the page and the PM read. */
 export function localSnapshot(board: LocalBoardV1, repositoryId: string): DirectionSnapshotV1 {
   const text = localText(board);
@@ -202,6 +264,11 @@ export function localSnapshot(board: LocalBoardV1, repositoryId: string): Direct
       mine: choice.mine === null ? null : unitWords(choice.key, choice.mine), theirs: other === null ? null : unitWords(choice.key, other),
     };
   });
+  const [first] = board.pending;
+  if (first?.unanswered) {
+    const [unit] = changedUnits(boardLines(board.issue.body), first.after);
+    if (unit !== undefined) choices.push({ id: first.id, kind: 'not_answered', unit: unit.key.replace(/:.*$/u, ''), mine: unit.mine === null ? null : unitWords(unit.key, unit.mine), theirs: null });
+  }
   return {
     protocol: 1, kind: OPERATOR_DIRECTION_KIND, repository_id: repositoryId, collected_at: board.collected_at,
     issue: last === undefined ? board.issue : { ...board.issue, body: text, updated_at: last.at },
@@ -210,32 +277,47 @@ export function localSnapshot(board: LocalBoardV1, repositoryId: string): Direct
 }
 
 const fail = (what: string): never => { throw new Error(`local whiteboard invalid: ${what}`); };
-const { obj, array, match, oneOf, nullable, bool } = decodeReaders(fail);
+const { obj, array, match, oneOf, nullable, bool, count } = decodeReaders(fail);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u;
 const REPORT = /^https:\/\/github\.com\/[^\s#]+\/issues\/\d+#issuecomment-\d+$/u;
 const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : fail(what));
 
+function decodeChange(value: unknown): void {
+  const change = obj(value, ['id', 'at', 'reason', 'after', 'marker', 'posted_at', 'report', 'unanswered', 'again', 'goal'], 'change');
+  match(change.id, UUID, 'change id');
+  match(change.marker, UUID, 'marker');
+  match(change.at, TIME, 'at');
+  nullable(change.posted_at, (at) => match(at, TIME, 'posted_at'));
+  nullable(change.report, (url) => match(url, REPORT, 'report'));
+  bool(change.goal, 'goal');
+  bool(change.unanswered, 'unanswered');
+  count(change.again, 'again');
+  text(change.after, 'after');
+  const reason = obj(change.reason, ['why', 'decided_by', 'affects'], 'reason');
+  text(reason.why, 'why');
+  text(reason.affects, 'affects');
+  oneOf(reason.decided_by, ['owner', 'pm'], 'decided_by');
+}
+
 export function decodeLocalBoard(value: unknown): LocalBoardV1 {
-  const board = obj(value, ['protocol', 'kind', 'etag', 'collected_at', 'issue', 'gone', 'pending', 'choices', 'landed', 'follow_up', 'withdrawn'], 'board');
+  const board = obj(value, ['protocol', 'kind', 'etag', 'collected_at', 'issue', 'gone', 'pending', 'choices', 'sent', 'landed', 'follow_up', 'withdrawn'], 'board');
   if (board.protocol !== 1 || board.kind !== LOCAL_BOARD_KIND) fail('protocol');
   nullable(board.etag, (tag) => text(tag, 'etag'));
   match(board.collected_at, TIME, 'collected_at');
   decodeDirectionIssue(board.issue);
   nullable(board.gone, (gone) => oneOf(gone, ['board_missing', 'board_ambiguous'], 'gone'));
-  for (const each of array(board.pending, 'pending')) {
-    const change = obj(each, ['id', 'at', 'reason', 'after', 'marker', 'posted_at', 'report', 'goal'], 'change');
-    match(change.id, UUID, 'change id');
-    match(change.marker, UUID, 'marker');
-    match(change.at, TIME, 'at');
-    nullable(change.posted_at, (at) => match(at, TIME, 'posted_at'));
-    nullable(change.report, (url) => match(url, REPORT, 'report'));
-    bool(change.goal, 'goal');
-    text(change.after, 'after');
-    const reason = obj(change.reason, ['why', 'decided_by', 'affects'], 'reason');
-    text(reason.why, 'why');
-    text(reason.affects, 'affects');
-    oneOf(reason.decided_by, ['owner', 'pm'], 'decided_by');
+  array(board.pending, 'pending').forEach(decodeChange);
+  for (const each of array(board.sent, 'sent')) {
+    const sent = obj(each, ['change', 'units', 'at', 'updated_at'], 'sent change');
+    decodeChange(sent.change);
+    match(sent.at, TIME, 'sent at');
+    match(sent.updated_at, TIME, 'sent updated_at');
+    for (const value of array(sent.units, 'units')) {
+      const unit = obj(value, ['key', 'section', 'mine', 'before'], 'unit');
+      text(unit.key, 'unit key');
+      for (const words of [unit.section, unit.mine, unit.before]) nullable(words, (own) => text(own, 'unit words'));
+    }
   }
   for (const each of array(board.choices, 'choices')) {
     const choice = obj(each, ['id', 'kind', 'key', 'section', 'mine'], 'choice');

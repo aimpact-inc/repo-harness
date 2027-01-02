@@ -35,6 +35,8 @@ const choices = signal<readonly DirectionChoiceV1[]>([
     theirs: { id: "P14", title: "Manual trial", text: "The contract can be tested without live push.", standing: "assumed", parent: "M2" } },
   { id: "8b0f1c1e-1c3e-4a7a-9a53-1b2c3d4e5f62", kind: "not_public", unit: "order", mine: { ...GOAL_HERE, text: "Ask someone@example.com first." }, theirs: null },
 ]);
+const UNANSWERED: DirectionChoiceV1 = { id: "8b0f1c1e-1c3e-4a7a-9a53-1b2c3d4e5f63", kind: "not_answered", unit: "goal", mine: GOAL_HERE, theirs: null };
+const unanswered = signal(true);
 const chosen = signal("");
 
 const live = signal(BOARD_TEXT);
@@ -72,8 +74,9 @@ mount(() => (
           entry={entry()}
           onEntry={(id) => entry.set(id)}
           read={async (_origin, repositoryId) => repositoryId === "choices" ? board(live(), choices().length === 0 ? {} : { local: { waiting: 0, choices: choices() } })
-            : repositoryId === "waiting" ? board(live(), { local: { waiting: 1, choices: [] } }) : reads[repositoryId] ?? board(live())}
+            : repositoryId === "waiting" ? board(live(), { local: { waiting: 1, choices: unanswered() ? [UNANSWERED] : [] } }) : reads[repositoryId] ?? board(live())}
           choose={async (_repositoryId, { choice, keep }) => {
+            if (choice === UNANSWERED.id) unanswered.set(false);
             choices.set(choices().filter(({ id }) => id !== choice));
             chosen.set(`${choice.slice(-2)} ${keep}`);
             return true;
