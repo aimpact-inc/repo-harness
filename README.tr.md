@@ -110,6 +110,10 @@ Sürümler, canlı ortama dağıtımlar, parolalar ve anahtarlar sizde kalır. A
 | **Codex** | Evet | Evet | Kullanıcı düzeyinde hook ve skill’ler. Hook’ları `/hooks` ile onaylayın |
 | **Antigravity** | Evet | Yedek olarak | `rh install --target antigravity` sonrasında kullanıcı düzeyinde hook ve skill’ler |
 | **Pi** | Evet | Evet | Pi için Repo Harness paketi |
+| **DeepSeek Harness** | Yakında | – | Henüz bağlı değil |
+| **Grok** | Yakında | – | Henüz bağlı değil |
+
+PM, DeepSeek Harness ve Grok’a henüz iş veremez.
 
 Uygulama, bulduğu ve PM olabilecek ajan ve modelleri gösterir. Her ajan kendi izinlerini ve oturumunu korur. Repo Harness bunları değiştirmez.
 

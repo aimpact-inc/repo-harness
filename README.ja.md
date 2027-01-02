@@ -110,6 +110,10 @@ PM はプロジェクトを読み、すでにあるものを伝え、あなた�
 | **Codex** | はい | はい | ユーザー単位の hooks と skills。`/hooks` で承認 |
 | **Antigravity** | はい | 予備として | `rh install --target antigravity` の後、ユーザー単位の hooks と skills |
 | **Pi** | はい | はい | Pi 用の Repo Harness パッケージ |
+| **DeepSeek Harness** | 近日対応 | – | 未接続 |
+| **Grok** | 近日対応 | – | 未接続 |
+
+DeepSeek Harness と Grok には、PM からまだ仕事を渡せません。
 
 PM になれるエージェントとモデルは、アプリが見つけたものを表示します。権限とログインは各エージェントのもので、Repo Harness は変えません。
 

@@ -135,6 +135,10 @@ hosted service of its own.
 | **Codex** | Yes | Yes | User-level hooks and skills. Approve the hooks with `/hooks` |
 | **Antigravity** | Yes | As backup | User-level hooks and skills, after `rh install --target antigravity` |
 | **Pi** | Yes | Yes | The Repo Harness package for Pi |
+| **DeepSeek Harness** | Coming soon | – | Not connected yet |
+| **Grok** | Coming soon | – | Not connected yet |
+
+The PM cannot hand work to DeepSeek Harness or Grok yet.
 
 The app shows the agents and models that it finds and that can act as the PM. Each
 agent keeps its own permissions and sign-in. Repo Harness does not change them.

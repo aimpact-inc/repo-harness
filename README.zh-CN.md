@@ -108,6 +108,10 @@ PM 会先读项目，告诉你已经有什么，只问那些需要你定的事�
 | **Codex** | 可以 | 可以 | 用户级 hooks 和 skills，要用 `/hooks` 同意 |
 | **Antigravity** | 可以 | 做后备 | 用户级 hooks 和 skills，先运行 `rh install --target antigravity` |
 | **Pi** | 可以 | 可以 | Pi 的 Repo Harness 扩展包 |
+| **DeepSeek Harness** | 即将支持 | – | 还没接入 |
+| **Grok** | 即将支持 | – | 还没接入 |
+
+PM 现在还不能把活派给 DeepSeek Harness 和 Grok。
 
 哪些 agent 和模型能当 PM，App 会按实际找到的列出来。每个 agent 的权限和登录都由它自己管，Repo Harness 不改。
 

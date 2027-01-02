@@ -110,6 +110,10 @@ Les releases, les déploiements en production, les mots de passe et les clés re
 | **Codex** | Oui | Oui | Hooks et skills au niveau utilisateur. Approuvez les hooks avec `/hooks` |
 | **Antigravity** | Oui | En secours | Hooks et skills au niveau utilisateur, après `rh install --target antigravity` |
 | **Pi** | Oui | Oui | Le paquet Repo Harness pour Pi |
+| **DeepSeek Harness** | Bientôt | – | Pas encore connecté |
+| **Grok** | Bientôt | – | Pas encore connecté |
+
+Le PM ne peut pas encore confier de travail à DeepSeek Harness ni à Grok.
 
 L’application montre les agents et les modèles trouvés qui peuvent être PM. Chaque agent garde ses autorisations et sa connexion. Repo Harness n’y touche pas.
 
