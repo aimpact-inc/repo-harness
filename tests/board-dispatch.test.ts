@@ -16,6 +16,7 @@ import {
   renderDispatchInputDocument,
   withDispatchInputOwnershipMarker,
 } from '../src/core/board/seats-dispatch/dispatch-input';
+import { renderInstruction } from '../src/core/operator/pm-dispatch';
 import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
@@ -2024,6 +2025,13 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
               body: 'repo-harness scope change\nRe: coordinator decision\nChanged: Do -> redact ghp_abcdefghijklmnopqrstuvwxyz123456\nWhy: I1\nAffects: #4183',
             },
             {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-14',
+              created_at: '2026-12-09T01:11:00Z',
+              author_association: 'OWNER',
+              body: renderInstruction({ work_intent: 'refactor', goal: { text: 'Replace the old execution path.', source: 'https://github.com/o/r/issues/4183' },
+                limits: [], done_when: [{ text: 'The new path works and the old one is removed.', source: 'https://github.com/o/r/issues/4183' }], modules: [] }),
+            },
+            {
               url: 'https://github.com/o/r/issues/4183#issuecomment-3',
               created_at: '2026-12-09T01:12:00Z',
               author_association: 'OWNER',
@@ -2071,6 +2079,9 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(doc).toContain('- `docs/adr/ADR-0006-board.md`');
   expect(doc).toContain('- #4183: `bun run check:type && bun run test:files tests/board-dispatch.test.ts`');
   expect(doc).toContain('[scope change]');
+  expect(doc).toContain('Work intent: refactor');
+  expect(doc).toContain('no compatibility layer by default');
+  expect(doc).toContain('The new path works and the old one is removed.');
   expect(doc).toContain('ghp_[REDACTED]');
   expect(doc).toContain('API_KEY=[REDACTED]');
   expect(doc).not.toContain('sk-live-secret-12345678901234567890');

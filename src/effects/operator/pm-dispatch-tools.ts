@@ -12,7 +12,7 @@ import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
 import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
 import type { FeatureTreeCache } from './feature-tree-collector';
 import type { PmDispatchToolName, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
-import { renderInstruction, renderIssueChange, type PmStatement } from '../../core/operator/pm-dispatch';
+import { renderInstruction, renderIssueChange, WORK_INTENTS, WORK_INTENT_GUIDANCE, type PmStatement } from '../../core/operator/pm-dispatch';
 import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { parseClosingReferences } from '../../core/publication/closing-references';
@@ -343,10 +343,11 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
 
   const dispatchIssue = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
+    const work_intent = oneOf(WORK_INTENTS)(input.work_intent);
     const done = rows(input.done_when, statement);
     if (done.length === 0) invalid('Say when the work counts as done.');
     const { state, parent, labels } = await issueOf(number, signal);
-    const base = renderInstruction({ goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] });
+    const base = renderInstruction({ work_intent, goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] });
     const linked = labels.filter(label => label.startsWith(FEATURE_LABEL_PREFIX));
     const found = linked.length === 1 ? observedFeature(linked[0]!.slice(FEATURE_LABEL_PREFIX.length)) : null;
     const featureEvidence = found ? `\n\nFeature tree (observed source; recheck docs/feature-tree.yaml):\n${featureText(found)}` : linked.length ? `\n\nFeature linkage: ${linked.join(', ')} (current feature source unverified; recheck docs/feature-tree.yaml).` : '';
@@ -475,11 +476,12 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     }, ['number']), changeIssue),
     dispatch_issue: tool('dispatch_issue', 'Starts a coding agent on one issue through rh, which selects the agent and its worktree. The instruction goes on the issue as a comment, and the worker reads it first.', toolInput({
       number,
-      goal: statementInput('The part of the goal that this work serves.'),
-      limits: { type: 'array', items: statementInput('A decided or a dropped entry of the whiteboard that limits this work.') },
-      done_when: { type: 'array', minItems: 1, items: statementInput('One scenario that shows that the work is done.') },
+      work_intent: { type: 'string', enum: WORK_INTENTS, description: 'Classify the work independently of route and risk. ' + WORK_INTENTS.map(intent => `${intent}: ${WORK_INTENT_GUIDANCE[intent]}`).join(' ') },
+      goal: statementInput('The part of the goal that this work serves, including the approved target for a refactor.'),
+      limits: { type: 'array', items: statementInput('Decided or dropped whiteboard entries and concrete contract boundaries. A gate needs a real actor, intended action and failure that the native harness or existing authority cannot already handle.') },
+      done_when: { type: 'array', minItems: 1, items: statementInput('An observable outcome or comparison that proves the selected work intent, with its source.') },
       modules: { type: 'array', items: { type: 'string' }, description: 'The names of the modules that the work changes.' },
-    }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
+    }, ['number', 'work_intent', 'goal', 'limits', 'done_when']), dispatchIssue),
     stop_work: tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
     review_pull_request: tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
   };
