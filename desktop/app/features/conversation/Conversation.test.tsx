@@ -78,12 +78,13 @@ async function openConsole(
   routes: Partial<Record<"read" | "feedback" | "focus" | "close" | "answer" | "shell-open" | "shell-end", (body: Record<string, string>) => FixtureReply>>,
   height = 900,
   documents: () => Readonly<Record<string, object>> = () => ({}),
+  width = 920,
 ) {
   const calls: { readonly route: string; readonly body: Record<string, string> }[] = [];
   const registry: { rows: readonly (typeof REPOSITORIES)[number][]; reads: number } = { rows: REPOSITORIES, reads: 0 };
   const app = await open("./Conversation.fixture.tsx", {
     platform: "macos",
-    width: 920,
+    width,
     height,
     colorScheme: "light",
     clock: { time: Date.UTC(2026, 11, 21) },
@@ -975,7 +976,7 @@ test("Code opens the selected repository and returns to Bot without navigation",
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
   expect(bodies("read")[0]).toEqual({repository_id:FIRST, mode:"open"});
-  expect(app.shows("id:nav-item-chat")).toBe(false);
+  expect(app.shows("id:nav-item-home")).toBe(false);
   expect(app.shows("id:rail-tasks")).toBe(true);
   await app.waitFor("id:header-code-layout");
   expect(app.layout("id:code-tabs")!.y).toBe(app.layout("id:mode-code")!.y);
@@ -997,7 +998,7 @@ test("Code opens the selected repository and returns to Bot without navigation",
   await app.press("id:mode-bot");
   await app.waitUntil(() => !app.shows("id:code-area"));
   expect(app.shows("id:header-code-layout")).toBe(false);
-  expect(app.shows("id:nav-item-chat")).toBe(true);
+  expect(app.shows("id:nav-item-home")).toBe(true);
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
   await app.press("id:host-stop");
@@ -1182,9 +1183,15 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
     read: ({ repository_id }) => ok(page(repository_id!, { workers: [
       thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
     ] })),
-  }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
+  }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }), 1440);
   await chooseRepository(FIRST);
-  await app.press("id:nav-item-chat");
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-thread-t2");
+  // The conversation is the page, and the threads stand in a panel that folds.
+  expect(app.layout("id:pm-chat")!.width).toBeGreaterThan(app.layout("id:project-threads-pane")!.width);
+  await app.press("id:project-threads-toggle");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  await app.press("id:project-threads-toggle");
   await app.waitFor("id:project-thread-t2");
   expect(app.shows("id:project-pm-page")).toBe(true);
   expect(app.shows("id:pm-chat")).toBe(true);
@@ -1217,6 +1224,30 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
   expect(bodies("shell-end")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
+});
+
+test("in a narrow window the threads lie over the PM until they are closed", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-threads-toggle >> text:1");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  const width = app.layout("id:pm-chat")!.width;
+  await app.press("id:project-threads-toggle");
+  await app.waitFor("id:project-thread-t2");
+  expect(app.layout("id:pm-chat")!.width).toBe(width);
+  await app.press("id:project-threads-close");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+});
+
+test("a project without a thread gives the whole page to the PM", async () => {
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [] } }), 1440);
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:pm-chat");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  await app.press("id:project-threads-toggle");
+  await app.waitFor("id:project-threads-pane");
+  await app.waitFor(`text:${en("conversation.workers.none")}`);
 });
 
 

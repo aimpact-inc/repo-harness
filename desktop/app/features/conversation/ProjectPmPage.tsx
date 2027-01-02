@@ -1,0 +1,64 @@
+import { type JSX, signal, View } from "nsh";
+import type { ThreadPick } from "../../api/client";
+import { readPanelWidth, writePanelWidth } from "../../components/panel-width";
+import { t } from "../../i18n";
+import { Badge, Button, Icon, ResizablePanel, ResizablePanelGroup, Tooltip } from "../../ui";
+import { ProjectThreadsPane, projectThreads, type ProjectThreadsPaneProps } from "./ProjectThreadsPane";
+
+const WIDTH_KEY = "repo-harness:pm-threads-width";
+const THREADS_WIDTH = 340;
+/** Under this width the threads lie over the conversation. */
+const ROOM_FOR_BOTH = 760;
+
+export interface ProjectPmPageProps {
+  /** False while Code covers the page. An open thread then ends its read. */
+  readonly shown: boolean;
+  /** The conversation with the PM. The page gives it the button of the side panel. */
+  readonly conversation: (toggle: JSX.Element) => JSX.Element;
+  readonly threads: Omit<ProjectThreadsPaneProps, "pick" | "onPick" | "onClose">;
+}
+
+/** The PM of one project in the middle, and the threads that work for it in a side panel. Without a thread the conversation has the whole page. */
+export function ProjectPmPage(props: ProjectPmPageProps) {
+  const pick = signal<ThreadPick | null>(null);
+  /** The reader's own choice. Null: the panel stands while there is a thread. */
+  const choice = signal<boolean | null>(null);
+  const room = signal(0);
+  const width = signal(THREADS_WIDTH);
+  void readPanelWidth(WIDTH_KEY, THREADS_WIDTH).then((stored) => width.set(stored));
+  const wide = () => room() >= ROOM_FOR_BOTH;
+  const count = () => projectThreads(props.threads).length;
+  const open = () => props.shown && (choice() ?? (wide() && (pick() !== null || count() > 0)));
+  const toggle = () => (
+    <Tooltip content={t("conversation.workers.toggle")} placement="bottom">
+      <Button testID="project-threads-toggle" variant="ghost" size={!open() && count() > 0 ? "sm" : "icon-sm"}
+        accessibilityLabel={t("conversation.workers.toggle")} expanded={open()} onPress={() => choice.set(!open())}>
+        <If when={!open() && count() > 0}><Badge variant="secondary">{String(count())}</Badge></If>
+        <Icon name="panel-right" class="text-muted-foreground" />
+      </Button>
+    </Tooltip>
+  );
+  const threads = () => (
+    <ProjectThreadsPane {...props.threads} pick={pick} onPick={pick.set} onClose={wide() ? undefined : () => choice.set(false)} />
+  );
+  return (
+    <View testID="project-pm-page" class="relative min-h-0 flex-1 p-4" onLayout={({ bounds }) => room.set(bounds.size.width)}>
+      <ResizablePanelGroup testID="project-pm-panes" class="min-h-0 flex-1" handleTestID="project-pm-resize"
+        handleAccessibilityLabel={t("conversation.resize")}>
+        <ResizablePanel minSize={360} class={`min-h-0 ${wide() && open() ? "pr-4" : ""}`}>
+          <View class="mx-auto min-h-0 w-full max-w-3xl flex-1 gap-3">{props.conversation(toggle())}</View>
+        </ResizablePanel>
+        <ResizablePanel fixed visible={wide() && open()} size={width()} minSize={280} maxSize={720} class="min-h-0 pl-4"
+          onResize={({ size }) => {
+            width.set(size);
+            writePanelWidth(WIDTH_KEY, size);
+          }}>
+          <If when={wide() && open()}>{threads()}</If>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+      <If when={room() > 0 && !wide() && open()}>
+        <View class="absolute inset-y-0 right-0 min-h-0 w-96 border-l border-border bg-background p-4 shadow-lg">{threads()}</View>
+      </If>
+    </View>
+  );
+}
