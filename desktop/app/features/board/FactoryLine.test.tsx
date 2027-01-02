@@ -5,6 +5,9 @@ import { describe, expect, open, test, type OpenOptions, type StubResponse } fro
 import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
 import { recordedActivitySummary } from "./FactoryLine";
+import { localInstant, sampleDay } from "../home/home-day.fixture";
+import { campusTransform } from "./campus-paint";
+import { DEFAULT_LOCATION, homeLocation, parseWorkspaceLocation, replayLocation, replayPlace, workspaceHash } from "../../api/location";
 
 const DAY = "http://127.0.0.1:43123/api/v1/repositories/repo_0123456789abcdef/board/day?date=2027-01-01";
 const HEAD = "a".repeat(40);
@@ -97,8 +100,12 @@ describe("recorded replay from Home", () => {
     expect(app.shows("id:factory-live")).toBe(false);
     await app.waitFor("id:line-card-1");
     expect(asked.count).toBe(1);
-    expect(app.shows("id:line-copy-summary")).toBe(true);
-    expect(app.texts("id:line-day")).toEqual([translate("en", "line.day.today")]);
+    // The summary is in the menu, not on the page.
+    expect(app.shows("id:line-copy-summary")).toBe(false);
+    await app.press("id:line-menu");
+    await app.waitFor("id:line-copy-summary");
+    await app.keyboard.press("Escape");
+    expect(app.texts("id:line-day")).toEqual([translate("en", "home.day.today")]);
     await app.press("id:replay-home");
     await app.waitFor("id:home-open-replay");
   });
@@ -179,7 +186,7 @@ describe("recorded replay from Home", () => {
     await app.waitFor("id:line-card-35");
     expect(app.texts("id:line-clock")).toEqual(clock);
     expect(app.texts("id:line-repo")).toEqual(["Mobile"]);
-    expect(app.shows("id:line-art-35-claude")).toBe(true);
+    expect(app.shows("id:line-art-35-claude-working")).toBe(true);
     expect(requests).toBe(1);
     await app.press("id:board-view-campus");
     expect(app.texts("id:line-clock")).toEqual(clock);
@@ -195,7 +202,7 @@ describe("recorded replay from Home", () => {
     const card = app.texts("id:line-card-1").join("\n");
     expect(card).toContain(translate("en", "line.blocked.check", { checks: "Required / CI" }));
     expect(card).toContain(translate("en", "line.agent.unknown"));
-    expect(app.shows("id:line-art-1-bug")).toBe(true);
+    expect(app.shows("id:line-art-1-part-stuck")).toBe(true);
     expect(app.texts("id:line-count-test")).toEqual(["1"]);
     expect(app.texts("id:line-count-merged")).toEqual(["1"]);
     await app.press("id:zh");
@@ -210,52 +217,250 @@ describe("recorded replay from Home", () => {
     await app.press("id:line-play");
     await app.wait(200);
     expect(app.shows("id:line-empty")).toBe(true);
-    // 08:00 to 11:00 is 7.5 s at speed 1.
-    await app.wait(4_000);
+    // The strip begins just before 08:00, not at midnight, and each quiet hour takes 1.6 s at speed 1.
+    expect(app.texts("id:line-clock")).toEqual(["07:50"]);
+    await app.wait(2_400);
     expect(app.texts("id:line-count-build")).toEqual(["1"]);
     expect(app.texts("id:line-count-test")).toEqual(["1"]);
     expect(app.texts("id:line-count-merged")).toEqual(["0"]);
     expect(app.shows("id:line-rocket-2")).toBe(false);
-    await app.wait(4_500);
+    await app.wait(3_200);
     expect(app.shows("id:line-rocket-2")).toBe(true);
     await app.press("id:line-play");
     await app.wait(2_100);
     expect(app.shows("id:line-rocket-2")).toBe(true);
     await app.press("id:line-play");
-    await app.wait(3_500);
+    await app.wait(2_500);
     expect(app.shows("id:line-rocket-2")).toBe(false);
     expect(app.texts("id:line-clock")).toEqual(["12:00"]);
     expect(app.texts("id:line-count-merged")).toEqual(["1"]);
-    expect(app.texts("id:line-play").join("")).toContain(translate("en", "line.play"));
+    expect(app.texts("id:line-play").join("")).toContain(translate("en", "home.day.play"));
   });
 
-  test("Claude wears a headset only when the record names Claude as reviewer", async () => {
+  test("the strip marks a failed check and a merge, and a mark and the speed change only the playback", async () => {
+    const { app, asked } = await openLine(() => ok(day(at(12))));
+    await replay(app);
+    await app.waitFor("id:line-card-1");
+    const marks = day(at(12)).events.filter((event) => event.kind === "check_failed" || event.kind === "merged");
+    expect(marks.length).toBe(2);
+    await app.press(`id:line-moment-${marks.find((event) => event.kind === "merged")!.id}`);
+    expect(app.texts("id:line-count-merged")).toEqual(["1"]);
+    expect(app.shows("id:line-rocket-2")).toBe(true);
+    await app.press(`id:line-moment-${marks.find((event) => event.kind === "check_failed")!.id}`);
+    expect(app.texts("id:line-count-merged")).toEqual(["0"]);
+    expect(app.shows("id:line-art-1-part-stuck")).toBe(true);
+    for (const speed of ["2×", "0.5×", "1×"]) {
+      await app.press("id:line-speed");
+      expect(app.texts("id:line-speed")).toEqual([speed]);
+    }
+    await app.press("id:line-live");
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+    // The cards begin right under one row of controls.
+    expect(app.layout("id:line-controls")!.height).toBe(64);
+    expect(asked.count).toBe(1);
+  });
+
+  test("each card has its own agent in motion, by what its records say", async () => {
     const launch = { runtime: "claude", issues: [], model: null, seat: "A" };
-    const { app } = await openLine(() => ok(day(at(12), [pull(3), pull(4)], [
-      { ...launch, kind: "worker", receipt: "build", at: at(9), pull_request: 3 },
-      { ...launch, kind: "review", receipt: "review", at: at(10), pull_request: 4 },
-    ])));
+    const checked = (number: number, result: "passed" | "failed" | null) => pull(number, { commits: [{ oid: HEAD, authored_at: at(10), observed_at: at(10), checks: [
+      { id: String(number), name: "tests", started_at: at(11), completed_at: result === null ? null : at(11, 30), result },
+    ] }] });
+    const worker = (pull_request: number, hour = 9, runtime = "claude") => ({ ...launch, runtime, kind: "worker" as const, receipt: `w${pull_request}`, at: at(hour), pull_request });
+    const { app } = await openLine(() => ok(day(at(12), [pull(3), pull(4), pull(5), checked(6, null), checked(7, "failed"), checked(8, "passed"), pull(9, { merged_at: at(9, 30), closed_at: at(9, 30) })], [
+      worker(3, 11), { ...launch, kind: "review", receipt: "review", at: at(11), pull_request: 4 }, worker(5, 8, "codex"),
+      worker(6, 9, "pi"), worker(7, 9, "grok"), worker(8, 9, "gemini"), worker(9, 9, "dsh"),
+    ])), { height: 2400 });
     await replay(app);
     await app.waitFor("id:line-card-3");
-    expect(app.shows("id:line-art-3-claude")).toBe(true);
-    expect(app.shows("id:line-art-4-claudeReview")).toBe(true);
+    for (const art of ["3-claude-working", "4-claude-reviewing", "5-codex-idle", "6-pi-testing", "7-grok-stuck", "8-cat-idle", "9-dsh-idle"]) expect(app.shows(`id:line-art-${art}`)).toBe(true);
   });
 
-  test("Pi, DSH and Grok have distinct pictures and a model alone does not identify DSH", async () => {
-    const worker = { kind: "worker", issues: [], at: at(9), seat: "A", model: null } as const;
-    const { app } = await openLine(() => ok(day(at(12), [pull(1), pull(2), pull(3), pull(4)], [
+  test("latest activity expires on the local clock without moving the recorded cursor", async () => {
+    const launches = [{ kind: "worker", receipt: "w", issues: [], at: at(10, 1), seat: "A", model: null, runtime: "claude", pull_request: 1 }] as const;
+    const { app } = await openLine(() => ok(day(at(12), [pull(1)], launches)));
+    await replay(app);
+    await app.waitFor("id:line-art-1-claude-working");
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+    await app.wait(61_000);
+    expect(app.shows("id:line-art-1-claude-idle")).toBe(true);
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+  });
+
+  test("the pictures move only while the window is open and motion is wanted", async () => {
+    const launches = [{ kind: "worker", receipt: "w", issues: [], at: at(11), seat: "A", model: null, runtime: "claude", pull_request: 1 }] as const;
+    const art = "id:line-art-1-claude-working";
+    const open = (options: OpenOptions = {}) => openLine(() => ok(day(at(12), [pull(1)], launches)), options);
+    const frames = async (app: Awaited<ReturnType<typeof openLine>>["app"]) => {
+      const seen = new Set<number>();
+      for (let i = 0; i < 20; i++) {
+        await app.wait(60);
+        for (let frame = 0; frame < 9; frame++) if (app.shows(`${art}-${frame}`)) seen.add(frame);
+      }
+      return seen.size;
+    };
+    const { app, asked } = await open();
+    await replay(app);
+    await app.waitFor(art);
+    const reads = asked.count;
+    expect(await frames(app)).toBeGreaterThan(5);
+    await app.setLifecycle("background");
+    await app.wait(100);
+    expect(await frames(app)).toBe(1);
+    await app.setLifecycle("active");
+    await app.wait(500);
+    expect(await frames(app)).toBeGreaterThan(5);
+    // Motion never asks the service for anything.
+    expect(asked.count).toBe(reads);
+    const calm = await open({ reducedMotion: true });
+    await replay(calm.app);
+    await calm.app.waitFor(art);
+    await calm.app.wait(500);
+    expect(await frames(calm.app)).toBe(1);
+  });
+
+  test("a link opens one project's line at a chosen moment, and the reader then moves the time", async () => {
+    const mobile = "repo_fedcba9876543210";
+    const url = DAY.replace("repo_0123456789abcdef", mobile);
+    const { app } = await openLine(() => refused("day_pending"), { network: { [url]: () => ok(day(at(12))), [DAY]: () => ok(day(at(12))) } });
+    await app.press("id:fixture-moment");
+    await app.waitFor("id:line-card-1");
+    expect(app.texts("id:line-clock")).toEqual(["10:30"]);
+    expect(app.texts("id:line-repo")).toEqual(["Mobile"]);
+    await app.press("id:line-live");
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+    // Another link on the open page goes to its own project and moment.
+    await app.press("id:fixture-moment-next");
+    await app.waitFor("text:09:30");
+    expect(app.texts("id:line-clock")).toEqual(["09:30"]);
+    expect(app.texts("id:line-repo")).toEqual(["repo-harness"]);
+    for (const item of ["replay/repo_x/1", `replay/${mobile}`, `replay/${mobile}/12`]) expect(replayPlace(item)).toBe(null);
+    const place = { repository_id: mobile, at: Date.parse(at(10, 30)) };
+    expect(parseWorkspaceLocation(`#board/${replayLocation(place).item}`)).toEqual(replayLocation(place));
+  });
+
+  test("a press on a building during the replay of Home opens the line of that project at the same moment", async () => {
+    const ids = ["repo_0123456789abcdef", "repo_fedcba9876543210", "repo_1111111111111111"];
+    const mobile = ids[1]!;
+    const { app } = await openLine(() => refused("day_pending"), { network: {
+      "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", localInstant("2027-01-01", 12), null, ids.map((repository_id) => ({ repository_id, display_name: repository_id }))) },
+      [DAY.replace("repo_0123456789abcdef", mobile)]: () => ok(day(at(12))),
+    } });
+    await app.press("id:fixture-home");
+    await app.waitFor("id:home-factory");
+    await app.press(`id:home-moment-${ids[0]}:101:check_failed:101-4`);
+    const moment = app.texts("id:home-factory-clock");
+    expect(moment.join("")).toMatch(/^10:/u);
+    const size = app.layout("id:home-factory-picture")!;
+    const layout = campusLayout(3, new Map());
+    const { scale, tx, ty } = campusTransform(size.width, size.height, layout, 1, { x: 0, y: 0 });
+    const building = layout.factories[0]!;
+    await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
+    await app.waitFor("id:line-card-1");
+    expect(app.texts("id:line-repo")).toEqual(["Mobile"]);
+    expect(app.texts("id:line-clock")).toEqual(moment);
+    // The way back keeps the moment, also after the reader moved it.
+    await app.press("id:replay-home");
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:home-factory-clock")).toEqual(moment);
+    await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
+    await app.waitFor("id:line-card-1");
+    await app.press("id:line-live");
+    await app.press("id:replay-home");
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.now")]);
+    expect(parseWorkspaceLocation("#home/1")).toEqual(DEFAULT_LOCATION);
+    expect(parseWorkspaceLocation(workspaceHash(homeLocation(1_798_800_000_000)))).toEqual(homeLocation(1_798_800_000_000));
+  });
+
+  test("returning Home at the end of a previous day preserves that date, not Today", async () => {
+    const date = "2026-12-31";
+    const end = localInstant(date, 23, 59);
+    const historical = projectBoardDay({
+      repository: "o/r", from: localInstant(date, 0), to: end, observed_at: end,
+      pulls: [pull(31, { created_at: localInstant(date, 8) })], pulls_truncated: false, launches: [], merged: null, day_finished: true,
+    });
+    const { app } = await openLine(() => ok(day(at(12))), { network: {
+      [DAY]: () => ok(day(at(12))),
+      [DAY.replace("2027-01-01", date)]: () => ok(historical),
+      "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", at(12), date) },
+      [`http://127.0.0.1:43123/api/v1/factory/day?date=${date}`]: { body: sampleDay("usual", date, end) },
+    } });
+    await replay(app);
+    await app.waitFor("id:line-card-1");
+    await app.press("id:line-day-back");
+    await app.waitFor("id:line-card-31");
+    expect(app.texts("id:line-clock")).toEqual(["23:59"]);
+    await app.press("id:replay-home");
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:factory-opened")).toContain(String(Date.parse(end)));
+    expect(app.texts("id:home-day-earlier")).toContain(translate("en", "home.day.yesterday"));
+    expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.end")]);
+    expect(app.texts("id:home-summary").join(" ")).toContain("Yesterday:");
+  });
+
+  test("an older replay link asks for that exact day, and an unreadable day never falls back to Today", async () => {
+    const previous = "2026-12-31", older = "2026-12-30";
+    const historical = (date: string, number: number) => projectBoardDay({
+      repository: "o/r", from: localInstant(date, 0), to: localInstant(date, 23, 59), observed_at: localInstant(date, 23, 59),
+      pulls: [pull(number, { created_at: localInstant(date, 8) })], pulls_truncated: false, launches: [], merged: null, day_finished: true,
+    });
+    for (const available of [true, false]) {
+      let readOlder = 0;
+      const { app } = await openLine(() => ok(day(at(12))), { network: {
+        [DAY]: () => ok(day(at(12))),
+        [DAY.replace("2027-01-01", previous)]: () => ok(historical(previous, 31)),
+        [DAY.replace("2027-01-01", older)]: () => ok(historical(older, 30)),
+        "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", at(12), previous) },
+        [`http://127.0.0.1:43123/api/v1/factory/day?date=${previous}`]: { body: sampleDay("usual", previous, localInstant(previous, 23, 59)) },
+        [`http://127.0.0.1:43123/api/v1/factory/day?date=${older}`]: () => {
+          readOlder++;
+          return available ? { body: sampleDay("usual", older, localInstant(older, 23, 59)) } : refused("factory_day_unavailable");
+        },
+      } });
+      await replay(app);
+      await app.waitFor("id:line-card-1");
+      await app.press("id:line-day-back");
+      await app.waitFor("id:line-card-31");
+      await app.press("id:line-day-back");
+      await app.waitFor("id:line-card-30");
+      await app.press("id:replay-home");
+      await app.waitFor(available ? "id:home-factory" : "id:home-factory-unread");
+      expect(readOlder).toBe(1);
+      expect(app.texts("id:factory-opened")).toContain(String(Date.parse(localInstant(older, 23, 59))));
+      expect(app.texts("id:home-day-earlier")).toContain(translate("en", "home.day.date", {month: 12, day: 30}));
+      if (available) expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.end")]);
+      else expect(app.shows("id:home-factory")).toBe(false);
+      await app.press("id:home-day-today");
+      await app.waitFor("id:home-factory");
+      expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.now")]);
+    }
+  });
+
+  test("the place where work has been longest is marked", async () => {
+    const { app } = await openLine(() => ok(day(at(12))));
+    await replay(app);
+    await app.waitFor("id:line-card-1");
+    expect(app.shows("id:line-slowest-test")).toBe(true);
+    expect(app.shows("id:line-slowest-build")).toBe(false);
+  });
+
+  test("Pi, DSH and Grok have distinct pictures, a model alone does not identify DSH, and nobody is drawn without a record", async () => {
+    const worker = { kind: "worker", issues: [], at: at(11), seat: "A", model: null } as const;
+    const { app } = await openLine(() => ok(day(at(12), [pull(1), pull(2), pull(3), pull(4), pull(5)], [
       { ...worker, receipt: "pi", pull_request: 1, runtime: "pi" },
       { ...worker, receipt: "dsh", pull_request: 2, runtime: "dsh" },
       { ...worker, receipt: "grok", pull_request: 3, runtime: "grok" },
       { ...worker, receipt: "model", pull_request: 4, kind: "review", runtime: null, model: "deepseek-v4.1-flash" },
-    ])));
+    ])), { height: 2400 });
     await replay(app);
     await app.waitFor("id:line-card-1");
-    expect(app.shows("id:line-art-1-pi")).toBe(true);
-    expect(app.shows("id:line-art-2-dsh")).toBe(true);
-    expect(app.shows("id:line-art-3-grok")).toBe(true);
-    expect(app.shows("id:line-art-4-dsh")).toBe(false);
+    expect(app.shows("id:line-art-1-pi-working")).toBe(true);
+    expect(app.shows("id:line-art-2-dsh-working")).toBe(true);
+    expect(app.shows("id:line-art-3-grok-working")).toBe(true);
+    expect(app.shows("id:line-art-4-part-reviewing")).toBe(true);
     expect(app.texts("id:line-card-4").join(" ")).toContain("deepseek-v4.1-flash");
+    expect(app.shows("id:line-art-5-part-idle")).toBe(true);
+    expect(app.texts("id:line-card-5").join(" ")).toContain(translate("en", "line.agent.unknown"));
   });
 
   test("a new read moves the latest time forward and leaves a chosen time alone", async () => {

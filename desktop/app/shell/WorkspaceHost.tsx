@@ -14,8 +14,8 @@ import { PixelArt } from "../features/board/PixelArt";
 import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { CodeShell } from "../features/conversation/code-dock";
-import { openShell, useConversation } from "../features/conversation/conversation-api";
-import { CodeWorkspace } from "../features/conversation/CodeWorkspace";
+import { openDeveloperToolShell } from "../features/conversation/conversation-api";
+import { ConversationWorkspace, type ProjectReader, type WorkerRead } from "../features/conversation/ConversationWorkspace";
 import { ProjectPmPage } from "../features/conversation/ProjectPmPage";
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
@@ -27,7 +27,7 @@ import { PmChatPanel } from "../features/direction/PmChat";
 import { githubWorkKey, projectWorkFacts, type WorkFacts } from "../features/direction/pm-results";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
-import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
+import { homeMoment, PM_LOCATION, replayLocation, toolTab, toolsLocation } from "../api/location";
 import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
@@ -66,8 +66,19 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   const guiding=signal(false);
   const openedShell=CodeShell();
   const layouts: CodeLayouts = new Map();
+  const workerRead = signal<WorkerRead | null>(null);
+  const currentReader = signal<ProjectReader | null>(null);
+  const onWorkerRead = (reader: WorkerRead, active: boolean) =>
+    workerRead.update(current => active ? reader : current === reader ? null : current);
+  const onReader = (reader: ProjectReader, active: boolean) =>
+    currentReader.update(current => active ? reader : current === reader ? null : current);
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const readRepository = computed(() => {
+    if (guiding()) return null;
+    const id = props.store.code()?.repositoryId ?? (workspace() === "pm" && workerRead()?.repositoryId === props.store.selectedRepoId() ? workerRead()!.repositoryId : null);
+    return id !== null && props.store.repositories().some(row => row.repository_id === id) ? id : null;
+  });
   const directionPage = signal<"board" | "features">("board");
   const setupWorkspace = computed(() => workspace() === "environment" || (workspace() === "tools" && toolTab(loc().item) !== "subagents"));
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
@@ -213,13 +224,16 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       <If when={props.onboardingHost!==undefined}>
         <PmOnboarding store={props.store} host={props.onboardingHost!} home={props.home} onShown={guiding.set} onReady={id=>{guidedProject.set(id);props.store.openProjectPm(id);}}/>
       </If>
-      <If when={!guiding() ? props.store.code() : null}>
-        {(selection) => <CodeWorkspace
-          selection={selection()}
+      <Each of={readRepository() === null ? [] : [readRepository()!]} key={repository => repository}>
+        {repository => <ConversationWorkspace
+          repositoryId={repository()}
+          worker={workerRead}
+          code={props.store.code()}
           layouts={layouts}
-          writable={props.store.repositories().some(r => r.repository_id === selection().repositoryId)}
+          writable={props.store.repositories().some(row => row.repository_id === repository())}
+          onReader={onReader}
         />}
-      </If>
+      </Each>
 
       <View class="flex-1 min-h-0" style={{ display: guiding() || props.store.code() ? "none" : "flex" }}>
         <If when={workspace() === "environment" && props.onRepairInstallation !== undefined &&
@@ -238,7 +252,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={props.origin}
             onAddProject={openFolder === null ? undefined : () => void openFolder.pick()}
             onNavigate={props.store.navigate}
-            onOpenProject={id => props.store.openProjectPm(id)}
+            start={homeMoment(loc().item)}
+            onOpenProject={(id, at) => at === null ? props.store.openProjectPm(id) : props.store.navigate(replayLocation({ repository_id: id, at }))}
           />
         </If>
 
@@ -291,7 +306,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             launchDeveloperAction={async (repositoryId,action)=>{
               const origin=props.origin;
               if(!origin||selectedRepository()?.id!==repositoryId||props.store.code()!==null)return false;
-              const reply=await useConversation<Awaited<ReturnType<typeof openShell>>|null>(repositoryId,read=>read.state==="ok"?openShell(repositoryId,action):Promise.resolve(null));
+              const reply=await openDeveloperToolShell(repositoryId,action);
               if(!reply?.threadId||props.origin!==origin||selectedRepository()?.id!==repositoryId||workspace()!=="tools"||props.store.code()!==null)return false;
               openedShell?.set({repositoryId,threadId:reply.threadId});
               props.store.setCode({repositoryId,binding:null});
@@ -361,8 +376,11 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                 <If when={workspace()==="pm"}>
                   <ProjectPmPage
                     shown={props.store.code() === null}
+                    codeRepositoryId={props.store.code()?.repositoryId ?? null}
+                    onWorkerRead={onWorkerRead}
                     threads={{
                       repositoryId: pm.repositoryId, facts: props.threads, activity: props.store.devActivity(), questions: props.questions,
+                      chat: currentReader()?.repositoryId === pm.repositoryId ? currentReader()!.chat : null,
                       onCode: props.store.setCode,
                       onQuote: (who,text) => pm.chat.setDraft([pm.chat.draft(), `> ${who}: ${opening(text,200)}`].filter(Boolean).join("\n\n")),
                       onOpenPage: item => props.store.navigate({workspace:"pages",module:null,item}),

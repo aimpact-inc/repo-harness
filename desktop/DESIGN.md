@@ -64,7 +64,7 @@ The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in t
 - Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and one row for each: the agent tile, the issue and the state in words. Two seats on one issue also show their terminal. Idle chats fold into one group with their number, closed at first.
 - Footer quota (`app/shell/QuotaMeter.tsx`): the percentage left of this week for Claude Code, Codex and Antigravity, each after its one-color mark (`app/components/AgentMark.tsx`). Tight is `warning-text` and exhausted is `danger-text`, and the tooltip says the state in words. `–` means no reading. A press opens the quota area of `Environment`. The sidebar has no status line and no version: `Home` and `Environment` name a problem and its repair.
 - PM page (`#pm`, `app/features/conversation/ProjectPmPage.tsx`). The conversation with the PM is the page, at most `768pt` wide. The threads stand in a side panel at the right, `340pt` by default, in the groups `Waiting for you`, `Running`, `Idle` and `State not reported`; the panel shows by itself while the project has a thread, and `panel-right` in the title row folds and opens it. A press on a thread opens it in the same panel, and the PM stays in place with its draft. An open thread has one action, `Open in Code`, and a menu for the terminal view and the agent's own window. The line between them has the same handle as on the whiteboard: a drag gives the panel `300` to `720pt`, the conversation keeps at least `400pt`, and this computer keeps the width. Under `760pt` the panel lies over the conversation and starts closed, and the button shows the number of threads.
-- A project PM address opens no worker transcript grant. A press on a current worker or Code opens the corresponding native observation lease. Leaving the view or deregistration closes that lease without ending a worker.
+- A project PM address opens no worker transcript grant. A press on a current worker or Code opens the corresponding native observation lease. Switching that selected worker between Bot and Code keeps one reader, binding and process. Leaving both views, switching repositories or deregistration closes the lease without ending a worker. A replacement process is never silently adopted by the previous selection. Herdr Core/CLI is the single process authority; Bot, Threads, Code and Progress only project or invoke its real observed targets, never create their own process state.
 - The pages listed in the PM side panel open the existing `#pages` route without obtaining a transcript grant. Existing `#pages/<name>` links remain valid.
 - Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. `+` (`app/shell/NewTerminal.tsx`) stands after the tabs and stays in view while they scroll. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
@@ -136,9 +136,10 @@ of the local service, `GET /api/v1/factory/day`, which uses only records on this
 computer. It never reads GitHub, and it has no read for each project.
 
 The replay with every step is a separate destination (`#board/replay`), not a
-mode of the live factory. It has one card per PR, a shared date/cursor for
+mode of the live factory. `#board/replay/<repository>/<milliseconds>` opens the
+Line of one project at one moment. It has one card per PR, a shared date/cursor for
 historical Line and Campus, and explicit local copy of the selected day's
-summary. Source IDs deduplicate events; merge is not release, a failed check
+summary in the menu of the page. Source IDs deduplicate events; merge is not release, a failed check
 or same-commit rerun is not rework, and issue-only startup does not prove an
 exact PR start. Unknown sources and stale results remain visible in text. Do
 not replace actual status with motion, or introduce an additional state store.
@@ -164,12 +165,31 @@ map fixtures do not prove either historical metric.
 
 ### Recorded Line motion inventory (`app/features/board/`: `FactoryLine`)
 
-One repository, one selected day, one card for each pull request. Motion comes
-only from an observed event or the playback cursor.
+One repository, one selected day, one card for each pull request. The place of
+a card and every journey come only from a recorded event or the playback cursor.
+
+- **One row of controls** (`DayStrip.tsx`) holds the day, play, the clock, the
+  time line, back to now and the speed. Its words, marks and reel are those of
+  Home: the strip starts just before the first record of the day, and a day
+  plays in at most 26 seconds at speed 1.
+- **The cast lives on the cards** (`LiveAgent.tsx`, `line-cast.ts`). The agent
+  that a record names stands on its card and does what the records say: works,
+  tests, reviews, is stuck or has nothing to do. Two hours without a record end
+  the action. Without a name the part itself stands there, never an agent.
+- **The pictures** are one pixel sheet for each agent
+  (`assets/factory/live/*.png`, times in `theme/factory-live-art.ts`), beside
+  the still tiles of `theme/factory-art.ts`. They show at 1 or 2 times their
+  size, never at a size between.
+- **Motion costs no read.** All agents change their picture on one beat of 50
+  ms, rest between rounds, and stand still on a card outside the window, in a
+  hidden window and with reduced motion.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| List / Line switch, speed | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| Campus / Line switch | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| The agent on a card | Its frames play in place, with a rest between rounds. A new record changes the action at once | One still frame of the action |
+| Work changes its station | A part rides the belt from station to station for 0.8 seconds at 1× | No part |
+| The slowest station | The heading of the station with the oldest open card turns to `warning` and says for how long, from 30 minutes on | Identical |
 | A card changes its stage or its row | One keyed layer: `transition-transform duration-500 ease-in-out` from place to place. No transition during a drag of the time, and no transition on the first place | `motion-reduce:transition-none`: the card cuts to its place |
 | A card arrives or leaves | Instant. Its place is its stage | Identical |
 | A check fails or a review returns the work | Instant: the border and the reason turn to `destructive`, and the bug stands on the card | Identical |
@@ -179,7 +199,7 @@ only from an observed event or the playback cursor.
 | Campus | Drag to pan. Zoom and fit snap to device pixels. Full screen keeps the same clock. | Identical |
 | A handoff or merge | A crate follows the track or a rocket leaves the pad. Smoke and working characters move with the playback cursor only. | Show the destination, a still worker and a still rocket |
 | The time moves | The slider thumb, the clock and the belt follow the time (20 steps a second). No easing: the value changes all the time | The belt rests. The thumb and the clock still move, because they are the time |
-| A card enters Merged | A pixel rocket fires and lifts off in the card over 48 playback minutes (2 seconds at 1×). Pause and seek use the same clock as the belt. | The rocket stays on the pad |
+| A card enters Merged | A pixel rocket fires and lifts off in the card for 2 seconds at 1×. Pause and seek use the same clock as the belt. | The rocket stays on the pad |
 | The user drags the time | The thumb follows the pointer 1:1, and the cards cut to their places | Identical |
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |
@@ -326,11 +346,11 @@ Screens: `app/features/home/HomePage.tsx`, `HomeOverview.tsx` and `HomeFactory.t
 
 One sentence on top says what the day came to and how many things wait. The day of all projects is the largest thing on the page. It rests on the present, and nothing plays before a press. What waits for the owner is beside the picture from `1000pt` of page width, and above it in a narrower window. Home has no number tiles, no project list and no button that opens a conversation: the sidebar has every project.
 
-- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. A press on a building opens the conversation with the PM of its project. The PM of a project that waits stands at the owner's door, and not in its own yard.
+- **The picture** is the recorded campus with at most 12 buildings: projects that wait, then the ones with most work. At rest, a press on a building opens the conversation with the PM of its project. During the replay it opens the line of that project at the same moment, and `Back to Home` there returns to the moment that the line shows (`#home/<milliseconds>`). The PM of a project that waits stands at the owner's door, and not in its own yard.
 - **One press plays the day** in at most 26 seconds. The clock runs through the work and hurries through the quiet hours (`home-reel.ts`). The same button pauses and continues. `Back to now` shows while the picture is not at the present.
 - **The time line** marks merges with a rocket, and failed checks and returned reviews with a bug. A mark goes to its moment. Marks that are close together share one place and show their number.
 - **The line of words** has its own place under the picture, so it never covers a building or an agent. At rest it is the newest record.
-- **Waits** are answered in place. An ordinary question shows its choices. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A narrow window shows the oldest wait and the number of the others.
+- **Waits** are answered in place. An ordinary question shows its choices. An authorization names the decision and opens its registered project’s Progress and Questions view: Home does not approve it or guess a native session. A narrow window shows the oldest wait and the number of the others.
 
 What the page may say:
 
@@ -338,7 +358,7 @@ What the page may say:
 - The count is what this app saw of the owner's own pull requests (`3 of yours merged`). It is not the work of other authors. Without an answer of GitHub that covers the whole shown time inside the source’s rolling history window, it is a lower bound (`at least 3`). A day without a record says `nothing seen yet`, never that nothing happened. A project that was not read is grey, never idle. An unknown number of waits is said in words, never as zero.
 - A state without a time of its own shows from the moment at which the app first saw it, and it does not move there.
 - A worker start that names only an issue is a moment. No record says how long the work went on, so the worker does not stay in the picture. The live factory shows who works now.
-- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens its current PM conversation, never a fictional historical thread.
+- Current waits show beside the replay and on the current resting picture, not inside historical playback. A building opens the recorded line of its project during the replay, and its current PM conversation at rest, never a fictional historical thread.
 - When the local service stops answering, the picture keeps its last answer with the time of it, and never calls it `Now`.
 - Merged is not released.
 - A morning without a record shows the last day that has one, and names it (`Yesterday`). `Today` is one press away.

@@ -229,7 +229,7 @@ export interface OperatorStore {
 
 /** A thread by its id, or by the seat that runs it while no conversation was read. */
 export type ThreadPick =
-  | { readonly thread_id: string; readonly seat_ref: string | null }
+  | { readonly thread_id: string; readonly seat_ref: string | null; readonly binding: string }
   | { readonly thread_id: null; readonly seat_ref: string };
 
 export function createOperatorStore(storage: LastRepositoryStorage = Storage): OperatorStore {

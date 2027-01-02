@@ -18,15 +18,13 @@ export interface HomeOverviewActions {
   /** The page with every step of every pull request. */
   readonly onOpenReplay: () => void;
   /** A building opens its project. `at` is the moment of the replay, or null while the picture rests. */
-  readonly onOpenProject: (id: string) => void;
+  readonly onOpenProject: (id: string, at: number | null) => void;
   /** Adds the first project. Without it, the page names the command. */
   readonly onAddProject?: () => void;
   /** An ordinary question answered on its row. The service still decides: the row says answered only when it did. */
   readonly onAnswer: (wait: HomeWait, choiceId: string) => Promise<HomeAnswer>;
   /** A question without choices, or a review: open it where it lives. */
   readonly onOpenWait: (wait: HomeWait) => void;
-  /** An authorization: open the orchestrator pane, where the owner types the words. Resolves why it did not open. */
-  readonly onOpenPane: (wait: HomeWait) => Promise<string | null>;
   readonly onPickDay: (day: "today" | "earlier") => void;
 }
 
@@ -63,7 +61,6 @@ interface WaitPresses {
   /** Why the last press on this wait did not do its job. */
   readonly problem: (id: string) => string | null;
   readonly answer: (wait: HomeWait, choiceId: string) => void;
-  readonly openPane: (wait: HomeWait) => void;
 }
 
 function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
@@ -88,7 +85,6 @@ function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
       answered.update(map => new Map([...map, [wait.id, result.choice]]));
       return null;
     }),
-    openPane: wait => void press(wait.id, () => actions.onOpenPane(wait)),
   };
 }
 
@@ -122,12 +118,6 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             )}
           </If>
         </View>
-        <If when={props.wait.kind === "authorization"}>
-          <Button size="sm" testID={`home-wait-pane-${id()}`} loading={props.presses.pending(id())}
-            onPress={() => props.presses.openPane(props.wait)}>
-            {t("console.wait.openPane")}
-          </Button>
-        </If>
         <If when={answer()}>
           {choice => (
             <Text testID={`home-wait-answer-${id()}`} class="text-sm text-success-text">
@@ -150,10 +140,10 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             </Each>
           </View>
         </If>
-        <If when={props.wait.kind !== "authorization" && answer() === null && choices().length === 0}>
-          <Button size="sm" variant="outline" testID={`home-wait-open-${id()}`}
+        <If when={answer() === null && choices().length === 0}>
+          <Button size="sm" variant={props.wait.kind === "authorization" ? "default" : "outline"} testID={`home-wait-open-${id()}`}
             onPress={() => props.actions.onOpenWait(props.wait)}>
-            {t(props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
+            {t(props.wait.kind === "authorization" ? "console.wait.openProject" : props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
           </Button>
         </If>
       </View>
@@ -239,6 +229,8 @@ export function HomeOverview(props: {
   readonly width: number;
   readonly height: number;
   readonly now: number;
+  /** The moment of the replay to open at, or null at rest. */
+  readonly start: number | null;
 } & HomeOverviewActions) {
   const presses = createWaitPresses(props);
   const problem = () => (props.view.gap?.kind === "problem" ? props.view.gap : null);
@@ -323,7 +315,7 @@ export function HomeOverview(props: {
               <View testID="home-factory-loading" style={{ height: height() + 64 }}><Skeleton class="flex-1 rounded-lg" /></View>
             </If>
           </View>}>{shown => (
-            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} onOpenProject={id => { if (id) props.onOpenProject(id); }} />
+            <HomeFactory day={shown()} projects={buildings()} end={end()} height={height()} start={props.start} onOpenProject={(id, at) => { if (id) props.onOpenProject(id, at); }} />
           )}</If>
           <If when={!empty()}>
             <View class="flex-row items-center justify-between gap-3">

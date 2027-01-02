@@ -1,8 +1,9 @@
-import { type JSX, signal, View } from "nsh";
+import { batch, cleanup, effect, type JSX, signal, View } from "nsh";
 import type { ThreadPick } from "../../api/client";
 import { readPanelWidth, writePanelWidth } from "../../components/panel-width";
 import { t } from "../../i18n";
 import { Badge, Button, Icon, ResizablePanel, ResizablePanelGroup, Tooltip } from "../../ui";
+import type { WorkerRead } from "./ConversationWorkspace";
 import { ProjectThreadsPane, projectThreads, type ProjectThreadsPaneProps } from "./ProjectThreadsPane";
 
 const WIDTH_KEY = "repo-harness:pm-threads-width";
@@ -11,8 +12,10 @@ const THREADS_WIDTH = 340;
 const ROOM_FOR_BOTH = 760;
 
 export interface ProjectPmPageProps {
-  /** False while Code covers the page. An open thread then ends its read. */
+  /** False while Code covers the page. A same-project Code view borrows the selected Worker read. */
   readonly shown: boolean;
+  readonly codeRepositoryId: string | null;
+  readonly onWorkerRead: (read: WorkerRead, active: boolean) => void;
   /** The conversation with the PM. The page gives it the button of the side panel. */
   readonly conversation: (toggle: JSX.Element) => JSX.Element;
   readonly threads: Omit<ProjectThreadsPaneProps, "pick" | "onPick" | "onClose">;
@@ -29,17 +32,32 @@ export function ProjectPmPage(props: ProjectPmPageProps) {
   const wide = () => room() >= ROOM_FOR_BOTH;
   const count = () => projectThreads(props.threads).length;
   const open = () => props.shown && (choice() ?? (pick() !== null || (wide() && count() > 0)));
+  // Explicit selection alone owns a Worker read. Covering the same project with Code
+  // preserves it; choosing another repo or folding the panel lets the shared owner close.
+  const worker: WorkerRead = { repositoryId: props.threads.repositoryId, current: pick, pick: pick.set };
+  effect(() => {
+    if (!props.shown && props.codeRepositoryId !== worker.repositoryId) {
+      // A different Code repository releases this lease. Returning to Bot keeps the project,
+      // not an obsolete binding from its previous view; the user chooses a current Worker again.
+      if (pick() !== null) pick.set(null);
+      props.onWorkerRead(worker, false);
+      return;
+    }
+    props.onWorkerRead(worker, pick() !== null && (open() || !props.shown));
+  });
+  cleanup(() => props.onWorkerRead(worker, false));
+  const close = () => batch(() => { choice.set(false); pick.set(null); });
   const toggle = () => (
     <Tooltip content={t("conversation.workers.toggle")} placement="bottom">
       <Button testID="project-threads-toggle" variant="ghost" size={!open() && count() > 0 ? "sm" : "icon-sm"}
-        accessibilityLabel={t("conversation.workers.toggle")} expanded={open()} onPress={() => choice.set(!open())}>
+        accessibilityLabel={t("conversation.workers.toggle")} expanded={open()} onPress={() => open() ? close() : choice.set(true)}>
         <If when={!open() && count() > 0}><Badge variant="secondary">{String(count())}</Badge></If>
         <Icon name="panel-right" class="text-muted-foreground" />
       </Button>
     </Tooltip>
   );
   const threads = () => (
-    <ProjectThreadsPane {...props.threads} pick={pick} onPick={pick.set} onClose={wide() ? undefined : () => choice.set(false)} />
+    <ProjectThreadsPane {...props.threads} pick={pick} onPick={pick.set} onClose={wide() ? undefined : close} />
   );
   return (
     <View testID="project-pm-page" class="relative min-h-0 flex-1 p-4" onLayout={({ bounds }) => room.set(bounds.size.width)}>

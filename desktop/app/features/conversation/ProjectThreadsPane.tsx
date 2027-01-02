@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { Badge, Button, Empty, EmptyDescription, EmptyHeader, Icon, Item, ItemContent, ScrollArea } from "../../ui";
 import { QuestionsSection } from "../questions/QuestionsSection";
 import type { QuestionFeedView } from "../questions/question-feed";
-import { createConversation } from "./conversation-state";
+import type { ConversationController } from "./conversation-state";
 import { ProblemNote } from "./ProblemNote";
 import { ConversationPages, ThreadsPane } from "./ThreadsPane";
 import type { ThreadFacts } from "./thread-facts";
@@ -16,6 +16,7 @@ export interface ProjectThreadsPaneProps {
   readonly repositoryId: string;
   readonly facts: ThreadFacts;
   readonly activity: DevActivitySnapshotV2 | null;
+  readonly chat: ConversationController | null;
   readonly questions: QuestionFeedView;
   readonly onCode: (selection: CodeSelection) => void;
   readonly onQuote: (who: string, text: string) => void;
@@ -32,9 +33,9 @@ export const projectThreads = ({ repositoryId, facts }: Pick<ProjectThreadsPaneP
   chatRows(repositoryId, facts);
 
 
-/** An explicit seat pick owns the existing repository conversation lease. Unmount releases only that lease. */
-function ProjectWorker(props: ProjectThreadsPaneProps) {
-  const chat = createConversation(() => props.repositoryId, { current: props.pick, pick: props.onPick });
+/** Renders the selected Worker from the existing shared repository read. */
+function ProjectWorker(props: ProjectThreadsPaneProps & { readonly chat: ConversationController }) {
+  const chat = props.chat;
   return (
     <If when={chat.workerId() !== null || (chat.conversation() !== null && chat.departedWorkerFocus() !== null)} else={
       <View class="flex-1 min-h-0 gap-3">
@@ -60,7 +61,7 @@ function ProjectWorker(props: ProjectThreadsPaneProps) {
         onPickWorker={chat.pickWorker} onOpenWorkerPane={chat.openWorkerPane}
         onDismissDepartedWorkerFocus={chat.dismissDepartedWorkerFocus}
         onQuote={props.onQuote} onOpenPage={props.onOpenPage}
-        onCode={selection => { props.onPick(null); props.onCode(selection); }}
+        onCode={props.onCode}
       />
     </If>
   );
@@ -122,7 +123,9 @@ export function ProjectThreadsPane(props: ProjectThreadsPaneProps) {
           </ScrollArea>
         </>
       }>
-        <ProjectWorker {...props} />
+        <If when={props.chat} else={<Empty class="flex-1"><EmptyHeader><EmptyDescription>{t("conversation.loading")}</EmptyDescription></EmptyHeader></Empty>}>
+          {chat => <ProjectWorker {...props} chat={chat()} />}
+        </If>
       </If>
     </View>
   );

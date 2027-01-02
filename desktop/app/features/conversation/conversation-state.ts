@@ -77,7 +77,7 @@ export interface OpenThread {
 
 const threadOf = (conversation: OperatorConversationV1 | null, pick: ThreadPick | null) =>
   pick === null ? null : conversation?.workers.find((worker) =>
-    pick.thread_id === null ? worker.seat_ref === pick.seat_ref : worker.thread_id === pick.thread_id) ?? null;
+    pick.thread_id === null ? worker.seat_ref === pick.seat_ref : worker.thread_id === pick.thread_id && worker.binding === pick.binding) ?? null;
 
 export function createConversation(selected: Accessor<string | null>, open: OpenThread): ConversationController {
   // A refresh of the repository list gives new objects. Only a new id may end the lease.
@@ -105,6 +105,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     // A registry refresh can restore the missing selection without a user action.
     const restored = registrationMissing && id !== null;
     registrationMissing = id === null;
+    const owner = {};
     let live = true;
     let next: ReturnType<typeof setTimeout> | undefined;
     let lag: ReturnType<typeof setTimeout> | undefined;
@@ -126,7 +127,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
       const started = beginConversationRequest(view()!);
       view.set(started.view);
       lag = setTimeout(() => stale.set(true), READ_LAG_MS);
-      void readConversation(repository, mode).then((answer) => {
+      void readConversation(repository, mode, owner).then((answer) => {
         if (!live) return;
         clearTimeout(lag);
         if (conversationStopped(answer)) live = false;
@@ -169,7 +170,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
       live = false;
       clearTimeout(next);
       clearTimeout(lag);
-      if (id !== null) void closeConversation(id);
+      if (id !== null) void closeConversation(id, owner);
     };
   });
 

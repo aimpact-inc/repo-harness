@@ -943,6 +943,12 @@ describe('single affected verification and daily fallback', () => {
     const { jobs } = workflow;
     expect(workflow['run-name']).toContain('CI (draft-fast)');
     expect(workflow['run-name']).toContain('CI (full)');
+    // A delayed draft synchronize event cannot supersede Ready's full check.
+    // Non-PR runs still keep their original run-id group and do not cancel.
+    expect(workflow.concurrency).toEqual({
+      group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event_name == 'pull_request' && (github.event.pull_request.draft && '-draft-fast' || '-full') || '' }}",
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+    });
     // Draft PRs keep only fast jobs and skip heavy affected jobs.
     expect(jobs.selection.if).toBeUndefined();
     expect(jobs['static-checks'].if).not.toContain('draft');

@@ -731,17 +731,117 @@ test("an unregistered project has no New terminal", async () => {
   expect(app.shows("id:code-new-terminal")).toBe(false);
 });
 
-test("a worker jump opens Code explicitly, returns to PM and never ends a process", async () => {
-  const { app, bodies } = await openProject({ read: () => ok(CONVERSATION) }, 900, () => THREAD_REPLIES, 1440);
-  await pickWorker(app, "t813");
+test("Bot and Code share one native lease for the exact selected worker of two on one issue", async () => {
+  const seats = [workerSeat("t1"), workerSeat("t2")];
+  let nonce = 0, replaced = false, grant = false;
+  const selectedBinding = () => binding(replaced ? "a" : nonce === 1 ? "6" : "e");
+  const { app, clock, bodies } = await openProject({
+    read: ({mode, repository_id}) => {
+      // Like the real service: a new view after close gets a new nonce and bindings.
+      if (mode === "open" && !grant) { grant = true; nonce++; }
+      const workers = [
+        thread("5", { binding: binding(nonce === 1 ? "5" : "d"), issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages: [text("a", "First same-name worker")] }),
+        thread("6", { binding: selectedBinding(), issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("b", replaced ? "Replacement process" : "Second same-name worker")] }),
+      ];
+      return grant ? ok(page(repository_id!, { orchestrator: null, workers })) : refuse(403, "conversation_access_ended");
+    },
+    close: () => { grant = false; return ok({status:"closed"}); },
+    focus: ({binding: target}) => target === binding("6") ? ok({status:"focused"}) : refuse(409, "conversation_pane_unavailable"),
+  }, 900, () => ({ "board/seats": { ...SEATS, seats } }), 1440);
+  await pickWorker(app, "t2");
+  await app.waitFor("text:Second same-name worker");
+  expect(app.texts()).not.toContain("First same-name worker");
+  await app.type("id:pm-input", "Keep this PM draft");
   await app.press("id:worker-to-code");
-  await app.waitFor(`id:code-panel-${threadId("2")}`);
-  expect(app.shows(`id:code-panel-${threadId("4")}`)).toBe(false);
+  await app.waitFor(`id:code-panel-${threadId("6")}`);
+  await app.waitUntil(() => app.accessibility("id:rail-chat-t2")?.selected === true);
+  expect(app.accessibility("id:rail-chat-t1")?.selected).not.toBe(true);
+  await clock.runFor(5000);
+  expect(app.shows(`id:code-panel-${threadId("6")}`)).toBe(true);
   await app.press("id:code-back-to-bot");
-  await app.waitFor("id:pm-chat");
-  await app.waitFor("id:project-thread-t813");
+  await app.waitFor("text:Second same-name worker");
+  expect(app.texts()).not.toContain("First same-name worker");
+  expect(app.value("id:pm-input")).toBe("Keep this PM draft");
+  await clock.runFor(5000);
+  expect(app.shows("id:conversation-worker-thread")).toBe(true);
+  await openMore(app);
+  await app.press("id:conversation-worker-open-pane");
+  await app.waitFor(`text:${en("conversation.worker.pane.done")}`);
+  expect(bodies("focus")).toMatchObject([{repository_id:FIRST,binding:binding("6")}]);
+  expect(bodies("read").filter(body => body.mode === "open")).toEqual([{repository_id:FIRST,mode:"open"}]);
+  expect(bodies("close")).toEqual([]);
+  // The generic mode button also preserves the current worker rather than picking the first pane.
+  await app.press("id:mode-code");
+  await app.waitFor(`id:code-panel-${threadId("6")}`);
+  expect(app.accessibility("id:rail-chat-t2")?.selected).toBe(true);
+  // The same logical thread/seat can be reused by a different process. Never adopt that binding.
+  replaced = true;
+  await app.waitFor(`text:${en("code.gone")}`);
+  expect(app.shows(`id:code-panel-${threadId("5")}`)).toBe(false);
+  expect(app.shows(`id:code-panel-${threadId("6")}`)).toBe(false);
+  await app.press("id:code-back-to-bot");
+  await app.waitFor(`text:${en("conversation.worker.unavailable")}`);
+  expect(app.texts()).not.toContain("Replacement process");
+  expect(bodies("read").filter(body => body.mode === "open")).toHaveLength(1);
+  expect(bodies("close")).toEqual([]);
+  await app.press("id:nav-item-home");
+  await app.waitUntil(() => bodies("close").length === 1);
+  const reads = bodies("read").length;
+  await clock.runFor(5000);
+  expect(bodies("read")).toHaveLength(reads);
+  expect(bodies("shell-open")).toEqual([]);
   expect(bodies("shell-end")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
+});
+
+test("Code while the selected Worker's first read is delayed never opens a different same-name pane", async () => {
+  const workers = [
+    thread("5", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t1"), messages:[text("a","First worker")] }),
+    thread("6", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages:[text("b","Second worker")] }),
+  ];
+  const { app, bodies, clock } = await openProject({
+    read: ({mode}) => ({...ok(page(FIRST, {orchestrator:null,workers})), ...(mode === "open" ? {delayMs:6000} : {})}),
+  }, 900, () => ({"board/seats":{...SEATS,seats:[workerSeat("t1"),workerSeat("t2")]}}), 1440);
+  await pickWorker(app,"t2");
+  await app.waitUntil(() => bodies("read").length === 1);
+  expect(app.shows("text:Second worker")).toBe(false);
+  await app.press("id:mode-code");
+  await clock.runFor(6000);
+  await app.waitFor(`id:code-panel-${threadId("6")}`);
+  await app.waitUntil(() => app.accessibility("id:rail-chat-t2")?.selected === true);
+  expect(app.accessibility("id:rail-chat-t1")?.selected).not.toBe(true);
+  expect(bodies("read").filter(body=>body.mode==="open")).toHaveLength(1);
+  expect(bodies("close")).toEqual([]);
+  expect(bodies("shell-open")).toEqual([]);
+  expect(bodies("shell-end")).toEqual([]);
+});
+
+test("Code on a different repository releases the old worker and returns to its PM without opening a replacement grant", async () => {
+  const { app, bodies, clock } = await openProject({
+    read: ({ repository_id }) => ok(workerPage(repository_id!, repository_id === FIRST ? "First project's worker" : "Second project's worker")),
+  }, 900, workerDocs, 1440);
+  await pickWorker(app, "t2");
+  await app.waitFor("text:First project's worker");
+  await app.press("id:worker-to-code");
+  await app.waitFor(`id:code-panel-${threadId("b")}`);
+  await app.press(`id:rail-repository-${SECOND}`);
+  await app.waitUntil(() => bodies("read").some(body => body.repository_id === SECOND && body.mode === "open"));
+  await app.waitUntil(() => bodies("close").some(body => body.repository_id === FIRST));
+  await app.press("id:code-back-to-bot");
+  await app.waitFor("id:pm-chat");
+  await app.waitFor("id:project-thread-t2");
+  await app.waitUntil(() => bodies("close").some(body => body.repository_id === SECOND));
+  await clock.runFor(5000);
+  expect(app.texts()).not.toContain("First project's worker");
+  expect(app.texts()).not.toContain("Second project's worker");
+  expect(bodies("read").filter(body => body.mode === "open")).toEqual([
+    { repository_id: FIRST, mode: "open" }, { repository_id: SECOND, mode: "open" },
+  ]);
+  expect(bodies("close")).toEqual([{repository_id:FIRST},{repository_id:SECOND}]);
+  await pickWorker(app, "t2");
+  await app.waitFor("text:First project's worker");
+  expect(bodies("read").filter(body => body.repository_id === FIRST && body.mode === "open")).toHaveLength(2);
+  expect(bodies("shell-end")).toEqual([]);
 });
 
 test("a project PM keeps its main draft while an explicitly selected worker owns only a side transcript", async () => {
