@@ -8,7 +8,7 @@ layer: core
 summary: The one component that owns every write to a host file outside ~/.repo-harness/. Callers request a change through the write gate and never write the file themselves.
 responsibilities:
   - Decide each host file change as data: the target path, the new content and the ownership record that covers it.
-  - Keep the ownership records for host files in one place, so install state, configuration restore and the agent fleet user-managed list share one write boundary.
+  - Keep host-file ownership records in one place, so installation, configuration restore and explicit retirement of recorded historical managed artifacts share one write boundary without adopting arbitrary user-owned files.
 source:
   include:
     - src/core/host-config/**

@@ -5,11 +5,11 @@ name: hc Client
 status: active
 parent: capability.workflow-engine.execution-primitives
 layer: effects
-summary: Holds the typed client of the external hc CLI, the repo-harness terminal labels, optional read-only external Herdr.app layout observation and the hc adapters of the board and attention host ports. It holds no task session logic.
+summary: Holds the typed client of the external hc CLI, the repo-harness terminal labels, optional read-only external Herdr.app layout observation and the hc adapter of the board host port. It holds no task session logic.
 responsibilities:
   - Run the hc CLI with a timeout and parse its JSON output. Read the server status, the version, terminals, terminal lists and the event stream, and give a typed error for an hc failure.
   - Own the repo-harness terminal label names and roles, and build the hc label argv and optional observed tab labels; start a seat in its exact Core terminal regardless of the external viewer.
-  - Implement the board host port with hc seat terminal and version reads. Implement the attention host port: start watcher terminals with hc run, read watcher terminals, and send to and wait on seat terminals.
+  - Implement the board host port with hc seat terminal and version reads, screen observation and verified Core terminal closeout.
   - Hold the checked hcRun, hcRunSeatTerminal, hcSend, hcKill, hcRm and hcLabel acts. Board and Operator use current Core terminal facts for process lifecycle; an optional observed external viewer cannot start or stop a seat. Preserve the native task, seat and mailbox identities.
 source:
   include:

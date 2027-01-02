@@ -4,5 +4,5 @@
   "kind": "depends-on",
   "source": "capability.runtime-harness.hook-adapters",
   "target": "capability.organization.board",
-  "intent": "Read exact seat/session and mailbox evidence; preserve historical input observation for project PM cutover."
+  "intent": "Bind native seat sessions to current mailbox identities and read Worker inbox and ordinary question evidence; record native Antigravity review-session evidence. Project PM inputs use the separate logical inbox."
 }
