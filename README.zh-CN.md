@@ -19,6 +19,14 @@
 
 ---
 
+<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.zh.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.zh.webp" alt="46 秒介绍视频：种下一个粗糙的想法，用户告诉你对不对，agent 剪掉走不通的根，每多一轮反馈，萝卜就长大一点" width="100%"></a>
+
+<div align="center">
+
+[看有声版（46 秒）](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.zh.mp4)
+
+</div>
+
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.zh.svg" alt="把粗糙的想法，变成用户真正需要的产品：地下的一团涂鸦变成草图，再长成用户喜欢的大萝卜" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.zh.svg" alt="你只管提想法，不用写需求文档，agent 也懂你要什么：种下一颗种子，三个 agent 想到的是同一根萝卜" width="100%">

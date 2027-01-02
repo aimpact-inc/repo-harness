@@ -19,6 +19,14 @@
 
 ---
 
+<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.en.webp" alt="Vídeo de presentación de 46 segundos, en inglés: se planta una idea en bruto, los usuarios dicen qué es lo correcto, los agentes cortan las raíces sin salida y la zanahoria crece en cada vuelta" width="100%"></a>
+
+<div align="center">
+
+[Ver con sonido (en inglés, 46 segundos)](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4)
+
+</div>
+
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.es.svg" alt="De una idea en bruto al producto que la gente necesita: bajo tierra, un garabato pasa a ser un boceto y luego una gran zanahoria que gusta a los usuarios" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.es.svg" alt="Tú solo trae la idea. Sin escribir requisitos, los agentes te entienden igual: se planta una semilla y tres agentes imaginan la misma zanahoria" width="100%">

@@ -19,6 +19,14 @@
 
 ---
 
+<a href="https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4"><img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/0-intro.en.webp" alt="Intro film, 46 seconds: a rough idea is planted, users say what is right, agents cut the roots that lead nowhere, and the carrot grows with every round" width="100%"></a>
+
+<div align="center">
+
+[Watch with sound (46 seconds)](https://github.com/aimpact-inc/repo-harness/blob/main/docs/images/readme/intro.en.mp4)
+
+</div>
+
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.en.svg" alt="Just bring the idea. No spec to write, agents still get what you mean: a seed is planted and three agents all picture the same carrot" width="100%">
