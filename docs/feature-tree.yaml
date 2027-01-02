@@ -92,6 +92,14 @@ needs:
             given: "本机仍有历史席位配置，部分设置可能已不适用"
             when: "检查环境，或点击对已识别旧配置的干净重装"
             then: "有效配置不弹修复提示；需要退休的旧配置先归档后重装，保留有效当前模型，真实复检通过；无法修复的当前错误说明具体原因"
+        evidence:
+          - scenario: retired-seats-repair
+            revision: sha256:4ca94510bd84f64e06910da4d6c34db60cb211ca762fce0da7393cc6e0132c51
+            tree_commit: ef44572136c1d9bd0c6ebb9be27ca98f0ba7ee0d
+            tested_commit: ef44572136c1d9bd0c6ebb9be27ca98f0ba7ee0d
+            record_commit: 77deba0617e36cd05b13b61cc380280f505a8213
+            record_path: docs/evidence/20270102-current-edd-seats.md
+            kind: automated-test
         excludes:
           - "命令行版升级时自动安装桌面版；只提示用户可自行安装的入口"
       - id: cloud
@@ -438,6 +446,14 @@ needs:
                 given: "任务已有派工指令，后来负责人改变工作意图或父子单范围"
                 when: "PM 回收结果、Worker 继续任务、Reviewer 核对证据"
                 then: "三方采用实际已观察的现行指令和相关范围变更，缺失来源明确标注；旧验收不冒充已经改变的行为"
+            evidence:
+              - scenario: current-shared-brief
+                revision: sha256:0963fdfcbca297f93d5b85eca60bbf415df9196843e2a38e94230b4d73f47182
+                tree_commit: ef44572136c1d9bd0c6ebb9be27ca98f0ba7ee0d
+                tested_commit: ef44572136c1d9bd0c6ebb9be27ca98f0ba7ee0d
+                record_commit: 77deba0617e36cd05b13b61cc380280f505a8213
+                record_path: docs/evidence/20270102-current-edd-seats.md
+                kind: automated-test
             excludes:
               - "PM 自己写代码、发布、碰密钥"
               - "派没有决定要做的事"
