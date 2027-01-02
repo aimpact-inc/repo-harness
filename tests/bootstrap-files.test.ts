@@ -17,7 +17,7 @@ function read(relPath: string): string {
 }
 
 describe("Bootstrap Script Contracts", () => {
-  test("root SKILL stays a compact five-action router", () => {
+  test("root SKILL stays a compact router", () => {
     const skill = read("SKILL.md");
     const body = skill.replace(/^---\n[\s\S]*?\n---\n/u, "");
     // The root SKILL.md is the router: every host loads it into context on every
