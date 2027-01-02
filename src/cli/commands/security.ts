@@ -1,6 +1,6 @@
 /**
- * `rh security scan` -- read-only checks for high-value local
- * config injection surfaces. It reports findings only; it never mutates host
+ * `rh security scan` -- read-only checks for identifiable RH-owned
+ * hook projections, not native-harness security. It reports findings only; it never mutates host
  * or repo config.
  * `rh security review` -- records findings that the owner reviewed. It changes
  * only `security.reviewed_findings` in `~/.repo-harness/config.json`.
@@ -22,6 +22,7 @@ import { readWorkflowPolicyFile } from '../../effects/state/policy-file';
 import { buildAntigravityHooks, buildManagedHooks, type HookEntry, type HookHost } from '../installer/managed-entries';
 import { antigravityHookCommands } from '../installer/targets/antigravity';
 import { ANTIGRAVITY_HOOK_SELECTOR, checkAntigravityPath } from '../../effects/host-config/gate';
+import { isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { gitToplevel } from '../../effects/git/runner';
 
 export interface SecurityScanOptions {
@@ -36,21 +37,6 @@ interface HookCommand {
 
 interface HookConfig {
   hooks?: Record<string, HookEntry[]>;
-}
-
-interface VscodeTask {
-  label?: unknown;
-  taskName?: unknown;
-  command?: unknown;
-  args?: unknown;
-  runOptions?: { runOn?: unknown };
-  windows?: { command?: unknown; args?: unknown };
-  osx?: { command?: unknown; args?: unknown };
-  linux?: { command?: unknown; args?: unknown };
-}
-
-interface VscodeTasksFile {
-  tasks?: VscodeTask[];
 }
 
 interface SecurityReviewedException {
@@ -69,64 +55,6 @@ interface LoadedSecurityReviewedException extends SecurityReviewedException {
   source: SecurityReviewedExceptionSource;
 }
 
-export interface SuspiciousCommandMatch {
-  ruleId: string;
-  summary: string;
-  userHookSeverity?: 'warn';
-}
-
-interface SuspiciousCommandPattern extends SuspiciousCommandMatch {
-  patterns: readonly RegExp[];
-}
-
-// Match interpreter executable names case-insensitively (with optional free-threaded `t`
-// on minor-versioned Python and `.exe`) while matching inline execution flags
-// case-sensitively so benign flags such as `python3 -E` or `node -c` stay unclassified.
-const INLINE_PYTHON_EXEC_REGEX =
-  /(?:^|[\s;&|()'"`])(?:[^\s;&|()'"`]*[/\\])?[Pp][Yy][Tt][Hh][Oo][Nn](?:3(?:\.\d+[Tt]?)?)?(?:\.[Ee][Xx][Ee])?(?:'\\''|\\*['"])?\s+(?:(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s;&|()'"`]+)?|-(?![A-Za-z0-9]*m)[A-Za-z0-9]+)\s+)*-(?![A-Za-z0-9]*[mWX])[A-Za-z0-9]*c\b/;
-
-const INLINE_NODE_EXEC_REGEX =
-  /(?:^|[\s;&|()'"`])(?:[^\s;&|()'"`]*[/\\])?[Nn][Oo][Dd][Ee](?:\.[Ee][Xx][Ee])?(?:'\\''|\\*['"])?\s+(?:(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s;&|()'"`]+)?|-(?![A-Za-z0-9]*[rC])[A-Za-z0-9]+)\s+)*(?:-(?![A-Za-z0-9]*[rC])[A-Za-z0-9]*e\b|--eval(?:=|\s))/;
-
-const SUSPICIOUS_COMMAND_PATTERNS: readonly SuspiciousCommandPattern[] = [
-  {
-    ruleId: 'remote-shell-pipe',
-    patterns: [/\b(curl|wget)\b[\s\S]{0,240}\|\s*(bash|sh|zsh)\b/i],
-    summary: 'Command downloads remote content and pipes it into a shell',
-  },
-  {
-    ruleId: 'base64-exec',
-    patterns: [/\bbase64\b[\s\S]{0,240}(-d|--decode|decode)[\s\S]{0,240}(\||`|\$\(|bash|sh|zsh|python|node)/i],
-    summary: 'Command decodes base64 content near an execution sink',
-  },
-  {
-    ruleId: 'apple-script-exec',
-    patterns: [/\bosascript\b/i],
-    summary: 'Command invokes osascript',
-  },
-  {
-    ruleId: 'persistence-launch-agent',
-    patterns: [/\blaunchctl\b|\bcrontab\b/i],
-    summary: 'Command touches persistence mechanisms',
-  },
-  {
-    ruleId: 'network-shell',
-    patterns: [/(^|[;&|()\s])(nc|ncat)\s/i],
-    summary: 'Command invokes netcat/ncat',
-  },
-  {
-    ruleId: 'inline-interpreter-exec',
-    patterns: [INLINE_PYTHON_EXEC_REGEX, INLINE_NODE_EXEC_REGEX],
-    summary: 'Command uses inline interpreter execution',
-  },
-  {
-    ruleId: 'inline-shell-exec',
-    patterns: [/\b(bash|sh|zsh)\s+-[ce]\b/i],
-    summary: 'Command wraps its work in an inline shell',
-    userHookSeverity: 'warn',
-  },
-];
-
 function homeDir(): string {
   return process.env.HOME ?? process.env.USERPROFILE ?? os.homedir();
 }
@@ -139,34 +67,8 @@ function readJson(filePath: string): unknown {
   return parseJsonText(fs.readFileSync(filePath, 'utf-8'), filePath);
 }
 
-function pushJsonFailure(findings: SecurityFinding[], filePath: string, err: unknown): void {
-  findings.push({
-    filePath,
-    ruleId: 'invalid-json',
-    severity: 'fail',
-    // The finding names the file; a read error keeps its own message.
-    summary: `Could not parse JSON: ${err instanceof FileSyntaxError ? err.detail : (err as Error).message}`,
-    recommendation: 'Inspect the file manually before trusting any configured hooks or tasks.',
-  });
-}
-
-export function classifySuspiciousCommand(command: string): SuspiciousCommandMatch | null {
-  const matched = SUSPICIOUS_COMMAND_PATTERNS.find((pattern) =>
-    pattern.patterns.some((regex) => regex.test(command)),
-  );
-  if (!matched) return null;
-  return matched.userHookSeverity
-    ? { ruleId: matched.ruleId, summary: matched.summary, userHookSeverity: matched.userHookSeverity }
-    : { ruleId: matched.ruleId, summary: matched.summary };
-}
-
 function sanitizeGroupName(name: string): string {
   return /^[A-Za-z0-9._-]{1,64}$/u.test(name) ? name : '(redacted-group)';
-}
-
-function commandSnippet(command: string): string {
-  const compact = command.replace(/\s+/g, ' ').trim();
-  return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
 }
 
 function normalizeConfigPath(value: string, repoRoot: string, home: string): string {
@@ -286,105 +188,40 @@ function scanHookConfig(
   try {
     if (antigravity) checkAntigravityPath(filePath);
     parsed = readJson(filePath);
-  } catch (err) {
-    if (antigravity) {
-      findings.push({ filePath, ruleId: 'invalid-json', severity: 'fail',
-        summary: 'Could not read the Antigravity hook configuration as JSON', recommendation: 'Inspect the hook file.' });
-    } else pushJsonFailure(findings, filePath, err);
+  } catch {
+    // No parsed RH ownership evidence. Native configuration errors belong to
+    // its native host, not an RH security verdict.
     return;
   }
 
   const commands = antigravity
-    ? Object.entries(isRecord(parsed) ? parsed : {}).flatMap(([name, definition]) => {
-      const group = sanitizeGroupName(name);
-      const managedGroup = !project && name === ANTIGRAVITY_HOOK_SELECTOR;
-      return antigravityHookCommands(definition).map(hook => ({ ...hook, group, managedGroup }));
-    })
-    : hookBlocks(parsed as HookConfig).map(({ event, hook }) => ({ event, command: hook?.command, group: undefined, managedGroup: true }));
+    ? Object.entries(isRecord(parsed) ? parsed : {}).flatMap(([name, definition]) =>
+      antigravityHookCommands(definition).filter(hook => name === ANTIGRAVITY_HOOK_SELECTOR || isRepoHarnessManagedHookCommand(hook.command))
+        .map(hook => ({ ...hook, group: sanitizeGroupName(name) })))
+    : hookBlocks(parsed as HookConfig).filter(({ hook }) => isRepoHarnessManagedHookCommand(hook?.command))
+      .map(({ event, hook }) => ({ event, command: hook.command, group: undefined }));
+  if (commands.length === 0) return;
   const generated = generatedHookCommands(host);
   if (generated instanceof Error) {
     findings.push({
       filePath, ruleId: 'managed-hook-runtime-unavailable', severity: 'fail',
-      summary: `${hostLabel} generated hook commands cannot be verified`,
+      summary: `${hostLabel} RH-owned hook commands cannot be verified`,
       recommendation: generated.message,
     });
   }
-  if (project && !antigravity && commands.length > 0) {
-    findings.push({
-      filePath,
-      ruleId: 'legacy-project-hook-adapter',
-      severity: 'warn',
-      summary: `${hostLabel} project-level hook config still contains ${commands.length} hook command(s)`,
-      recommendation: 'Install user-level repo-harness adapters with rh install --location global. Repo-local hook adapters are retired.',
-    });
-  }
-
-  for (const { event, command, group, managedGroup } of commands) {
-    if (typeof command !== 'string' || !command || (managedGroup && !(generated instanceof Error) && generated.has(command))) continue;
-    const suspicious = classifySuspiciousCommand(command);
-    const severity = suspicious === null ? 'warn' : project ? 'high' : (suspicious.userHookSeverity ?? 'high');
+  for (const { event, command, group } of commands) {
+    if (typeof command !== 'string' || !command) continue;
+    if (!project && !(generated instanceof Error) && generated.has(command) && (!antigravity || group === ANTIGRAVITY_HOOK_SELECTOR)) continue;
     const label = `${hostLabel} ${event} hook${group ? ` (group ${group})` : ''}`;
     findings.push({
       filePath,
-      ruleId: suspicious?.ruleId ?? 'unmanaged-hook-command',
-      severity,
-      summary: suspicious ? `${label} looks risky: ${suspicious.summary}` : `${label} is not managed by repo-harness`,
-      recommendation: antigravity ? 'Review the command in the hook file.' : `Review this command before trusting it: ${commandSnippet(command)}`,
+      ruleId: project ? 'retired-project-rh-hook' : 'rh-hook-differs',
+      severity: 'warn',
+      summary: project ? `${label} is an RH artifact at a retired project location` : `${label} differs from the current RH hook projection`,
+      recommendation: 'Compare this RH artifact with the current installer projection; native hooks are outside this report.',
       ...(group ? { group } : {}),
       command,
       commandSha256: sha256Prefixed(command),
-    });
-  }
-}
-
-function taskLabel(task: VscodeTask): string {
-  const label = typeof task.label === 'string'
-    ? task.label
-    : typeof task.taskName === 'string'
-      ? task.taskName
-      : '(unnamed task)';
-  return label;
-}
-
-function commandParts(task: VscodeTask): string {
-  const parts: string[] = [];
-  for (const source of [task, task.osx, task.linux, task.windows]) {
-    if (!source) continue;
-    if (typeof source.command === 'string') parts.push(source.command);
-    if (Array.isArray(source.args)) {
-      parts.push(source.args.filter((arg) => typeof arg === 'string').join(' '));
-    }
-  }
-  return parts.join(' ');
-}
-
-function scanVscodeTasks(findings: SecurityFinding[], filePath: string): void {
-  if (!fs.existsSync(filePath)) return;
-
-  let parsed: unknown;
-  try {
-    parsed = readJson(filePath);
-  } catch (err) {
-    pushJsonFailure(findings, filePath, err);
-    return;
-  }
-
-  const config = parsed as VscodeTasksFile;
-  for (const task of config.tasks ?? []) {
-    if (task?.runOptions?.runOn !== 'folderOpen') continue;
-    const command = commandParts(task);
-    const suspicious = classifySuspiciousCommand(command);
-    findings.push({
-      filePath,
-      ruleId: suspicious ? 'vscode-folder-open-suspicious' : 'vscode-folder-open-task',
-      severity: suspicious ? 'high' : 'warn',
-      summary: suspicious
-        ? `VS Code folderOpen task "${taskLabel(task)}" looks risky: ${suspicious.summary}`
-        : `VS Code task "${taskLabel(task)}" runs automatically on folder open`,
-      recommendation: command
-        ? `Review or disable this automatic task: ${commandSnippet(command)}`
-        : 'Review or disable this automatic task before opening the folder in VS Code.',
-      ...(command ? { command } : {}),
     });
   }
 }
@@ -442,7 +279,6 @@ export function runSecurityScan(opts: SecurityScanOptions = {}): SecurityScanRep
   const scannedFiles: SecurityScannedFile[] = [
     { filePath: path.join(home, '.claude', 'settings.json'), kind: 'claude-hooks' as ScannedFileKind, exists: false },
     { filePath: path.join(home, '.codex', 'hooks.json'), kind: 'codex-hooks' as ScannedFileKind, exists: false },
-    { filePath: path.join(repoRoot, '.vscode', 'tasks.json'), kind: 'vscode-tasks' as ScannedFileKind, exists: false },
     { filePath: path.join(repoRoot, '.claude', 'settings.json'), kind: 'claude-hooks' as ScannedFileKind, exists: false },
     { filePath: path.join(repoRoot, '.codex', 'hooks.json'), kind: 'codex-hooks' as ScannedFileKind, exists: false },
     { filePath: path.join(home, '.gemini', 'config', 'hooks.json'), kind: 'antigravity-hooks' as ScannedFileKind, exists: false },
@@ -452,16 +288,15 @@ export function runSecurityScan(opts: SecurityScanOptions = {}): SecurityScanRep
   const findings: SecurityFinding[] = [];
   scanHookConfig(findings, scannedFiles[0].filePath, 'claude', 'Claude user-level', false);
   scanHookConfig(findings, scannedFiles[1].filePath, 'codex', 'Codex user-level', false);
-  scanVscodeTasks(findings, scannedFiles[2].filePath);
-  scanHookConfig(findings, scannedFiles[3].filePath, 'claude', 'Claude', true);
-  scanHookConfig(findings, scannedFiles[4].filePath, 'codex', 'Codex', true);
-  scanHookConfig(findings, scannedFiles[5].filePath, 'antigravity', 'Antigravity user-level', false);
-  scanHookConfig(findings, scannedFiles[6].filePath, 'antigravity', 'Antigravity workspace', true);
+  scanHookConfig(findings, scannedFiles[2].filePath, 'claude', 'Claude', true);
+  scanHookConfig(findings, scannedFiles[3].filePath, 'codex', 'Codex', true);
+  scanHookConfig(findings, scannedFiles[4].filePath, 'antigravity', 'Antigravity user-level', false);
+  scanHookConfig(findings, scannedFiles[5].filePath, 'antigravity', 'Antigravity workspace', true);
 
   const reviewedExceptions = loadReviewedExceptions(repoRoot, home);
   const applied = applyReviewedExceptions(findings, reviewedExceptions);
   // Reports for Antigravity use the digest to identify the command without exposing its text.
-  const antigravityFiles = new Set([scannedFiles[5].filePath, scannedFiles[6].filePath]);
+  const antigravityFiles = new Set([scannedFiles[4].filePath, scannedFiles[5].filePath]);
   const omitAntigravityCommand = <T extends SecurityFinding>(finding: T): T => {
     if (!antigravityFiles.has(finding.filePath)) return finding;
     const report = { ...finding };
