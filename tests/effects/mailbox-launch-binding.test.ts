@@ -357,16 +357,16 @@ setInterval(() => {}, 1000);
     const env = mailboxFixtureEnv(home);
     const repository = String(9_460_000_000 + process.pid);
     const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
-    const orchestrator = seedHistoricalAssignment(daemon.paths.databasePath, {
-      repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
-    });
-    const orchKey = orchestrator.key;
+    const peer = mailboxClientRequest(env,daemon.supervisorKey(), {op:'register_assignment',
+      repository_id:repository,thread_id:'issue:99',role:'worker',session_id:'peer-session'});
+    expect(peer.ok).toBe(true);
+    const peerKey = (peer as {ok:true,result:{key:string}}).result.key;
     const repo = prepareHookRepo(home);
     const hookEnv = hookEnvironment(home, repo, repository, worker.key);
     const first = runCodexSessionStart(repo, hookEnv, { session_id: 'seat-session-1', source: 'startup' });
     expect(first.status, first.stderr).toBe(0);
     expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-1');
-    const sent = mailboxClientRequest(env, orchKey, {
+    const sent = mailboxClientRequest(env, peerKey, {
       op: 'send', message_id: 'mail-in-place', recipient: { repository_id: repository, thread_id: 'issue:45', role: 'worker' },
       purpose: 'coordinate', body: 'waiting through clear',
     });
@@ -570,9 +570,10 @@ setInterval(() => {}, 1000);
       op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
     });
     expect(refused).toEqual({ ok: false, error: 'mail_pm_route_conflict' });
-    const reg = seedHistoricalAssignment(daemon.paths.databasePath, {
-      repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
-    });
+    const registered = mailboxClientRequest(env,daemon.supervisorKey(),{op:'register_assignment',
+      repository_id:repository,thread_id:'issue:45',role:'worker'});
+    expect(registered.ok).toBe(true);
+    const reg = (registered as {ok:true,result:{key:string,assignment:{assignment_id:string,session_id:string}}}).result;
     expect(reg.assignment.session_id.startsWith('launch:')).toBe(true);
     const threadId = `codex-thread-${process.pid}`;
     const repo = join(home, 'hook-repo');
@@ -590,7 +591,7 @@ setInterval(() => {}, 1000);
       REPO_HARNESS_HOME: join(home, '.repo-harness'),
       HOOK_REPO_ROOT: repo,
       HOOK_HOST: 'codex',
-      REPO_HARNESS_SEAT: 'orchestrator',
+      REPO_HARNESS_SEAT: WORKER,
       REPO_HARNESS_SEAT_REPOSITORY: repository,
       REPO_HARNESS_WORKFLOW_PROFILE: 'routine',
       [SEAT_MAILBOX_KEY_ENV]: reg.key,
@@ -640,5 +641,14 @@ setInterval(() => {}, 1000);
     expect(mailboxClientRequest(env, daemon.supervisorKey(), {
       op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'fresh-orch',
     })).toEqual({ ok: false, error: 'mail_pm_route_conflict' });
+    const historical = seedHistoricalAssignment(daemon.paths.databasePath,{
+      repository_id:repository,thread_id:ORCHESTRATOR_THREAD_ID,role:'orchestrator',session_id:'historic',
+    });
+    expect(mailboxClientRequest(env,daemon.supervisorKey(),{op:'register_assignment',
+      repository_id:repository,thread_id:ORCHESTRATOR_THREAD_ID,role:'orchestrator',session_id:'replacement',
+    })).toEqual({ok:false,error:'mail_pm_route_conflict'});
+    expect(mailboxClientRequest(env,historical.key,{op:'caller_assignment'})).toEqual({ok:false,error:'mail_caller_unbound'});
+    expect(assignmentSessionId(daemon.paths.databasePath,historical.assignment.assignment_id)).toBe('historic');
+
   });
 });

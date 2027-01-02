@@ -21,7 +21,6 @@ import {
   isQuestionBoundary,
   isQuestionIdentifier,
   observeAskQuestionDelivery,
-  observeAskQuestionWake,
   pendingCardAnswer,
   planAskQuestionRecovery,
   renderAskQuestionMailBody,
@@ -41,7 +40,6 @@ import {
   type QuestionChoiceV1,
 } from '../../../core/board/attention-inbox/ask-question';
 import {
-  ORCHESTRATOR_THREAD_ID,
   nextMailboxActionState,
   type MailboxActionState,
   type MailboxMessageState,
@@ -75,7 +73,6 @@ export interface AskQuestionMailboxPortV1 {
 
 export interface AskQuestionWakePortV1 {
   inspect(input: { readonly question: AskQuestionV1; readonly wake_id: string }): AskQuestionWakeObservationV1;
-  recheck(input: { readonly question: AskQuestionV1; readonly wake_id: string; readonly message_id: string }): AskQuestionWakeObservationV1;
 }
 
 /** Durable question state lives under `<repo-harness-home>/board/`, outside the mailbox directory. */
@@ -395,16 +392,6 @@ function observeForRecovery(
   question: AskQuestionV1,
 ): AskQuestionMessageObservationV1 {
   try {
-    const message = question.layers.message;
-    if (question.state === 'open' && message.recovery === 'replacement_ready') {
-      // The Supervisor checked the terminal report. A new sender can only act on its own thread.
-      const caller = mailbox.callerThread();
-      if (caller.status !== 'ok' || caller.role !== 'worker'
-        || caller.repository_id !== question.repository_id || caller.thread_id !== question.thread_id) {
-        return { status: 'unknown' };
-      }
-      return { status: 'observed', state: message.state };
-    }
     return mailbox.inspect({ question, message_id: question.layers.message.message_id });
   } catch {
     return { status: 'unknown' };
@@ -419,20 +406,6 @@ function safeWakeInspect(wake: AskQuestionWakePortV1, question: AskQuestionV1): 
   }
 }
 
-function safeWakeRecheck(
-  wake: AskQuestionWakePortV1,
-  question: AskQuestionV1,
-): AskQuestionWakeObservationV1 {
-  try {
-    return wake.recheck({
-      question,
-      wake_id: question.layers.wake.wake_id,
-      message_id: question.layers.message.message_id,
-    });
-  } catch {
-    return { status: 'unknown' };
-  }
-}
 
 function settleActionAfterCall(
   question: AskQuestionV1,
@@ -453,7 +426,7 @@ function settleActionAfterCall(
 
 function executeMailboxAction(
   env: NodeJS.ProcessEnv,
-  effect: Exclude<AskQuestionRecoveryEffectV1, { kind: 'recheck_wake' }>,
+  effect: AskQuestionRecoveryEffectV1,
   mailbox: AskQuestionMailboxPortV1,
 ): AskQuestionV1 | null {
   const { question_id: questionId, action_id: actionId, message_id: messageId, kind } = effect;
@@ -819,23 +792,12 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
     }
     const applied: AskQuestionRecoveryEffectV1['kind'][] = [];
     for (const effect of effects) {
-      if (effect.kind !== 'recheck_wake') {
-        const settled = executeMailboxAction(env, effect, input.mailbox);
-        if (settled === null) {
-          current = readQuestion(env, stored.question_id);
-          continue;
-        }
-        current = settled;
-      } else if (input.wake !== undefined) {
-        const rechecked = safeWakeRecheck(input.wake, current);
-        if (rechecked.status === 'observed') {
-          current = updateQuestionById(env, stored.question_id, question => {
-            if (!sameQuestionRevision(question, current)) return question;
-            const wake = observeAskQuestionWake(question.layers.wake, rechecked);
-            return Object.freeze({ ...question, layers: Object.freeze({ ...question.layers, wake }) });
-          });
-        }
+      const settled = executeMailboxAction(env, effect, input.mailbox);
+      if (settled === null) {
+        current = readQuestion(env, stored.question_id);
+        continue;
       }
+      current = settled;
       applied.push(effect.kind);
     }
     outcomes.push(Object.freeze({
@@ -857,7 +819,7 @@ function confirmedReport(question: AskQuestionV1, messageId: string): boolean {
     && question.layers.actions.some(action => action.kind === 'send_question' && action.state === 'completed');
 }
 
-/** Bound worker reports to the logical inbox; historical unmarked records use their original native route. */
+/** Current Worker questions use the logical PM inbox; historical native receipts are readable, never resent. */
 export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env, options: { readonly timeoutMs?: number } = {}): AskQuestionMailboxPortV1 {
   const key = seatMailboxKey() ?? '';
   const requestOptions = options.timeoutMs === undefined ? undefined : { timeoutMs: options.timeoutMs };
@@ -892,17 +854,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
           && (result.state === 'queued' || result.state === 'processed')
           ? { status: 'ok', message_state: result.state } : { status: 'unknown', error: 'mail_response_invalid' };
       }
-      return call({
-        op: 'send',
-        message_id,
-        recipient: {
-          repository_id: question.repository_id,
-          thread_id: ORCHESTRATOR_THREAD_ID,
-          role: 'orchestrator',
-        },
-        purpose: 'report',
-        body,
-      });
+      return { status: 'explicit_failure', error: key === '' ? 'mail_caller_unbound' : 'mail_scope_denied' };
     },
     voidRequest({ question, message_id }) {
       if (question.delivery === 'pm_inbox') return { status: 'explicit_failure', error: 'mail_scope_denied' };

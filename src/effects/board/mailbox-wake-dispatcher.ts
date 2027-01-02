@@ -224,6 +224,13 @@ export function startMailboxWakeDispatcher(
   const processWake = async (wakeId: string): Promise<void> => {
     let wake = store.findWake(wakeId);
     if (wake === null || wake.state === 'closed') return;
+    // An old native role is history, not a wake destination. A definitely
+    // unsubmitted attempt may close; a submitted or unknown attempt must still
+    // retain/reconcile its real lease and turn evidence below.
+    if (wake.seat.role === 'orchestrator' && (wake.submission === 'not_attempted' || wake.submission === 'failed')) {
+      if (wake.state !== 'sent') closeWake(store, wake);
+      return;
+    }
     const active = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
     if (active !== null && active.host === null) return;
 
@@ -436,6 +443,7 @@ export function startMailboxWakeDispatcher(
   const syncStreams = (wakes: readonly MailboxWakeRecord[]): void => {
     for (const wake of wakes) {
       if (wake.state === 'closed' || wake.state === 'unavailable') continue;
+      if (wake.seat.role === 'orchestrator' && (wake.submission === 'not_attempted' || wake.submission === 'failed')) continue;
       const target = storedObserveTarget(wake);
       if (target === null || target.hc_address === null) continue;
       if (streams.has(wake.seat.repository_id)) continue;

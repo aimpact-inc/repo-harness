@@ -144,17 +144,16 @@ scheduling and leaves host resources shared with other loops in place.
 A logical seat address is `repository_id`, `thread_id` and role. Worker threads
 are `issue:<n>` or `issue:<n>:<qualifier>` when the launch has a `--qualifier`;
 two workers of one issue with different qualifiers are separate assignments and
-keep separate keys. A review thread is `pr:<pr>:<seat>`. The orchestrator role
-has the one thread `orchestrator` (`ORCHESTRATOR_THREAD_ID`); the service
-refuses an orchestrator on another thread, a recipient with role orchestrator
-and another thread, and any other role on that thread, so each repository has
-one orchestrator. The orchestrator learns a worker's thread from the issue and
-qualifier it used to launch that worker. When the Supervisor accepts a message for that
-seat, it pins the recipient to the current `assignment_id`. The session is a
-lease. The Supervisor records it on delivery evidence and uses the bound
-host-native ID for wakes. The launch path
-binds Codex `thread_id` and agy `conversation_id` as native IDs, separate from
-the logical mailbox thread.
+keep separate keys. A review thread is `pr:<pr>:<seat>`. The old
+`orchestrator` role and reserved thread survive only in historical records;
+they cannot authenticate or participate in current mailbox operations. The
+logical project PM finds the exact current Worker assignment by task and
+thread. When the Supervisor accepts a message for that Worker, it pins the
+recipient to the current `assignment_id`. The session is a lease; the
+Supervisor records it on delivery evidence and uses the host-native ID for
+wakes. Codex `thread_id` and agy `conversation_id` stay separate from the
+logical mailbox thread.
+
 
 Redispatch revokes the prior assignment's session and supersedes its queued
 messages. The new assignment receives messages addressed to its generation.
@@ -195,7 +194,7 @@ which can read that user's files.
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to its logical project PM. Coordinate another current same-repository Worker assignment; read its own verified project BBS context and match. Void or inspect messages it sent. No execution-slot read. |
-| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
+| Historical Orchestrator | No live binding or operations. Existing records may be read by authorized current consumers. |
 | Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to its logical project PM; read its own verified project BBS context and match. Void or inspect messages it sent. |
 | Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list live Worker bindings of that repository. The persistent project PM has its separate input channel. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue exact current PM-to-Worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
@@ -208,10 +207,8 @@ without granting approval, acceptance, action replay or slot release. ACK and
 processing remain distinct; only confirmed turn end for a delivered wake releases
 its slot. Historical message receipts remain unchanged.
 
-`list_execution_slots` is limited to the Supervisor and the current orchestrator
-of its own repository. The service refuses a worker and a request for another
-repository. The response carries lease metadata only, with no message body or
-key, and cannot release a slot. Release requires confirmed turn-end evidence for
+`list_execution_slots` is limited to the Supervisor. A native seat is not a lease authority. The response carries lease metadata
+only, with no message body or key, and cannot release a slot. Release requires confirmed turn-end evidence for
 a delivered wake.
 Current PM-to-Worker notices use the verified task claim and logical Worker thread. There is no generic pane-address program notice operation.
 
@@ -282,12 +279,6 @@ PR, scope and actual verification evidence; receipt is not acceptance or task
 completion. The PM records its own confirmed outcome against authoritative
 state, without a native coordinator processing command.
 
-Only worker reports switch to the mailbox. Program control to a verified
-advisor and the advisor's own peer handoff recovery continue until the resident
-advisor is removed. Neither falls back to a worker report. The resident advisor timer and
-its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
-`advisor_status_unknown` skips also continue until then.
-
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
 the wake, assignment and session. Each seat session holds at most one slot, and
 two seat sessions hold their slots independently. ACK stops redelivery of the
@@ -321,8 +312,7 @@ malformed or other-repository cursor is invalid. `rh mail match` accepts
 explicit tags only, returns issue suggestions and sets `judgment_required:
 true`. A suggestion identifies an issue; it is not a destination or authority.
 Both reads require the current native Worker or review-seat binding of the
-caller's own repository. The historical orchestrator read remains bound to its
-exact legacy assignment, not a new route. The service verifies the effective
+caller's own repository. The service verifies the effective
 checkout remotes and rechecks the caller and registration before serving a read.
 A logical PM reads the same BBS context through its internal exact-running-attempt
 tool, with the verified operator registration and current project configuration.
@@ -425,50 +415,17 @@ and the registry id of that checkout, and it ends only a terminal on that list
 after it reads the two labels again. The end of the grant ends the view of a
 shell, not the shell.
 
-### Orchestrator input evidence and restart authority
+### Current assignment and wake lifecycle
 
-The `UserPromptSubmit.inbox` hook records only the orchestrator session id and a
-monotone input sequence for Claude, Pi and Antigravity. Each submission clears
-the earlier check; no prompt text is stored. The orchestrator confirms the
-newest sequence from its live working terminal with `rh seats input-checked
-<sequence>` and records `--pending-input none|present` and
-`--open-interaction none|present`; an omitted flag records `unknown`. The
-confirmation binds the terminal, hc turn and session. The sequence is not owner
-words, authorization or approval.
-
-The orchestrator Stop hook writes only a reset request at the size cap (32 MiB
-for Claude and Pi, 4 MiB for Antigravity). The Supervisor decides a restart from
-externally observed facts: the same session and live bound terminal, a host
-other than Codex, an ended turn (after an open Stop request when one exists), a
-free execution slot, no queued mail, a valid handoff or one composed by the
-Supervisor, and a current input confirmation for the newest sequence whose
-checked working turn is the ended turn. Pending owner input and open
-interaction must be `none`. An early restart from 62.5 percent of the bound
-(20 MiB, 2.5 MiB) also requires no open `rh ask` question. The cap is a hard
-restart only with an open Stop request; without it the early conditions apply.
-Missing, stale or unknown evidence holds the restart. Codex receives no
-automatic restart. The Supervisor types keys only after rechecking the same
-facts immediately before the first key. It types no reset command into a
-`working`, `blocked` or unverified prompt. The first reset or exit command uses
-`hc send --if idle`. hc 0.1.23 refuses each other status word, so a seat that
-stays on `done` holds as `turn_not_idle`.
-
-For an otherwise eligible, confirmed hard-cap request, the Supervisor can prepare
-the handoff while the status stays `done`. It records one `restart_held` entry
-with reason `turn_not_idle` in the seat reset log for each request, session and
-turn. It sends no key and no message. A confirmed `idle` on the same turn lets
-the restart continue after the ordinary rechecks. A bare `done` or a stale input
-confirmation starts no automatic action.
-
-After a reset command, a missing session signal or a missing acknowledgement
-leaves the outcome uncertain. The Supervisor sends no further command or
-prompt for that request. A new session needs its own restart decision.
-
-The restart hold for queued mail includes each `acknowledged` message that is
-not `processed`, because the successor assignment gets none of it. An ACK does
-not release the restart. The current execution-slot lease outlives both ACK and
-`processed`. The Supervisor releases a slot only after a confirmed turn end for
-a delivered wake; ACK and `processed` exercise no release authority.
+The prior resident Orchestrator input-sequence, Stop hard-cap, handoff and
+automatic-restart protocol is retired with that role. The logical PM owns
+persistent dialogue; its Worker threads have the existing native session and
+mailbox lifecycle. Old queued native reports are retained as historical
+evidence, not current unread work. The Supervisor does not create new wakes
+or replay native submissions for those retired recipients. A definitely
+unsubmitted old wake may close without a new effect; an existing submitted
+or unknown wake retains its real execution slot until observations establish
+the actual matching turn end. ACK and processing never release that slot.
 
 A relaunch replaces the mailbox assignment. The Supervisor reserves it as the
 business action `relaunch:<assignment_id>` in the same synchronous step as the
@@ -487,32 +444,21 @@ timeout or an unconfirmed failure is an unknown outcome, so the sender keeps
 the explicit message ID and error evidence, reports the unknown outcome for
 reconciliation, does not send the message again and does not replay an
 uncertain action. `rh mail read <message-id>` is recipient only: a sender cannot
-query a sent message with it, even with the ID. The bound recipient orchestrator
-can use `rh mail read <message-id>` to verify an uncertain ACK or completion and
-must not repeat the underlying work.
-
-The advisor keeps its peer handoff self-recovery; the orchestrator requests no
-peer reset. `rh seats handoff` on the orchestrator records a request and prints
-steps. `rh seats handoff --write` writes the handoff and sends nothing. The
-request lowers no size threshold. `rh seats reset`
-from the advisor refuses a reset or a release of the orchestrator with
-`requester_held` after a mailbox ran in that home. The refusal comes from the
-execution-slot read, which serves only the Supervisor and the current
-orchestrator of the repository.
+query a sent message with it, even with the ID. The current Worker or reviewer
+may read and acknowledge its own receipt; neither should repeat underlying
+work just to regenerate a receipt.
 
 ## Consequences
 
-- The Board production report path uses assignment-bound mailbox messages
-  through `rh mail send` for worker reports only. `hc send` remains for the
-  `[rh-wake]` fallback, verified advisor notices and pane control.
+- Current Workers coordinate current same-project Worker threads with `rh mail send`; Worker/reviewer reports use `rh mail send-pm` and the logical PM inbox. Existing historical native report receipts are not recreated or resent. `hc send` remains for the `[rh-wake]` fallback and pane control.
 - Task-inbox v2 is retired (#4359). This seat mailbox is the only local
   message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
   reconciles host observations. The Supervisor coordinates per-repository loops;
   the legacy attention engine and labelled attention client are retired. It does
-  not replace owner authority, program control to a verified advisor or review
-  receipts. Wake adapters and question cards are downstream work.
+  not replace explicit owner decisions or review receipts. Worker wake adapters
+  and logical PM question delivery use the same durable observation model.
 - Rollback uses `git revert` of this decision and its pure contract together.
 
 ## Retired Options
@@ -521,3 +467,4 @@ orchestrator of the repository.
 - **Legacy attention engine and watcher:** Removed per-parent attention engine state, watcher loop, triage-apply stack, and the labelled attention client from the Supervisor and CLI.
 - **Auto-pilot (`rh autopilot`, `autopilot.json`):** Removed local per-repository auto-pilot control state and triage writer-target scaling.
 - **`ack-reset` protocol:** Removed the dead seat reset acknowledgment protocol.
+- **Resident Orchestrator/Advisor input and handoff:** Removed native owner-answer, processing, direct report, restart/handoff and wake producers. Retained historical facts are not live authority.

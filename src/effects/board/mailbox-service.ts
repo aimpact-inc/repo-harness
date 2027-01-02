@@ -964,14 +964,14 @@ function readDelivery(store: MailboxStore, binding: MailboxCallerBinding): Mailb
 function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
-  if (current === null) throw new MailboxServiceError(UNBOUND_CODE);
+  if (current === null || current.role === 'orchestrator') throw new MailboxServiceError(UNBOUND_CODE);
   return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
 }
 
 type SocketBinding =
   | { readonly kind: 'supervisor' }
   | { readonly kind: 'desktop'; readonly digest: string }
-  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding; readonly target: MailboxAssignmentTarget | null };
+  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding };
 
 async function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
@@ -1391,10 +1391,8 @@ function authenticate(
   if (digest === supervisorDigest) return { kind: 'supervisor' };
   if (access.grant(digest)) return { kind: 'desktop', digest };
   const seat = store.findActiveSeatByBindingDigest(digest);
-  if (seat === null) return null;
-  // bind_session can update a target without changing the assignment or the session on an open socket.
-  const target = seat.role === 'orchestrator' ? store.findActiveTarget(seat.assignment_id, seat.session_id) : null;
-  return { kind: 'seat', seat, target };
+  if (seat === null || seat.role === 'orchestrator') return null;
+  return { kind: 'seat', seat };
 }
 
 function attachConnection(
