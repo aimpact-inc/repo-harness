@@ -2338,7 +2338,7 @@ console.log(JSON.stringify({ id: 100 }));
       expect(await rpcOk(socketPath, key, observe)).toMatchObject({ targets: [{ seat: bound.assignment }] });
       expect(await rpcOk(socketPath, key, { ...observe, pid: 22 })).toEqual({ targets: [] });
       expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11 })).toEqual({ targets: [] });
-      expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
+      expect(await rpc(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
         .toMatchObject(invalid);
       for (const caller of [orch.key, launch.key, home.key, supervisor]) {
         for (const request of [roster, observe, revoke, ...(caller === supervisor ? [] : [grant])]) {
