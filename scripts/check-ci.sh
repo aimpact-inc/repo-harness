@@ -22,7 +22,7 @@ if [[ "$#" -gt 0 || ( -n "$base" && "$lane" != affected && "$lane" != architectu
 fi
 
 # Every lane waits its turn in the host test queue: release first, then FIFO.
-if ! bun "$ROOT/scripts/host-test-queue.ts" held; then
+if [[ "${CI_SKIP_QUEUE:-}" != 1 ]] && ! bun "$ROOT/scripts/host-test-queue.ts" held; then
   case "$lane" in
     release) queue_kind=release ;;
     all) queue_kind=full ;;
@@ -140,8 +140,10 @@ run_feature_tree() {
   fi
 }
 
-echo "[ci] install"
-bun install --frozen-lockfile
+if [[ "${CI_SKIP_INSTALL:-}" != 1 ]]; then
+  echo "[ci] install"
+  bun install --frozen-lockfile
+fi
 
 if [[ "$lane" == contracts ]]; then
   run_adr_contract "$base"
@@ -274,14 +276,16 @@ if [[ "$lane" == release ]]; then
 fi
 
 if [[ "$lane" == all || "$lane" == governance ]]; then
-  echo "[ci] typecheck"
-  bun run check:type
+  if [[ "${CI_SKIP_STATIC_DUPLICATES:-}" != 1 ]]; then
+    echo "[ci] typecheck"
+    bun run check:type
 
-  echo "[ci] state boundaries"
-  bun run check:state-boundaries
+    echo "[ci] state boundaries"
+    bun run check:state-boundaries
 
-  echo "[ci] protected Git paths"
-  bun scripts/check-protected-paths.ts --tracked
+    echo "[ci] protected Git paths"
+    bun scripts/check-protected-paths.ts --tracked
+  fi
 
   echo "[ci] helper projection"
   bun run check:helpers
