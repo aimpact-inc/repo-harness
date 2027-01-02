@@ -249,22 +249,16 @@ capability contracts before it writes host surfaces. The parent owns the transac
 and restores the prior CLI and host state when candidate verification fails. Registry installs ignore
 Bun's manifest cache. Package channels resolve to an exact version first.
 
-The candidate request is protocol 2 and has no `profile` field. A candidate
-refuses a protocol 1 request from an older parent before any write with
-`candidate_request_protocol_retired`, and prints the bootstrap
-`bun add -g repo-harness@<version> --no-cache && rh update`. An old
-parent re-reads the install state after the candidate returns and cannot read
-protocol 3, so the cutover cannot run under it.
+The candidate request and receipt use protocol 3. There is no `profile`
+field. Current requests omit `obsidian_skills` and `codegraph`; the candidate
+accepts those obsolete optional booleans only because the supported 0.46.0
+parent sends both and the 0.47.0 parent sends `obsidian_skills`. Neither
+field changes reconciliation or restores a retired integration.
 
-The published 0.21.2 updater checks new dependencies in the old process and
-rejects the 0.22.x renderer. Bootstrap once with a direct install, then run the
-installed CLI. On a host with Desktop, run the Desktop installer again instead:
-`bun add -g repo-harness` there replaces the package link of the app.
-
-```bash
-bun add -g repo-harness@latest --no-cache
-rh update
-```
+Requests of protocol 1 or 2 fail before any write with
+`candidate_request_protocol_retired`. For installations older than 0.46.0,
+use the current clean reinstall path described below, not a historical
+bridge or an ordinary update.
 
 ## Explicit-Only Skills
 
@@ -389,7 +383,7 @@ global package.
 | `remote_only` | A `local`-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
 | `cloud_only` | A `cloud`-only command runs on a local host. | Run the command in a cloud-profile container. |
 | `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
-| `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
+| `candidate_request_protocol_retired` | An older parent sent a protocol 1 or 2 candidate request. | Install the current release and use its clean reinstall path for an unsupported old installation. |
 
 ## Starting a project PM after retiring the old coordinator
 

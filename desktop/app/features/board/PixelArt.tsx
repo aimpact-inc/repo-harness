@@ -4,23 +4,25 @@ import { FACTORY_ART, FACTORY_PALETTE, type FactoryArtName } from "../../theme/f
 /** Left, top, width and height of a part of a picture, in its cells. */
 export type ArtCrop = readonly [x: number, y: number, width: number, height: number];
 
-/** One picture of the cast at its own size. Every edge falls on a device pixel, so nothing is smoothed. */
+/** One picture of the cast `scale` whole times its own size. Every edge falls on a device pixel, so nothing is smoothed. */
 export function PixelArt(props: {
   readonly name: FactoryArtName;
+  readonly scale?: 1 | 2 | 3;
   /** Shows only this part, in cells: a portrait. */
   readonly crop?: ArtCrop;
   readonly testID?: string;
 }) {
   const art = () => FACTORY_ART[props.name];
+  const scale = () => props.scale ?? 1;
   const part = (): ArtCrop => props.crop ?? [0, 0, art().width, art().height];
   return (
     <Canvas
       testID={props.testID}
       accessibilityElementsHidden
-      style={{ width: part()[2], height: part()[3] }}
+      style={{ width: part()[2] * scale(), height: part()[3] * scale() }}
       draw={(cx, size) => {
         const density = pixelRatio();
-        const snap = (value: number) => Math.round(value * density) / density;
+        const snap = (value: number) => Math.round(value * scale() * density) / density;
         const rects: readonly number[] = art().rects;
         const [x, y] = part();
         cx.clearRect(0, 0, size.width, size.height);
