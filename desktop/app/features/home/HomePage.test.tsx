@@ -46,7 +46,7 @@ describe("Home on live reads", () => {
     expect(text).toContain("已知 2 件事等你");
     expect(text).toContain("部署 · PR #125");
     expect(text).toContain("repo-harness · Ship the console");
-    expect(text).toContain("在总控窗口里说 PR #125 要不要部署");
+    expect(text).toContain("查看 PR #125 是否可以部署");
     expect(text).toContain("#213 有个问题");
     // The same-day clock omits the date. The fixed fixture crosses New Year.
     const nextCheck = localTimeWords(HOME_BOARD.next_check_at!, Date.now());
@@ -54,7 +54,7 @@ describe("Home on live reads", () => {
     expect(text).toContain("repo-harness-page · Fix the page header");
     for (const word of ["BBS", "UTC", "2027-01-01T", "执行位", "议题", "#board/"]) expect(text).not.toContain(word);
     for (const id of [DEPLOY, QUESTION]) expect(app.count(`id:home-wait-${id} >> role:button`)).toBe(1);
-    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+    expect(app.shows(`id:home-wait-open-${DEPLOY}`)).toBe(true);
 
     const answer = `id:home-wait-open-${QUESTION}`;
     expect(app.layout(answer)!.clipped).toBe(false);
@@ -110,7 +110,7 @@ describe("Home on live reads", () => {
     const ringed = (id: string) => app.viewStyle(`id:${id}`)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0) === true;
     for (const id of [
       "home-open-chat", "home-open-replay", "home-stat-waits", "home-stat-seats", "home-stat-merged",
-      `home-wait-pane-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
+      `home-wait-open-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
     ]) {
       await app.keyboard.press("tab");
       expect([id, ringed(id)]).toEqual([id, true]);
@@ -181,38 +181,48 @@ describe("Home on live reads", () => {
     // An earlier answer counts, so the row shows the recorded one.
     expect(said(app)).toContain("Answered “Own”");
     expect(app.shows(`id:home-wait-choice-${row}-shared`)).toBe(false);
-    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+    expect(app.shows(`id:home-wait-open-${DEPLOY}`)).toBe(true);
     expect(sent.map(({ path, question_id, choice_id }) => [path, question_id, choice_id])).toEqual(
       Array(2).fill([`/api/v1/repositories/${SECOND}/questions/answers`, id, "shared"]),
     );
   });
 
-  test("an authorization opens the orchestrator window and says why it did not", async () => {
+  test("an authorization opens its actual project without a native conversation grant or action", async () => {
     const calls: string[] = [];
-    let orchestrator: object | null = null;
-    const app = await openHome((path, body) => {
+    const app = await openHome((path, _body) => {
       if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
-      calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
-      if (path.endsWith("/read")) {
-        return ok({ protocol: 3, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [], shells: [] });
-      }
-      return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
+      calls.push(path);
+      return refused(403, "unexpected_write");
     });
-    const button = `id:home-wait-pane-${DEPLOY}`;
+    const button = `id:home-wait-open-${DEPLOY}`;
     await app.waitFor(button);
     await app.press(button);
-    await app.waitFor(`text:${translate("en", "home.open.none", { repository: "repo-harness" })}`);
-    expect(calls).toEqual(["read:", "close:"]);
-    const binding = `binding_${"c".repeat(64)}`;
-    orchestrator = {
-      thread_id: `thread_${"d".repeat(32)}`, binding, seat_ref: null, issue: null, host: "claude",
-      availability: { state: "unavailable", reason: "session_unbound" },
-      messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
-    };
-    await app.press(button);
-    await app.waitUntil(() => calls.length === 5);
-    expect(calls.slice(2)).toEqual(["read:", `focus:${binding}`, "close:"]);
+    await app.waitFor(`text:#board/${FIRST}`);
+    expect(calls).toEqual([]);
     expect(app.shows(`id:home-wait-problem-${DEPLOY}`)).toBe(false);
+  });
+
+  test("a logical PM owner decision opens its project without answering or acquiring a native grant", async () => {
+    const questionId = "owner-decision";
+    const card = questionCard({ ...createAskQuestion({
+      question_id: questionId, repository_id: "77", thread_id: "fixture", issue: 213,
+      question: "Release the result?", boundary: "release", choices: [], created_at: "2026-12-20T03:15:00Z",
+    }), delivery: "pm_inbox" as const });
+    const wait = { ...HOME_BOARD.owner_waits[1]!, id: sha256Hex(questionId), category: "release" as const };
+    const calls: string[] = [];
+    const app = await openHome((path, _body) => {
+      if (path === "/api/v1/home/bbs") return ok({ ...HOME_BOARD, owner_waits: [wait] });
+      calls.push(path);
+      return refused(403, "unexpected_write");
+    }, { network: {
+      [`http://127.0.0.1:43123/api/v1/repositories/${SECOND}/questions`]: {
+        body: { protocol: 1, kind: "operator_questions", repository_id: SECOND, questions: [card] },
+      },
+    } });
+    await app.waitFor("text:Release the result?");
+    await app.press(`id:home-wait-open-77-0-${wait.id}`);
+    await app.waitFor(`text:#board/${SECOND}`);
+    expect(calls).toEqual([]);
   });
 
   test("posts only the private empty read, drops refused data and ignores a late earlier success", async () => {

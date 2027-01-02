@@ -14,7 +14,7 @@ const shown = signal<HomeView>(HOME_VIEW_SAMPLE);
 const emptyQueue = (card: BbsCardV1): HomeView => homeViewFromBbs(
   { ...HOME_BOARD, repositories: [card], owner_waits: [], recent_merges: [], next_check_at: null },
   [{ repository_id: card.operator_repository_id, display_name: "sample" }],
-  { question: () => null, time: iso => iso, age: iso => iso, oldest: iso => iso, past: () => false, waitTitle: wait => wait.id, waitContext: (_wait, repository) => repository, paneWords: () => "" },
+  { question: () => null, time: iso => iso, age: iso => iso, oldest: iso => iso, past: () => false, waitTitle: wait => wait.id, waitContext: (_wait, repository) => repository, decisionWords: () => "" },
 );
 
 mount(() => (
@@ -39,7 +39,6 @@ mount(() => (
           const label = wait.kind === "question" ? wait.choices.find(row => row.id === choice)?.label : undefined;
           return accept() && label ? { state: "answered", choice: label } : { state: "open", reason: "No answer yet" };
         }}
-        onOpenPane={async (wait) => { last.set(`pane:${wait.id}`); return null; }}
         onOpenWait={(wait) => last.set(`open:${wait.id}`)}
         onOpenSeats={() => last.set("seats")}
         onOpenRepository={(id) => last.set(`repo:${id}`)}

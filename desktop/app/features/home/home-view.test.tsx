@@ -14,7 +14,7 @@ const FORMAT: HomeViewFormat = {
   past: () => false,
   waitTitle: (wait) => `wait ${wait.target_number}`,
   waitContext: (_wait, repository) => repository,
-  paneWords: () => "pane",
+  decisionWords: () => "pane",
 };
 
 const REGISTRY: readonly OperatorRepositoryV1[] = [

@@ -23,8 +23,6 @@ export interface HomeOverviewActions {
   readonly onAnswer: (wait: HomeWait, choiceId: string) => Promise<HomeAnswer>;
   /** A question without choices, or a review: open it where it lives. */
   readonly onOpenWait: (wait: HomeWait) => void;
-  /** An authorization: open the orchestrator pane, where the owner types the words. Resolves why it did not open. */
-  readonly onOpenPane: (wait: HomeWait) => Promise<string | null>;
 }
 
 const STAT_LABEL: Readonly<Record<HomeStat["id"], OperatorMessageKey>> = {
@@ -85,7 +83,6 @@ interface WaitPresses {
   /** Why the last press on this wait did not do its job. */
   readonly problem: (id: string) => string | null;
   readonly answer: (wait: HomeWait, choiceId: string) => void;
-  readonly openPane: (wait: HomeWait) => void;
 }
 
 function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
@@ -110,7 +107,6 @@ function createWaitPresses(actions: HomeOverviewActions): WaitPresses {
       answered.update(map => new Map([...map, [wait.id, result.choice]]));
       return null;
     }),
-    openPane: wait => void press(wait.id, () => actions.onOpenPane(wait)),
   };
 }
 
@@ -145,12 +141,6 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             )}
           </If>
         </View>
-        <If when={props.wait.kind === "authorization"}>
-          <Button size="sm" testID={`home-wait-pane-${id()}`} loading={props.presses.pending(id())}
-            onPress={() => props.presses.openPane(props.wait)}>
-            {t("console.wait.openPane")}
-          </Button>
-        </If>
         <If when={answer()}>
           {choice => (
             <Text testID={`home-wait-answer-${id()}`} class="text-sm text-success-text">
@@ -173,10 +163,10 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             </Each>
           </View>
         </If>
-        <If when={props.wait.kind !== "authorization" && answer() === null && choices().length === 0}>
+        <If when={answer() === null && choices().length === 0}>
           <Button size="sm" variant="outline" testID={`home-wait-open-${id()}`}
             onPress={() => props.actions.onOpenWait(props.wait)}>
-            {t(props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
+            {t(props.wait.kind === "authorization" ? "console.wait.openProject" : props.wait.kind === "review" ? "console.wait.openReview" : "console.wait.answer")}
           </Button>
         </If>
       </View>

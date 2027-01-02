@@ -1,9 +1,7 @@
 import { Scroll } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { BOARD_REPLAY_LOCATION, boardRepositoryLocation, type WorkspaceLocation } from "../../api/location";
-import { registeredLabel } from "../../api/reads";
 import { t } from "../../i18n";
-import { openOrchestrator } from "../conversation/conversation-api";
 import { answerQuestion } from "../questions/questions-api";
 import { HomeOverview, type HomeAnswer } from "./HomeOverview";
 import type { HomeView, HomeWait } from "./home-view";
@@ -38,7 +36,6 @@ export function HomePage(props: HomePageProps) {
         onOpenRepository={board}
         onOpenSeats={() => props.onNavigate({ workspace: "board", module: null, item: null })}
         onOpenWait={wait => board(wait.repository)}
-        onOpenPane={wait => {if(wait.kind==='authorization'&&wait.logical_question){board(wait.repository);return Promise.resolve(null);}return openOrchestrator(wait.repository, registeredLabel(props.repositories, wait.repository));}}
         onAnswer={answerWait}
       />
     </Scroll>

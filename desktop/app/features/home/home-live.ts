@@ -7,7 +7,7 @@ import type { BbsHomeRead } from "../../api/client";
 import { ageWords, localTimeWords, registeredLabel, repositoryById, truncatedCategories } from "../../api/reads";
 import { t } from "../../i18n";
 import { allWaitsKnown, homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
-import { waitItem, waitPaneWords, waitPhrase } from "./wait-words";
+import { waitItem, waitDecisionWords, waitPhrase } from "./wait-words";
 
 export type HomeRead =
   | { readonly state: "loading" }
@@ -136,7 +136,7 @@ export function liveHomeView(source: HomeSources): HomeView {
       const about = question(wait) === null ? title : wait.category === "ordinary" ? waitItem(wait) : waitPhrase(wait);
       return [repository, about].filter(Boolean).join(" · ");
     },
-    paneWords: waitPaneWords,
+    decisionWords: waitDecisionWords,
   });
   const known = !allWaitsKnown(view) && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
   const stats: HomeStat[] = [

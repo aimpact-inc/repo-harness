@@ -24,7 +24,7 @@ export const HOME_VIEW_SAMPLE: HomeView = {
       id: "pr-4349", repository: "repo-harness", kind: "authorization", freshness: "fresh",
       title: "合并 PR #4349 · 席位信箱 PRD",
       context: "repo-harness · CI 通过", age: "40 分钟前",
-      words: "在总控窗口里说「合并 #4349」",
+      words: "查看 PR #4349 的合并决策",
     },
     {
       id: "q-21", repository: "repo-harness", kind: "question", question_id: "q-21", freshness: "fresh",
