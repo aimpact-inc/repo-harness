@@ -372,6 +372,70 @@ describe("recorded replay from Home", () => {
     expect(parseWorkspaceLocation(workspaceHash(homeLocation(1_798_800_000_000)))).toEqual(homeLocation(1_798_800_000_000));
   });
 
+  test("returning Home at the end of a previous day preserves that date, not Today", async () => {
+    const date = "2026-12-31";
+    const end = localInstant(date, 23, 59);
+    const historical = projectBoardDay({
+      repository: "o/r", from: localInstant(date, 0), to: end, observed_at: end,
+      pulls: [pull(31, { created_at: localInstant(date, 8) })], pulls_truncated: false, launches: [], merged: null, day_finished: true,
+    });
+    const { app } = await openLine(() => ok(day(at(12))), { network: {
+      [DAY]: () => ok(day(at(12))),
+      [DAY.replace("2027-01-01", date)]: () => ok(historical),
+      "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", at(12), date) },
+      [`http://127.0.0.1:43123/api/v1/factory/day?date=${date}`]: { body: sampleDay("usual", date, end) },
+    } });
+    await replay(app);
+    await app.waitFor("id:line-card-1");
+    await app.press("id:line-day-back");
+    await app.waitFor("id:line-card-31");
+    expect(app.texts("id:line-clock")).toEqual(["23:59"]);
+    await app.press("id:replay-home");
+    await app.waitFor("id:home-factory");
+    expect(app.texts("id:factory-opened")).toContain(String(Date.parse(end)));
+    expect(app.texts("id:home-day-earlier")).toContain(translate("en", "home.day.yesterday"));
+    expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.end")]);
+    expect(app.texts("id:home-summary").join(" ")).toContain("Yesterday:");
+  });
+
+  test("an older replay link asks for that exact day, and an unreadable day never falls back to Today", async () => {
+    const previous = "2026-12-31", older = "2026-12-30";
+    const historical = (date: string, number: number) => projectBoardDay({
+      repository: "o/r", from: localInstant(date, 0), to: localInstant(date, 23, 59), observed_at: localInstant(date, 23, 59),
+      pulls: [pull(number, { created_at: localInstant(date, 8) })], pulls_truncated: false, launches: [], merged: null, day_finished: true,
+    });
+    for (const available of [true, false]) {
+      let readOlder = 0;
+      const { app } = await openLine(() => ok(day(at(12))), { network: {
+        [DAY]: () => ok(day(at(12))),
+        [DAY.replace("2027-01-01", previous)]: () => ok(historical(previous, 31)),
+        [DAY.replace("2027-01-01", older)]: () => ok(historical(older, 30)),
+        "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", at(12), previous) },
+        [`http://127.0.0.1:43123/api/v1/factory/day?date=${previous}`]: { body: sampleDay("usual", previous, localInstant(previous, 23, 59)) },
+        [`http://127.0.0.1:43123/api/v1/factory/day?date=${older}`]: () => {
+          readOlder++;
+          return available ? { body: sampleDay("usual", older, localInstant(older, 23, 59)) } : refused("factory_day_unavailable");
+        },
+      } });
+      await replay(app);
+      await app.waitFor("id:line-card-1");
+      await app.press("id:line-day-back");
+      await app.waitFor("id:line-card-31");
+      await app.press("id:line-day-back");
+      await app.waitFor("id:line-card-30");
+      await app.press("id:replay-home");
+      await app.waitFor(available ? "id:home-factory" : "id:home-factory-unread");
+      expect(readOlder).toBe(1);
+      expect(app.texts("id:factory-opened")).toContain(String(Date.parse(localInstant(older, 23, 59))));
+      expect(app.texts("id:home-day-earlier")).toContain(translate("en", "home.day.date", {month: 12, day: 30}));
+      if (available) expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.end")]);
+      else expect(app.shows("id:home-factory")).toBe(false);
+      await app.press("id:home-day-today");
+      await app.waitFor("id:home-factory");
+      expect(app.texts("id:home-factory-clock")).toEqual([translate("en", "home.day.now")]);
+    }
+  });
+
   test("the place where work has been longest is marked", async () => {
     const { app } = await openLine(() => ok(day(at(12))));
     await replay(app);

@@ -325,6 +325,11 @@ export function FactoryLine(props: {
     const next = localDay(new Date(year!, month! - 1, number! - days).getTime());
     date.set(next >= localDay(Date.now()) ? null : next);
   };
+  const homeMoment = (): number | null => {
+    if (date() === null && play.atEnd()) return null;
+    // A historical day remains historical at its end, even when its records cannot be read.
+    return timeline() !== null ? play.at() : Date.parse(`${date()}T23:59:59.999`);
+  };
   const project = () => props.repositories.find((r) => r.id === current())?.label ?? "";
   const copied = signal<"copied" | "failed" | null>(null);
   const copy = async (snapshot: BoardDayV1): Promise<void> => {
@@ -362,7 +367,7 @@ export function FactoryLine(props: {
             <If when={props.campus}>
               <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.set(true)}>{t("campus.full")}</Button>
             </If>
-            <Button testID="replay-home" variant="outline" size="sm" onPress={() => props.onHome(play.atEnd() ? null : play.at())}>{t("factory.replay.home")}</Button>
+            <Button testID="replay-home" variant="outline" size="sm" onPress={() => props.onHome(homeMoment())}>{t("factory.replay.home")}</Button>
             <If when={props.campus ? null : day()}>
               {(snapshot) => (
                 <DropdownMenu
