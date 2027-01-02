@@ -1793,7 +1793,7 @@ describe('Windows native hook rendering (#3939)', () => {
     });
   });
 
-  test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and POSIX output stays unchanged', () => {
+  test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and both require current policy', () => {
     withTempHome('rh-win32-claude-codex', (home) => {
       const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });
       expect(codexInstall.exitCode, codexInstall.lines.join('\n')).toBe(0);
@@ -1812,6 +1812,8 @@ describe('Windows native hook rendering (#3939)', () => {
         expect(cmd).toContain("$env:HOOK_HOST = 'codex'");
         expect(cmd).not.toContain('export HOOK_REPO_ROOT');
         expect(cmd).not.toContain('/dev/null');
+        expect(cmd).toContain("Test-Path -LiteralPath (Join-Path $repo '.ai/harness/policy.json') -PathType Leaf");
+        expect(cmd).not.toContain('workflow-contract.json');
         expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
       }
       expect(runInstall({ target: 'codex', location: 'global', platform: 'win32' }).lines).toContain(`[codex] unchanged: ${codexPath}`);
@@ -1831,13 +1833,13 @@ describe('Windows native hook rendering (#3939)', () => {
       expect(planned?.adoption.externalChange).toBe(true);
       expect(planned?.adoption.fragments[0]).toMatchObject({ selector: 'hooks.PreToolUse[edit]', inserted: '' });
 
-      // Claude on Windows keeps POSIX sh (Git Bash); POSIX rendering for both hosts is unchanged.
+      // Claude on Windows keeps POSIX sh (Git Bash); both platforms use only current policy.
       const claudeInstall = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
       expect(claudeInstall.exitCode, claudeInstall.lines.join('\n')).toBe(0);
       const claudeHooks = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks;
       expect(compareManagedHookProjection(claudeHooks, 'claude', process.env, 'win32').status).toBe('consistent');
       const route = routesForHost('codex')[0]!;
-      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \{ \[ -f "\$repo\/\.ai\/harness\/policy\.json" \] \|\| \[ -f "\$repo\/\.ai\/harness\/workflow-contract\.json" \]; \} \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
+      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \[ -f "\$repo\/\.ai\/harness\/policy\.json" \] \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
       expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
         buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
       );
