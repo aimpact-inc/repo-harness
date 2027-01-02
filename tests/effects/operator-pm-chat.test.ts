@@ -295,6 +295,41 @@ test('the shared tools reach one repository and one issue without exposing forei
   expect(pmSystemPrompt()).not.toContain('# Project whiteboard');
 });
 
+test('read_issue exposes page completeness and retrieves an older PM contract on demand without extra polling', async () => {
+  const answers: string[] = [];
+  const h = await start(async ({ call }) => {
+    answers.push((await call('read_issue', { number: 7 })).text);
+    answers.push((await call('read_issue', { number: 7, comments_page: 1 })).text);
+    return 'done';
+  });
+  h.github.extra = argv => {
+    const path = argv[3] ?? '';
+    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 25, body: 'Goal.' };
+    if (path.includes('/comments?per_page=20&page=2')) return [{ url: 'https://github.com/owner/repo/issues/7#issuecomment-60', created_at: '2026-12-31T06:00:00Z', author_association: 'OWNER', body: 'Later evidence.' }];
+    if (path.includes('/comments?per_page=20&page=1')) return [{ url: 'https://github.com/owner/repo/issues/7#issuecomment-40', created_at: '2026-12-30T06:00:00Z', author_association: 'OWNER', body: '**Instruction from the PM**\n\nWork intent: refactor\nGoal: Replace the old path.' }];
+    return null;
+  };
+  await h.say('Read the actual scope.');
+  expect(JSON.parse(answers[0]!)).toMatchObject({ comment_window: { page: 2, previous_page: 1, complete: false }, observed_work_contract: { status: 'partial', instruction_url: null, work_intent: null } });
+  expect(JSON.parse(answers[1]!)).toMatchObject({ comment_window: { page: 1, next_page: 2, complete: false }, observed_work_contract: { status: 'partial', instruction_url: 'https://github.com/owner/repo/issues/7#issuecomment-40', work_intent: 'refactor' } });
+});
+
+test('read_issue does not claim a complete contract when the returned comment count disagrees', async () => {
+  let result = '';
+  const h = await start(async ({ call }) => {
+    result = (await call('read_issue', { number: 7 })).text;
+    return 'done';
+  });
+  h.github.extra = argv => {
+    const path = argv[3] ?? '';
+    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 2, body: 'Goal.' };
+    if (path.includes('/comments?per_page=20&page=1')) return [];
+    return null;
+  };
+  await h.say('Read the scope.');
+  expect(JSON.parse(result)).toMatchObject({ comment_window: { complete: false }, observed_work_contract: { status: 'partial' } });
+});
+
 test('nothing goes on the board unseen, private, broken or without its report', async () => {
   let step: Script = () => '';
   const h = await start(turn => step(turn));

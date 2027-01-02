@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { decodeBbsContext, type BbsContextV1 } from '../../core/board/bbs';
+import { readPmWorkContract } from '../../core/board/pm-work-intent';
+import type { BoardCommentV1 } from '../../core/board/source';
 import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -334,18 +336,30 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
   };
 
   const readIssue: Omit<HostTool, 'name'> = {
-    description: 'Reads one issue or pull request of this repository with its newest comments.',
-    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 } }, ['number']),
-    handler: async ({ number }, { signal }) => {
+    description: 'Reads one issue or pull request of this repository with its newest comments. When the current PM contract is incomplete, request an earlier comments_page on demand; observe each page with its completeness and source URLs.',
+    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 }, comments_page: { type: 'integer', minimum: 1, description: 'Optional earlier page number from comment_window; omit for the newest page.' } }, ['number']),
+    handler: async ({ number, comments_page }, { signal }) => {
       const name = github();
       if (name === null) return refuse('github_unknown');
       if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return refuse('invalid_input');
       const path = `repos/${name}/issues/${number}`;
       const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
       if (!isRecord(issue)) return refuse('not_readable');
-      const page = Math.max(1, Math.ceil(Number(issue.comments) / COMMENTS));
-      const comments = Number(issue.comments) === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, created_at, body}]'], signal);
-      return readable(answer({ ...issue, newest_comments: comments ?? 'not readable' }));
+      const count = issue.comments;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return refuse('not_readable');
+      const last = Math.max(1, Math.ceil(count / COMMENTS));
+      const page = comments_page === undefined ? last : comments_page;
+      if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 || page > last) return refuse('invalid_input');
+      const comments = count === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, author_association, created_at, body: (.body // ""), performed_via_github_app: (if .performed_via_github_app then {slug: .performed_via_github_app.slug} else null end)}]'], signal);
+      const observed = Array.isArray(comments) && comments.every(c => isRecord(c) && typeof c.url === 'string' && typeof c.created_at === 'string' && typeof c.author_association === 'string' && typeof c.body === 'string');
+      const complete = observed && last === 1 && comments.length === count;
+      const contract = observed ? readPmWorkContract(comments as BoardCommentV1[], number) : null;
+      return readable(answer({ comment_window: { page, last, previous_page: page > 1 ? page - 1 : null, next_page: page < last ? page + 1 : null,
+          complete },
+        observed_work_contract: contract === null ? { status: 'unavailable' } : { status: complete ? 'complete' : 'partial',
+          instruction_url: contract.instruction?.url ?? null, scope_change_urls: contract.scope_changes.map(change => change.url), work_intent: contract.work_intent },
+        ...issue, page_comments: Array.isArray(comments) ? comments : 'not readable',
+      }));
     },
   };
 

@@ -1,6 +1,7 @@
 import type { Nodes } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { ACCEPTANCE_RECORD_HEADER, type BoardRequiredCheckV1 } from '../board-contract';
+import { readPmWorkContract } from '../pm-work-intent';
 import { sha256Hex } from '../../evidence/sha256';
 import { acceptanceReviewRound, isReviewThreadId } from '../../review/review-publish';
 import type { InstallProfile } from '../../skill-surface/plugin-manifest';
@@ -13,6 +14,7 @@ import {
   protocolComments,
   WRITE_ACCESS,
   type BoardCommentPageV1,
+  type BoardCommentV1,
 } from '../source';
 
 export interface ReviewOpenThreadV1 {
@@ -73,8 +75,11 @@ export type ReviewTextReadV1 =
   | { readonly status: 'observed'; readonly text: string }
   | { readonly status: 'unavailable'; readonly reason: string };
 
+export type ReviewIssueCommentsV1 =
+  | { readonly status: 'observed'; readonly page: BoardCommentPageV1 }
+  | { readonly status: 'unavailable'; readonly reason: string };
 export type ReviewIssueReadV1 =
-  | { readonly status: 'observed'; readonly issue: number; readonly title: string | null; readonly body: string }
+  | { readonly status: 'observed'; readonly issue: number; readonly title: string | null; readonly body: string; readonly comments?: ReviewIssueCommentsV1 }
   | { readonly status: 'unavailable'; readonly issue: number; readonly reason: string };
 
 export interface ReviewInputDocumentV1 {
@@ -369,9 +374,37 @@ function renderProtocolFindingsLines(input: ReviewInputDocumentV1): readonly str
   return lines;
 }
 
+/** Only the same complete, verified issue thread that the PM/worker contract parser reads. */
+function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'observed'}>, linkedComments: readonly BoardCommentV1[], incompleteIssues: readonly number[]): string[] {
+  const lines = ['', '#### PM Work Contract (issue thread, observed evidence)'];
+  if (read.comments === undefined || read.comments.status === 'unavailable') {
+    lines.push(`unknown: ${read.comments?.status === 'unavailable' ? read.comments.reason : 'issue comments not available'}. Read this issue's comments before judging PM intent; do not infer no instruction.`);
+    return lines;
+  }
+  if (read.comments.page.truncated) {
+    lines.push('unknown: issue comments were truncated; current PM instruction/scope cannot be established. Read the complete issue thread before judging PM intent.');
+    return lines;
+  }
+  const contract = readPmWorkContract(linkedComments, read.issue);
+  const scopeIncomplete = incompleteIssues.length > 0;
+  if (scopeIncomplete) lines.push(`Scope observation incomplete: comments of linked issues ${incompleteIssues.map(issue => `#${issue}`).join(", ")} are unavailable or truncated; they may affect this issue.`);
+  const instruction=contract.instruction;
+  if (!instruction) {
+    lines.push('No recognized PM instruction in the complete observed issue thread. Review the issue body and applicable acceptance evidence.');
+  } else {
+    lines.push(`Latest PM instruction: ${instruction.url} (created ${instruction.created_at}; author association ${instruction.author_association})`, '', instruction.body);
+  }
+  lines.push('', 'Subsequent material scope changes:');
+  if (contract.scope_changes.length === 0) lines.push(scopeIncomplete ? 'None observed in available complete issue threads; other scope changes unknown.' : 'None observed in the complete linked issue threads.');
+  for (const change of contract.scope_changes) lines.push('', `Scope change: ${change.url} (created ${change.created_at}; author association ${change.author_association})`, '', change.body);
+  if (contract.work_intent !== null) lines.push('', `${scopeIncomplete ? 'Observed work intent (linked scope incomplete)' : 'Current work intent'}: ${JSON.stringify(contract.work_intent)}`);
+  else lines.push('', 'Current work intent: not specified by a recognized PM contract.');
+  return lines;
+}
+
 /**
  * Render `.repo-harness/review-input/<pr>-<round>.md` with strictly 4 structured parts:
- * 1. Closed issues (`Goal`, `Do`, `Acceptance`, `Out of scope`),
+ * 1. Closed issues (body and latest observed PM instruction/scope),
  * 2. PR body,
  * 3. Earlier-round protocol findings, dispositions, and open review-publish threads (no third-party comments or emails),
  * 4. CI status (`Required / CI`) for the subject SHA,
@@ -394,6 +427,13 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
     sections.push('', `unavailable: no closed issues linked on PR #${input.pr}`);
   } else {
     const byNumber = new Map(input.issue_reads.map(read => [read.issue, read] as const));
+    const linkedComments: BoardCommentV1[] = [];
+    const incompleteIssues: number[] = [];
+    for (const number of new Set(input.closed_issues)) {
+      const read = byNumber.get(number);
+      if (read?.status === 'observed' && read.comments?.status === 'observed' && !read.comments.page.truncated) linkedComments.push(...read.comments.page.comments);
+      else incompleteIssues.push(number);
+    }
     for (const issueNumber of input.closed_issues) {
       const read = byNumber.get(issueNumber);
       if (read === undefined) {
@@ -409,6 +449,7 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
       for (const section of ISSUE_REVIEW_SECTIONS) {
         sections.push('', `#### ${section}`, extracted[section] ?? '(not specified)');
       }
+      sections.push(...renderIssueWorkContract(read,linkedComments,incompleteIssues));
     }
   }
   sections.push('', '## 2. PR Body', '');

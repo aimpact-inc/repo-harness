@@ -25,10 +25,11 @@ import {
   isHarnessOwnedReviewInput,
   renderReviewInputDocument,
   type ReviewIssueReadV1,
+  type ReviewIssueCommentsV1,
   type ReviewOpenThreadsStateV1,
   type ReviewTextReadV1,
 } from '../../../core/board/acceptance-gate/review-input';
-import { type BoardCommentPageV1 } from '../../../core/board/source';
+import { BOARD_PARENT_COMMENT_LIMIT, commentId, type BoardCommentPageV1 } from '../../../core/board/source';
 import { formatIssueRef } from '../../../core/board/github-repository';
 import { errorMessage } from '../../../core/evidence/error-message';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -145,7 +146,7 @@ export interface ReviewPorts {
   readonly pullRequests?: ReadonlyMap<number, BoardPullRequestV1>;
   /** Read a PR body for the offline review input file. */
   readonly readPullRequestBody?: (pr: number) => ReviewTextReadV1;
-  /** Read a closed issue title and body for the offline review input file. */
+  /** Read a linked issue body and its distinct comment thread for the offline review input. */
   readonly readIssueBody?: (issue: number) => ReviewIssueReadV1;
   /** Write `.repo-harness/review-input/<pr>-<round>.md` safely into the worktree and return its absolute path. */
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
@@ -451,8 +452,29 @@ export function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssu
     if (!isRecord(parsed) || (parsed.body !== null && typeof parsed.body !== 'string')) {
       return { status: 'unavailable', issue, reason: `GitHub returned no body field for issue #${issue}` };
     }
+    if (parsed.pull_request !== undefined || (parsed.number !== undefined && parsed.number !== issue)) {
+      return { status: 'unavailable', issue, reason: `GitHub returned a different subject rather than issue #${issue}` };
+    }
     const title = typeof parsed.title === 'string' ? parsed.title : null;
-    return { status: 'observed', issue, title, body: parsed.body ?? '' };
+    const count = typeof parsed.comments === 'number' && Number.isSafeInteger(parsed.comments) && parsed.comments >= 0 ? parsed.comments : null;
+    let comments: ReviewIssueCommentsV1;
+    try {
+      if (count !== null && count > BOARD_PARENT_COMMENT_LIMIT) {
+        comments = { status:'unavailable', reason:'issue comment history exceeds the existing complete-thread read limit (truncated)' };
+      } else {
+        const page = count === 0 ? {truncated:false,comments:[]} : readIssueComments(input, '{owner}/{repo}', issue, BOARD_PARENT_COMMENT_LIMIT);
+        // The issues endpoint also serves PR issue-comments. Bind the returned
+        // comment paths to this linked issue, not another PR or issue number.
+        const issueUrl=typeof parsed.html_url==='string' ? parsed.html_url : null;
+        const matched=page.comments.every(comment => commentId(comment.url)!==null && comment.url.includes(`/issues/${issue}#issuecomment-`)
+          && (issueUrl===null || comment.url.startsWith(`${issueUrl}#issuecomment-`)));
+        comments = matched ? { status:'observed',page:count !== null && page.comments.length !== count ? {...page,truncated:true} : page }
+          : { status:'unavailable',reason:'issue comment source does not match this linked issue' };
+      }
+    } catch {
+      comments = { status:'unavailable',reason:'issue comment history unavailable or exceeds the complete-thread read limit (possibly truncated)' };
+    }
+    return { status: 'observed', issue, title, body: parsed.body ?? '', comments };
   } catch (error) {
     return { status: 'unavailable', issue, reason: errorMessage(error) };
   }
@@ -514,6 +536,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
   const refused: Array<ReviewResultV1['refused'][number]> = [];
   if (context.dry_run) return { started, refused };
   const pendingByTab = new Map<string, Set<string>>();
+  // One observation per linked issue per actual review batch; never reuse across cycles.
+  const issueObservations = new Map<number, ReviewIssueReadV1>();
   const refuse = (pr: number, reason: string) => { refused.push({ pr, reason }); context.observe?.({ kind: 'refused', pr, reason }); };
   for (const decision of decisions) {
     if (decision.action !== 'start') continue;
@@ -529,9 +553,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const baseRef = decision.base_ref ?? prBoard?.base_ref;
     const baseSha = decision.base_sha ?? prBoard?.base_sha;
     const closedIssues = prBoard?.closes ?? ports.closingIssues?.get(decision.pr) ?? [];
-    const issueReads: ReviewIssueReadV1[] = closedIssues.map(issue => (
-      ports.readIssueBody ? ports.readIssueBody(issue) : { status: 'unavailable', issue, reason: 'issue reader unavailable' }
-    ));
+    const issueReads: ReviewIssueReadV1[] = closedIssues.map(issue => {
+      const previous=issueObservations.get(issue);
+      if (previous !== undefined) return previous;
+      const read=ports.readIssueBody?.(issue) ?? { status:'unavailable',issue,reason:'issue reader unavailable' } as const;
+      issueObservations.set(issue,read);
+      return read;
+    });
     const prBody: ReviewTextReadV1 = ports.readPullRequestBody
       ? ports.readPullRequestBody(decision.pr)
       : { status: 'unavailable', reason: 'PR body reader unavailable' };

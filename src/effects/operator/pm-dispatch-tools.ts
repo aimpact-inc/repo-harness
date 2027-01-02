@@ -3,7 +3,7 @@ import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { CLAIM_HEADER, field, issueClaim, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
+import { CLAIM_HEADER, field, issueClaim, protocolComments, WRITE_ACCESS, type BoardCommentPageV1 } from '../../core/board/source';
 import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
@@ -16,7 +16,7 @@ import { renderInstruction, renderIssueChange, type PmStatement } from '../../co
 import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { parseClosingReferences } from '../../core/publication/closing-references';
-import { parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../../core/board/seats-dispatch/dispatch-input';
+import { parseScopeChangeComment, WORK_INTENTS, WORK_INTENT_GUIDANCE } from '../../core/board/pm-work-intent';
 import { errorMessage } from '../../core/evidence/error-message';
 import { newestComments, type GithubGet } from './github-read';
 import type { GithubWrite } from './github-write';
@@ -178,7 +178,7 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     let report:ReturnType<typeof parseScopeChangeComment>=null;
     try {
       const page=await comments(changed,signal);
-      const record=protocolComments(page,SCOPE_CHANGE_HEADER).find(each=>each.url===url);
+      const record=page.comments.find(each=>each.url===url&&WRITE_ACCESS.has(each.author_association));
       report=record?parseScopeChangeComment(record):null;
     }catch{/* Canonical report read failed; no worker notice is submitted. */}
     for(const issue of issues){
@@ -286,6 +286,8 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
   const changeIssue = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
     const edits = optional(input.edits, value => rows(value, edit)) ?? [];
+    const work_intent = optional(input.work_intent, oneOf(WORK_INTENTS));
+    const why = edits.length > 0 || work_intent !== null ? line(input.why) : null;
     const words = optional(input.comment, text);
     const under = optional(input.parent, id);
     const affects = unique([number, ...(optional(input.affects, value => rows(value, id)) ?? [])]);
@@ -293,30 +295,29 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     const labels = labelsOf(input, issue.labels);
     const parent = under === issue.parent ? null : under;
     const relabel = labels.length !== issue.labels.length || labels.some(label => !issue.labels.includes(label));
-    if (edits.length === 0 && words === null && parent === null && !relabel) invalid('Nothing changes.');
+    if (edits.length === 0 && work_intent === null && words === null && parent === null && !relabel) invalid('Nothing changes.');
     if (parent !== null) {
       if (parent === number) invalid('An issue is not its own parent.');
       await openParent(parent, signal);
     }
     let url: string | null = null;
     let written = words;
-    if (edits.length > 0) {
-      const why = line(input.why);
+    if (edits.length > 0 || work_intent !== null) {
       const before = issue.body.replace(/\r\n?/gu, '\n');
-      const after = applyBoardEdits(before, edits);
+      const after = edits.length > 0 ? applyBoardEdits(before, edits) : before;
       publicText(edits.map(each => each.new_text).join('\n'));
-      const report = renderIssueChange({ edits, why, affects });
+      const report = renderIssueChange({ edits, why: why!, affects, ...(work_intent !== null && { work_intent }) });
       publicText(words === null ? report : `${report}\n\n${words}`);
       // The report comes first, so no change stands without the old words.
       written = words === null ? report : `${report}\n\n${words}`;
       url = await comment(number, written, signal);
       const withdraw = () => comment(number, `The change in ${url} did not go into the issue.`, signal);
-      if ((await issueOf(number, signal)).body !== issue.body) {
+      if (edits.length > 0 && (await issueOf(number, signal)).body !== issue.body) {
         await withdraw();
         throw new Refusal('issue_changed', 'Somebody changed the issue. Read it again.');
       }
-      await write('PATCH', `repos/${name()}/issues/${number}`, { body: after }, '{number}', signal);
-      if ((await issueOf(number, signal)).body.replace(/\r\n?/gu, '\n').trimEnd() !== after.trimEnd()) {
+      if (edits.length > 0) await write('PATCH', `repos/${name()}/issues/${number}`, { body: after }, '{number}', signal);
+      if (edits.length > 0 && (await issueOf(number, signal)).body.replace(/\r\n?/gu, '\n').trimEnd() !== after.trimEnd()) {
         await withdraw();
         throw new Refusal('write_failed', 'GitHub did not take the new text of the issue.');
       }
@@ -343,10 +344,11 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
 
   const dispatchIssue = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
+    const work_intent = oneOf(WORK_INTENTS)(input.work_intent);
     const done = rows(input.done_when, statement);
     if (done.length === 0) invalid('Say when the work counts as done.');
     const { state, parent, labels } = await issueOf(number, signal);
-    const base = renderInstruction({ goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] });
+    const base = renderInstruction({ work_intent, goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] });
     const linked = labels.filter(label => label.startsWith(FEATURE_LABEL_PREFIX));
     const found = linked.length === 1 ? observedFeature(linked[0]!.slice(FEATURE_LABEL_PREFIX.length)) : null;
     const featureEvidence = found ? `\n\nFeature tree (observed source; recheck docs/feature-tree.yaml):\n${featureText(found)}` : linked.length ? `\n\nFeature linkage: ${linked.join(', ')} (current feature source unverified; recheck docs/feature-tree.yaml).` : '';
@@ -462,24 +464,26 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
   const number = { type: 'integer', minimum: 1 };
 
   return {
-    create_issue: tool('create_issue', 'Creates an issue in this repository. The body says the goal, the scope, what is out of scope and when it counts as done.', toolInput({
+    create_issue: tool('create_issue', 'Creates an issue in this repository. The body states the concise goal and acceptance outcome; dispatch_issue supplies the detailed assignment once.', toolInput({
       title: { type: 'string' }, body: { type: 'string', description: 'Markdown. It is as public as the repository.' }, ...labelInputs,
     }, ['title', 'body']), createIssue),
-    change_issue: tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route, tier and optional feature ID. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
+    change_issue: tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route, tier and optional feature ID. A material change of text or work intent posts a sourced scope-change comment with the old and new words when applicable. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
       number,
       edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']), description: 'Each edit replaces one exact text, which occurs once in the body.' },
-      why: { type: 'string', description: 'The reason of the edits, with the link to the decision.' },
+      work_intent: { type: 'string', enum: WORK_INTENTS, description: 'Change the current work intent only for a material authorized direction change; include why.' },
+      why: { type: 'string', description: 'The real reason of the edits or changed work intent, with the link to the decision.' },
       comment: { type: 'string', description: 'Words for the issue, for example an answer to its worker.' },
       affects: { type: 'array', items: number, description: 'Other issues that the change concerns.' },
       ...labelInputs,
     }, ['number']), changeIssue),
     dispatch_issue: tool('dispatch_issue', 'Starts a coding agent on one issue through rh, which selects the agent and its worktree. The instruction goes on the issue as a comment, and the worker reads it first.', toolInput({
       number,
-      goal: statementInput('The part of the goal that this work serves.'),
-      limits: { type: 'array', items: statementInput('A decided or a dropped entry of the whiteboard that limits this work.') },
-      done_when: { type: 'array', minItems: 1, items: statementInput('One scenario that shows that the work is done.') },
+      work_intent: { type: 'string', enum: WORK_INTENTS, description: 'Classify the work independently of route and risk. ' + WORK_INTENTS.map(intent => `${intent}: ${WORK_INTENT_GUIDANCE[intent]}`).join(' ') },
+      goal: statementInput('The part of the goal that this work serves, including the approved target for a refactor.'),
+      limits: { type: 'array', items: statementInput('Decided or dropped whiteboard entries and concrete contract boundaries. A gate needs a real actor, intended action and failure that the native harness or existing authority cannot already handle.') },
+      done_when: { type: 'array', minItems: 1, items: statementInput('An observable outcome or comparison that proves the selected work intent, with its source.') },
       modules: { type: 'array', items: { type: 'string' }, description: 'The names of the modules that the work changes.' },
-    }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
+    }, ['number', 'work_intent', 'goal', 'limits', 'done_when']), dispatchIssue),
     stop_work: tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
     review_pull_request: tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
   };

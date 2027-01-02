@@ -16,6 +16,7 @@ import {
   renderDispatchInputDocument,
   withDispatchInputOwnershipMarker,
 } from '../src/core/board/seats-dispatch/dispatch-input';
+import { renderInstruction } from '../src/core/operator/pm-dispatch';
 import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
@@ -852,7 +853,8 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
 
 test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
   const tasks: string[] = [];
-  const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
+  const claims: string[] = [];
+  const run = ports({ comment: (_issue, text) => { claims.push(text); return 'https://github.com/o/r/issues/1#issuecomment-101'; }, placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
   expect(tasks[0]).toContain('Work as the writer assigned by the project PM');
@@ -861,6 +863,14 @@ test('the emitted worker packet carries the current EDD brief and Authority line
   expect(tasks[0]).not.toContain('hc send');
   expect(tasks[0]).not.toContain('--thread-id');
   expect(tasks[0]).toContain(`Authority: ${WORKER_AUTHORITY}`);
+  expect(claims).toHaveLength(1);
+  expect(claims[0]).toContain('Scope: issue #1 and its current PM instruction and scope changes, when present');
+  expect(claims[0]).toContain('Not in scope: changes outside the declared goal and limits.');
+  const parsed = issueClaim({ truncated: false, comments: [{
+    url: 'https://github.com/o/r/issues/1#issuecomment-101', created_at: '2026-12-09T01:00:00Z',
+    author_association: 'MEMBER', body: claims[0]!,
+  }] }, 1);
+  expect(parsed).toMatchObject({ status: 'active', bundle: null, role: 'writer' });
 });
 
 test('a tab failure before the request releases the claim; an ambiguous one keeps it and reports launch_unknown', async () => {
@@ -2053,6 +2063,7 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(isHarnessOwnedDispatchInput(doc, 4184)).toBe(false);
   expect(isHarnessOwnedDispatchInput(`${DISPATCH_INPUT_VERSION_MARKER}\n${restLines.join('\n')}`, 4183)).toBe(false);
   expect(isHarnessOwnedDispatchInput(`${line2}\n${restLines.join('\n')}`, 4183)).toBe(false);
+  expect(doc).not.toContain('## Current Work Contract');
   expect(doc).toContain('- Lead issue: #4183');
   expect(doc).toContain('- Bundle issues: #4183, #4184');
   expect(doc).toContain('- Route class: deep');
@@ -2082,6 +2093,55 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(doc).toContain('unavailable: gh read failed');
 });
 
+test('dispatch packet presents the current write-access PM App instruction and targeted changes before historical body', () => {
+  const record = (id: number, body: string, association = 'MEMBER') => ({
+    url: `https://github.com/o/r/issues/4201#issuecomment-${id}`,
+    created_at: `2026-12-09T01:0${id}:00Z`, body, author_association: association,
+    author_login: 'rh[bot]', performed_via_github_app: { slug: 'repo-harness' },
+  });
+  const source = 'https://github.com/o/r/issues/4201';
+  const instruction = (goal: string) => renderInstruction({
+    work_intent: 'refactor', goal: { text: goal, source },
+    limits: [{ text: 'Keep native user settings', source }],
+    done_when: [{ text: 'Old implementation is retired', source }], modules: [],
+  });
+  const change = (why: string, affects = '#4201') => [
+    'repo-harness scope change', 'Re: coordinator decision', 'Changed: confirmed replacement scope',
+    `Why: ${why}`, `Affects: ${affects}`,
+  ].join('\n');
+  const doc = renderDispatchInputDocument({
+    lead_issue: 4201, bundle_issues: [4201], parent: 4200, route_class: 'fast', tier: 'medium', branch: 'feat/4201',
+    claim_urls: [], adr_paths: [],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4201], holds: [], seat_limits: { worker: 1 } },
+    parent_comments: { truncated: false, comments: [
+      { ...record(5, change('Parent confirms the retirement')), url: 'https://github.com/o/r/issues/4200#issuecomment-5' },
+      { ...record(6, change('Unrelated scope', '#9999')), url: 'https://github.com/o/r/issues/4200#issuecomment-6' },
+    ] },
+    issues: [{ status: 'observed', issue: 4201, title: 'Replace implementation',
+      body: 'Original body suggests an obsolete narrow patch.',
+      comments: { truncated: false, comments: [
+        record(1, instruction('Superseded goal')), record(2, instruction('Replace the retired implementation')),
+        record(3, instruction('Untrusted goal'), 'NONE'), record(4, 'App chatter is not an instruction'),
+      ] },
+    }],
+  });
+  expect(doc.indexOf('## Current Work Contract')).toBeLessThan(doc.indexOf('## Unit Metadata'));
+  expect(doc.indexOf('Replace the retired implementation')).toBeLessThan(doc.indexOf('#### Body'));
+  expect(doc.indexOf('Parent confirms the retirement')).toBeLessThan(doc.indexOf('#### Body'));
+  expect(doc).toContain('Effective observed work intent: refactor');
+  expect(doc).toContain('Keep native user settings');
+  expect(doc).toContain('Old implementation is retired');
+  expect(doc).toContain('issuecomment-2');
+  expect(doc).toContain('issuecomment-5');
+  expect(doc).toContain('authority is not independently verified');
+  expect(doc).not.toContain('Superseded goal');
+  expect(doc).not.toContain('Untrusted goal');
+  expect(doc).not.toContain('App chatter');
+  expect(doc).not.toContain('Unrelated scope');
+  expect(doc).not.toContain('<=10-file');
+  expect(doc).not.toContain('L2 skeleton');
+});
+
 test('dispatch-input maps every RoutingClass value to its execution mode with A12 time ceiling, dispatched_at redaction, resource posture, and SHA-256 ownership integrity', () => {
   const baseInput = {
     parent: 4200,
@@ -2108,13 +2168,13 @@ test('dispatch-input maps every RoutingClass value to its execution mode with A1
     },
     {
       routeClass: 'normal' as const,
-      label: 'normal (boundary-locked)',
-      posture: 'converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.',
+      label: 'normal',
+      posture: 'converge efficiently and verify the intended outcome.',
     },
     {
       routeClass: 'fast' as const,
-      label: 'fast (strict-bounded)',
-      posture: 'stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.',
+      label: 'fast',
+      posture: 'use focused effort and targeted checks; raise a real blocker if needed.',
     },
   ] as const;
 
@@ -2242,14 +2302,14 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(written1).not.toContain('secret-abc-123');
     const written3 = readFileSync(join(positive.worktree, dispatchInputRelativePath(3)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written3, 3)).toBe(true);
-    expect(written3).toContain('- Execution mode: normal (boundary-locked)');
+    expect(written3).toContain('- Execution mode: normal');
     expect(written3).toContain(`- Dispatched at: ${fixedNow}`);
-    expect(written3).toContain('- Resource posture: converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.');
+    expect(written3).toContain('- Resource posture: converge efficiently and verify the intended outcome.');
     const written4 = readFileSync(join(positive.worktree, dispatchInputRelativePath(4)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written4, 4)).toBe(true);
-    expect(written4).toContain('- Execution mode: fast (strict-bounded)');
+    expect(written4).toContain('- Execution mode: fast');
     expect(written4).toContain(`- Dispatched at: ${fixedNow}`);
-    expect(written4).toContain('- Resource posture: stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.');
+    expect(written4).toContain('- Resource posture: use focused effort and targeted checks; raise a real blocker if needed.');
     const written5 = readFileSync(join(positive.worktree, dispatchInputRelativePath(5)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written5, 5)).toBe(true);
     expect(written5).toContain('- Execution mode: deep');

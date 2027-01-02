@@ -8,13 +8,14 @@ import { redactReviewInputText } from '../../security/review-input-redaction';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
 import {
-  BOUNDARY_QUESTION_HEADER, DECISION_HEADER, WRITE_ACCESS, commentId, field, parseDecisionComment,
+  BOUNDARY_QUESTION_HEADER, DECISION_HEADER, WRITE_ACCESS, parseDecisionComment,
   type BoardCommentPageV1, type BoardCommentV1,
 } from '../source';
 
 export const DISPATCH_INPUT_VERSION_MARKER = '<!-- repo-harness:dispatch-input v1 -->';
 const DISPATCH_INPUT_INTEGRITY_MARKER = /^<!-- repo-harness-dispatch-input:v1 issue=(?<issue>[1-9][0-9]*) sha256=(?<sha>[0-9a-f]{64}) -->$/u;
-export const SCOPE_CHANGE_HEADER = 'repo-harness scope change';
+import { readPmWorkContract, parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../pm-work-intent';
+export { parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../pm-work-intent';
 
 interface DispatchModeSpec {
   readonly label: string;
@@ -27,21 +28,21 @@ const modeSpec = (label: string, directive: string, resourcePosture: string): Di
 
 const DEEP_MODE = modeSpec(
   'deep',
-  'own self-directed exploration, root-cause tracing, and convergence within declared boundaries and acceptance checks; run §3.1 architecture loop only on cross-module/entrypoint boundary changes or bound Refactor IDs; consolidate same-file same-tier siblings directly and note them in the PR.',
+  'use available effort for root-cause tracing, design exploration and verified convergence on the assigned intent.',
   'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
 );
 
 const DISPATCH_MODES: Readonly<Record<RoutingClass, DispatchModeSpec>> = Object.freeze({
   deep: DEEP_MODE,
   normal: modeSpec(
-    'normal (boundary-locked)',
-    'follow locked boundaries and L2 skeleton literally; you may use explorer for read-only discovery; stop with a boundary question on any unclosed design branch.',
-    'converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.',
+    'normal',
+    'use balanced effort and focus on the assigned intent and acceptance evidence.',
+    'converge efficiently and verify the intended outcome.',
   ),
   fast: modeSpec(
-    'fast (strict-bounded)',
-    'stay strictly within the <=10-file single-module scope with no sub-agent fan-out; run the declared verification command; stop with a boundary question on any gap.',
-    'stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.',
+    'fast',
+    'prefer direct focused work and proportionate verification; follow the assigned intent.',
+    'use focused effort and targeted checks; raise a real blocker if needed.',
   ),
   frontend: DEEP_MODE,
 });
@@ -241,23 +242,6 @@ export function extractIssueVerificationCommands(body: string): readonly string[
 
 const isBotComment = (comment: DispatchIssueCommentV1): boolean =>
   comment.performed_via_github_app != null || (typeof comment.author_login === 'string' && comment.author_login.toLowerCase().endsWith('[bot]'));
-
-const ISSUE_REF_LIST = /^#[1-9][0-9]*(?:,\s*#[1-9][0-9]*)*$/u;
-
-export function parseScopeChangeComment(comment: BoardCommentV1): { readonly affects: readonly number[] } | null {
-  if (comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() !== SCOPE_CHANGE_HEADER) return null;
-  const rawRe = field(comment.body, 'Re');
-  const changed = field(comment.body, 'Changed');
-  const why = field(comment.body, 'Why');
-  const rawAffects = field(comment.body, 'Affects');
-  if (!rawRe || !changed || !why || !rawAffects) return null;
-  if (rawRe !== 'coordinator decision' && commentId(rawRe) === null) return null;
-  if (!ISSUE_REF_LIST.test(rawAffects)) return null;
-  const affects = rawAffects.split(/,\s*/u).map(entry => Number(entry.slice(1)));
-  return affects.some(n => !Number.isSafeInteger(n) || n <= 0) || new Set(affects).size !== affects.length
-    ? null
-    : { affects: Object.freeze(affects) };
-}
 
 type RelevantCommentKind = 'scope change' | 'decision' | 'boundary question' | 'comment';
 interface ClassifiedCommentEntry { readonly kind: RelevantCommentKind; readonly authority_note: string | null; readonly comment: BoardCommentV1; }
@@ -476,10 +460,34 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     return safeBody === undefined ? [] : extractIssueVerificationCommands(safeBody).flatMap(cmd => renderVerificationEntry(n, cmd));
   });
   const adrPaths = [...new Set(input.adr_paths)].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)).map(redactField);
-  const parentNotes = relevantParentComments(input.parent_comments, bundleSet);
+  const observedContractUrls = new Set<string>();
+  const contractPreface: string[] = [];
+  for (const issue of bundleIssues) {
+    const read = issueByNumber.get(issue);
+    if (read?.status !== 'observed' || read.comments == null) continue;
+    // A parent's instruction concerns the parent, not its child. Only its
+    // explicitly targeted scope-change protocol can clarify a child packet.
+    const parentChanges = (input.parent_comments?.comments ?? []).filter(comment =>
+      parseScopeChangeComment(comment)?.affects.includes(issue) === true);
+    const contract = readPmWorkContract([...read.comments.comments, ...parentChanges], issue);
+    if (contract.instruction == null) continue;
+    const entries = [contract.instruction, ...contract.scope_changes];
+    for (const entry of entries) observedContractUrls.add(entry.url);
+    contractPreface.push('', `### Issue #${issue} — observed PM instruction`, '',
+      'Read this before the historical issue body. These are observed write-access protocol comments; PM/coordinator authority is not independently verified.',
+      ...(contract.work_intent == null ? [] : [`- Effective observed work intent: ${contract.work_intent}`]),
+      ...(read.comments.truncated || input.parent_comments?.truncated ? ['Some older comments were truncated; the shown contract may be incomplete.'] : []),
+      ...entries.flatMap((entry, index) => [
+        '', `**${index === 0 ? 'Latest instruction' : 'Subsequent scope change'}** — ${redactField(entry.created_at)} (${redactField(entry.url)})`, '',
+        redactMarkdownField(entry.body).trim(),
+      ]));
+  }
+  const parentNotes = relevantParentComments(input.parent_comments, bundleSet).filter(entry => !observedContractUrls.has(entry.comment.url));
 
   const sections: string[] = [
-    `# Dispatch Input: ${titleLabel}`, '', '## Unit Metadata', '',
+    `# Dispatch Input: ${titleLabel}`,
+    ...(contractPreface.length === 0 ? [] : ['', '## Current Work Contract', ...contractPreface]),
+    '', '## Unit Metadata', '',
     `- Lead issue: #${input.lead_issue}`,
     `- Bundle issues: ${bundleIssues.map(n => `#${n}`).join(', ')}`,
     ...(input.parent === undefined ? [] : [`- Parent: #${input.parent}`]),
@@ -519,7 +527,7 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     sections.push('', heading, '', '#### Body', '', safeBody === '' ? '(empty issue body)' : safeBody, '', '#### Relevant Comments', '');
     if (read.comments == null) { sections.push('unavailable: issue comments not available'); continue; }
     if (read.comments.truncated) sections.push(`unavailable: older comments truncated; run \`gh issue view ${issueNumber} --comments\` for full history`);
-    const relevant = read.comments.comments.map(c => classifyRelevantIssueComment(c, bundleSet)).filter((e): e is ClassifiedCommentEntry => e !== null);
+    const relevant = read.comments.comments.map(c => classifyRelevantIssueComment(c, bundleSet)).filter((e): e is ClassifiedCommentEntry => e !== null && !observedContractUrls.has(e.comment.url));
     if (relevant.length === 0) sections.push('None.');
     else for (const entry of relevant) sections.push(...renderCommentEntry(entry));
   }
