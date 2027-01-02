@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { postDecodedWrite } from "../api/write-result";
 import { decodePmConfigurationView,pmConfigurationPath } from "@rh/core/operator/pm-configuration";
@@ -20,6 +20,7 @@ import { ProjectPmPage } from "../features/conversation/ProjectPmPage";
 import { opening } from "../features/conversation/conversation-state";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { fetchDirection } from "../features/direction/direction-api";
 import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
 import type { WorkFacts } from "../features/direction/pm-results";
@@ -110,13 +111,26 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       ? { id, label: registeredLabel(repositories, id) }
       : null;
   });
+  // The PM page has no whiteboard of its own. It asks the local service once which issue holds it.
+  const board = signal<{ readonly repositoryId: string; readonly issue: number } | null>(null);
+  effect(() => {
+    const id = selectedRepository()?.id, origin = props.origin;
+    if (workspace() !== "pm" || id === undefined || !origin || untracked(board)?.repositoryId === id) return;
+    const reading = new AbortController();
+    void fetchDirection(origin, id, reading.signal).then((read) => {
+      if (!reading.signal.aborted && read.state === "ok") board.set({ repositoryId: id, issue: read.value.issue.number });
+    });
+    return () => reading.abort();
+  });
   /** The titles of the selected project's work, from reads that the app makes anyway. */
   const workFacts = computed((): WorkFacts => {
     const id = selectedRepository()?.id;
+    const known = board();
     const { titles } = props.threads;
     const pulls = new Map((props.store.devActivity()?.items ?? []).flatMap(({ repository_id, pull_request: pull }) =>
       repository_id === id && pull !== null ? [[pull.number, { title: pull.title, merged: pull.state === "merged" }] as const] : []));
     return (number) => {
+      if (known !== null && known.repositoryId === id && known.issue === number) return { title: t("board.map.whiteboard"), board: true };
       const title = titles.get(number);
       return pulls.get(number) ?? (title === undefined ? null : { title });
     };
