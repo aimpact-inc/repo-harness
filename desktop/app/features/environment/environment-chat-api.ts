@@ -232,7 +232,7 @@ export interface EnvironmentChatController {
   readonly setModel: (model: string | null) => void;
   readonly draftNote: Accessor<EnvironmentChatDraftNote | null>;
   /** Opens the drawer with the repair message in the input. A text that the owner wrote stays. Nothing is sent. */
-  readonly prefill: (text: string, repair: EnvironmentChatRepair) => void;
+  readonly prefill: (text: string, repair: EnvironmentChatRepair | null) => void;
   readonly send: () => void;
   readonly abort: () => void;
   /** Starts a new session on the next Send; the old session stays on the server. */

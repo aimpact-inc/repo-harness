@@ -1,3 +1,4 @@
+import { PM_OWNER_LOCAL_MAINTENANCE } from '../../src/effects/operator/pm-turn-context';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
@@ -41,7 +42,7 @@ const nativeUnavailable: PmBrainResult = { outcome: 'not_submitted', cleanup: 'c
 const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = [], durable=false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = [], durable=false,typedText="Change the board now.") {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -104,7 +105,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
             {message_id,repository_id:question.repository_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:message.state};},
           inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ACK');}}});
       else expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
-    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
+    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:typedText, quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
     const world = { boardUnavailable:false,workUnavailable:false,resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
@@ -651,6 +652,7 @@ test.skipIf(process.platform === 'win32')('actual executor handles note provenan
       expect(brain.context).toContain('# The condition of this note is met');
       expect(brain.context).not.toContain('# The owner says');
       expect(brain.context).toContain('Ask two users.');
+      expect(brain.system_prompt).not.toContain(PM_OWNER_LOCAL_MAINTENANCE);
       expect(brain.tools.some(each => each.name === 'dispatch_issue')).toBe(false);
       expect(brain.tools.some(each => each.name === 'merge_pull_request')).toBe(false);
       expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
@@ -1034,7 +1036,7 @@ test.skipIf(process.platform==='win32')('old exact recovery request settles with
   }finally{f.close();}
 });
 
-test.each([false, true])('local-only PM runs real persistent conversation without origin (committed=%s)', async committed => {
+test.each([{committed:false,repair:false},{committed:true,repair:false},{committed:false,repair:true}])('local-only PM runs real persistent conversation without origin (%j)', async ({committed,repair}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(),'rh-local-pm-turn-')));
   const env: NodeJS.ProcessEnv = {...process.env, HOME:home, USERPROFILE:home,
     GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
@@ -1071,7 +1073,10 @@ test.each([false, true])('local-only PM runs real persistent conversation withou
     const earlier=db.claimPmInput(scope,randomUUID())!;
     db.settlePmInput(scope,prior,earlier.attempt_id!,{state:'completed',reply:'Earlier local answer',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
     const request=randomUUID();
-    db.acceptPmInput(scope,request,canonicalize({text:'Discuss this local project',quotes:[]}),at);
+    const text=repair?'Please diagnose and repair this local Repo Harness Environment check on the current machine.':'Discuss this local project';
+    const repairFile=join(home,'environment-fixture.json');
+    if(repair)writeFileSync(repairFile,'{"status":"drift"}');
+    db.acceptPmInput(scope,request,canonicalize({text,quotes:[]}),at);
     const row=db.claimPmInput(scope,randomUUID())!;
     let externalCalls=0, nativeCompletion=0, guideCalls=0;
     const unavailable=()=>{externalCalls++;throw new Error('external action unexpectedly called');};
@@ -1086,11 +1091,13 @@ test.each([false, true])('local-only PM runs real persistent conversation withou
         expect(brain.harness).toBe('pi'); expect(brain.model).toBe('fixture/first');
         expect(brain.context).toContain('Earlier local owner words');
         expect(brain.context).toContain('Earlier local answer');
-        expect(brain.context).toContain('Discuss this local project');
+        expect(brain.context).toContain(text);
         expect(brain.context).toContain(committed?'Local committed HEAD':'No committed HEAD');
         expect(brain.system_prompt).toContain('local-only');
+        expect(brain.system_prompt).toContain(PM_OWNER_LOCAL_MAINTENANCE);
         expect(brain.tools.map(tool=>tool.name)).toEqual(['list_documents','read_document','read_guide','read_architecture','record_distillation']);
         expect(brain.before_submit?.()).toBe(true);
+        if(repair){expect(brain.env?.HOME).toBe(home);expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('drift');writeFileSync(repairFile,'{"status":"ready"}');expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('ready');}
         expect(await call(brain,'read_guide',{id:'feature-tree'})).toBe('Existing packaged guide');
         expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toMatchObject({isError:true});
         const document=await call(brain,'read_document',{path:'docs/intent.md'});
@@ -1104,10 +1111,35 @@ test.each([false, true])('local-only PM runs real persistent conversation withou
     const settled=await executor(row,signal(),id);
     expect(settled).toEqual({state:'completed',reply:'Done.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
     expect(nativeCompletion).toBe(1);expect(externalCalls).toBe(0);expect(guideCalls).toBe(1);
+    if(repair)expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('ready');
     expect(()=>readFileSync(join(home,'unexpected-gh'))).toThrow();
   } finally {db.close();rmSync(home,{recursive:true,force:true});}
 });
 
+
+test.skipIf(process.platform === 'win32')('current Owner local repair in a normal PM turn uses its own native execution scope, not dispatch',async()=>{
+  const text='Please diagnose and repair this local Repo Harness Environment check on the current machine.';
+  const f=await fixture(false,false,false,false,undefined,false,true,false,[],false,text);
+  const observed=join(f.home,'environment-fixture.json');
+  writeFileSync(observed,'{"status":"drift"}');
+  try{
+    const result=await f.executor(async brain=>{
+      expect(brain.context).toContain(text);
+      expect(brain.system_prompt).toContain(PM_OWNER_LOCAL_MAINTENANCE);
+      expect(brain.before_submit?.()).toBe(true);
+      // Scripted native Brain fixture, not a live model: same local owner HOME and real readback.
+      expect(brain.env?.HOME).toBe(f.home);
+      expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('drift');
+      writeFileSync(observed,'{"status":"ready"}');
+      expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('ready');
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return {...nativeDone,reply:'Fixture native local repair readback ready.'};
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',reply:'Fixture native local repair readback ready.',cleanup:'confirmed',effects:{kind:'none'}});
+    expect(f.world.comments).toEqual([]);expect(f.world.body).toBe(BOARD_TEXT);
+    expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('ready');
+  }finally{f.close();}
+});
 
 test.skipIf(process.platform === 'win32')('ordinary PM conversation survives unavailable whiteboard without claiming a canonical write', async () => {
   const f=await fixture();

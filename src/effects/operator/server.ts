@@ -56,6 +56,8 @@ import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPER
 import { pmChatWriteRoutes, readPmThread, readPmApprovals, readPmUnknownDisposition, admitPmApprovalChannel } from './pm-chat-route';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
+import { SETUP_REPAIR_ROUTE } from '../../core/setup/repair';
+import { setupRepairWriteRoute } from './setup-repair-route';
 import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { sharedSettingsRefusal } from './global-cli';
@@ -121,6 +123,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'repository_onboarding_facts', method: 'GET', pattern: REPOSITORY_ONBOARDING_FACTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'project_tool_declarations', method: 'GET', pattern: PROJECT_TOOLS_ROUTE.source, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
+  Object.freeze({ id: 'setup_repair', method: 'POST', pattern: SETUP_REPAIR_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_history', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, write: false }),
@@ -398,6 +401,7 @@ export async function startOperatorServer(
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
+    setupRepairWriteRoute(options.environment_chat?.tools ?? environmentChatToolPorts(options.env), () => setup?.wake(), options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
       read_setup: readSetupCache,

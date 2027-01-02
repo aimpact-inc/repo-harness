@@ -1,3 +1,5 @@
+import { runOperatorWrite } from '../../src/effects/operator/write-run';
+import { SETUP_REPAIR_PATH,decodeSetupRepairResult,setupRepairPmMessage } from '../../src/core/setup/repair';
 import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -751,6 +753,98 @@ async function errorCode(response: Response): Promise<[number, string]> {
 }
 
 const MESSAGES = '/api/v1/environment/chat/messages';
+
+describe('direct setup repair',()=>{
+  test('exact observed command runs once without opening any model; fresh verification and audit replay prove completion',async()=>{
+    let checks=[REPAIR];let reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{checks=[];return {ok:true,stdout:''};},
+    }));
+    const id=randomUUID();
+    expect((await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id,argv:['delete']})).status).toBe(400);
+    const first=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(first.status).toBe(200);
+    const result=decodeSetupRepairResult(await first.json(),REPAIR.id);
+    expect(result).toMatchObject({outcome:'verified',observation:null});
+    const replay=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(await replay.json()).toEqual(result);
+    expect(h.ran).toEqual([['install','--target','claude','--location','global']]);
+    expect(reads).toBe(2);expect(h.opened).toHaveLength(0);
+  });
+  test('a lost repair receipt survives native server restart; only fresh clear or a new later drift permits another CLI action',async()=>{
+    let checks=[REPAIR];let launches=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');});
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const old=randomUUID(),input={check_id:REPAIR.id};
+    const fixtureFile=join(h.home,'partial-repair-fixture');
+    const lost=await runOperatorWrite(old,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{
+      writeFileSync(fixtureFile,'partially applied');throw new Error('lost outcome');
+    }},env);
+    expect(lost.status).toBe(409);
+    expect(readFileSync(fixtureFile,'utf8')).toBe('partially applied');
+    await h.server.close();
+    h.server=await startOperatorServer({port:0,env,environment_chat:{home:h.home,tools:{
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+      shared_settings_refusal:async()=>null,code_roots:()=>[],
+    }}});
+    const unresolved=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(unresolved).toMatchObject({outcome:'prior_unknown',observation:REPAIR});
+    expect(launches).toBe(0);
+    checks=[];
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    // A later genuine drift after a verified clear is not forever fenced by an old unknown receipt.
+    checks=[REPAIR];
+    const repaired=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(repaired.outcome).toBe('verified');expect(launches).toBe(1);
+    // The historic unresolved receipt remains immutable, not forged into an old success.
+    const audit=readOperatorAuditRecords(operatorAuditPath(env));
+    expect(audit.filter(row=>row.request_id===old).map(row=>row.phase)).toEqual(['intent']);
+  });
+  test('retry of the same unresolved repair UUID performs a fresh read-only reconciliation and keeps unknown results from being replayed',async()=>{
+    let checks=[REPAIR],launches=0,reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+    }));
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const input={check_id:REPAIR.id},lost=randomUUID();
+    const first=await runOperatorWrite(lost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    expect(first.status).toBe(409);
+    const reconciled=await send(h,SETUP_REPAIR_PATH,input,lost);
+    expect(reconciled.status).toBe(200);
+    const result=decodeSetupRepairResult(await reconciled.json(),REPAIR.id);
+    expect(result.outcome).toBe('prior_unknown');expect(launches).toBe(0);expect(reads).toBe(1);
+    expect(await (await send(h,SETUP_REPAIR_PATH,input,lost)).json()).toEqual(result);
+    expect(reads).toBe(1);
+    const still=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(still.outcome).toBe('prior_unknown');expect(launches).toBe(0);
+    // A lost request whose fresh check is now clear can itself reconcile without a second CLI launch.
+    checks=[];const laterLost=randomUUID();
+    await runOperatorWrite(laterLost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input,laterLost)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    checks=[REPAIR];const fresh=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(fresh.outcome).toBe('verified');expect(launches).toBe(1);
+  });
+  test('complex and failed repair return fresh evidence for the current PM; arbitrary command is never executed',async()=>{
+    let checks=[INIT];
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),run_rh:async()=>({ok:false,stderr:'private failure'}),
+    }));
+    const complex=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:INIT.id})).json(),INIT.id);
+    expect(complex).toMatchObject({outcome:'not_deterministic',observation:INIT});
+    expect(h.ran).toEqual([]);
+    expect(setupRepairPmMessage(INIT,complex)).toContain('current machine');
+    checks=[REPAIR];
+    const failed=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id})).json(),REPAIR.id);
+    expect(failed).toMatchObject({outcome:'command_failed',observation:REPAIR});
+    expect(h.ran).toHaveLength(1);expect(h.opened).toHaveLength(0);
+    expect(setupRepairPmMessage(REPAIR,failed)).not.toContain('private failure');
+  });
+});
 
 describe('environment chat routes', () => {
   test('a typed message opens a restricted session, answers 202 and folds the turn into a redacted view', async () => {

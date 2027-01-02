@@ -1,3 +1,4 @@
+import { localPmSystemPrompt,pmSystemPrompt,PM_OWNER_LOCAL_MAINTENANCE } from '../../src/effects/operator/pm-turn-context';
 import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,7 +44,7 @@ test('only exact one submitted input and settled assistant stop completes; agent
 });
 
 // A process speaks the installed Pi's documented JSONL and actual authenticated MCP HTTP interface.
-// It does not import Pi, launch a shell command or call any model.
+// It does not import Pi, launch a shell command or call any model. The repair mode exercises a bounded fixture-file read/write/readback inside the actual subprocess.
 const FAKE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const {StringDecoder}=require('node:string_decoder');const decoder=new StringDecoder('utf8');let tail='';
@@ -71,6 +72,15 @@ const line=async line=>{try{
     fs.appendFileSync(process.env.FAKE_PROMPT,'prompt\\n');
     write({type:'response',command:'prompt',id:msg.id,success:true,data:{disposition:'started'}});
     write({type:'message_end',message:{role:'user',content:msg.message}});
+    if(mode==='repair'){
+      const instructions=fs.readFileSync(process.argv[process.argv.indexOf('--append-system-prompt')+1],'utf8');
+      if(!instructions.includes('current typed Owner message explicitly asks to repair')||!msg.message.includes('repair this local Repo Harness Environment'))throw Error('maintenance instruction missing');
+      if(process.cwd()!==process.env.HOME)throw Error('wrong fixture scope');
+      const file=require('node:path').join(process.env.HOME,'environment-fixture.json');
+      if(JSON.parse(fs.readFileSync(file,'utf8')).status!=='drift')throw Error('wrong initial observation');
+      fs.writeFileSync(file,JSON.stringify({status:'ready'}));
+      if(JSON.parse(fs.readFileSync(file,'utf8')).status!=='ready')throw Error('readback failed');
+    }
     if(mode==='permission')write({type:'extension_ui_request',method:'confirm',id:'approval',title:'Fixture only'});
     else {write({type:'message_end',message:{role:'assistant',stopReason:mode==='error'?'error':'stop',content:[{type:'text',text:'Observed reply'}]}});write({type:'agent_end',willRetry:false});write({type:'agent_settled',aborted:false});}
   } else fs.appendFileSync(process.env.FAKE_PROMPT,'unexpected '+msg.type+'\\n');
@@ -78,13 +88,13 @@ const line=async line=>{try{
 process.stdin.on('data',chunk=>{const records=(tail+decoder.write(chunk)).split('\\n');tail=records.pop();for(const record of records)void line(record);});
 `;
 
-const runFake = async (mode: string, before_submit?: () => boolean) => {
+const runFake = async (mode: string, before_submit?: () => boolean, repairPrompt?:string) => {
   const directory = mkdtempSync(join(tmpdir(),'rh-fake-pi-brain-')); dirs.push(directory);
   const executable=join(directory,'pi'), argv=join(directory,'argv'), prompt=join(directory,'prompt');
-  writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');
-  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
+  writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');const observation=join(directory,'environment-fixture.json');writeFileSync(observation,'{"status":"drift"}');
+  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context:repairPrompt?'Please repair this local Repo Harness Environment now.':context,system_prompt:repairPrompt??'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
     env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
-  return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8')};
+  return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8'),observation:JSON.parse(readFileSync(observation,'utf8'))};
 };
 
 test.skipIf(process.platform==='win32')('Pi child uses one fresh request, real PM tools list, default settings, and confirmed cleanup', async () => {
@@ -93,6 +103,17 @@ test.skipIf(process.platform==='win32')('Pi child uses one fresh request, real P
   expect(answer.calls).toBe('prompt\n');
   expect(answer.argv.slice(0,5)).toEqual(['--mode','rpc','--no-session','--model','fixture/model']);
   expect(answer.argv.join(' ')).not.toMatch(/skip-permissions|--no-tools|--no-extensions|--resume|Bearer/);
+});
+
+test.skipIf(process.platform==='win32')('native Pi subprocess receives scoped Owner repair for both PM variants, reads/writes/rechecks its local fixture and retains native permissions',async()=>{
+  expect(localPmSystemPrompt()).not.toContain(PM_OWNER_LOCAL_MAINTENANCE);
+  expect(pmSystemPrompt()).not.toContain(PM_OWNER_LOCAL_MAINTENANCE);
+  for(const prompt of [localPmSystemPrompt(true),pmSystemPrompt(true)]){
+    const result=await runFake('repair',()=>true,prompt);
+    expect(result.result).toMatchObject({outcome:'completed',cleanup:'confirmed'});
+    expect(result.observation).toEqual({status:'ready'});expect(result.calls).toBe('prompt\n');
+    expect(result.argv.join(' ')).not.toMatch(/skip-permissions|--no-tools|--no-extensions|--resume|Bearer/);
+  }
 });
 
 test.skipIf(process.platform==='win32')('model mismatch and unobserved PM tool binding never submit', async () => {

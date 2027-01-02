@@ -1,3 +1,4 @@
+import { SETUP_REPAIR_ROUTE } from '../../src/core/setup/repair';
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
@@ -66,15 +67,15 @@ describe('operator structural write boundary', () => {
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
       'conversation_feedback', 'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
-      'environment_chat_messages', 'environment_chat_abort',
+      'setup_repair', 'environment_chat_messages', 'environment_chat_abort',
       'pm_configuration_apply', 'pm_default_brain_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
       'question_answers', 'mcp_remove', 'settings_report_language_write',
       'repository_open', 'repository_create', 'repository_setup', 'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_docs_runs',
     ];
-    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 6), 'environment_chat_history',
-      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(6, 7), 'pm_default_brain_read', ...admittedWrites.slice(7)];
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 7), 'environment_chat_history',
+      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(7, 8), 'pm_default_brain_read', ...admittedWrites.slice(8)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
@@ -121,6 +122,7 @@ describe('operator structural write boundary', () => {
       'native_subagents_project',
       'repository_onboarding_facts',
       'project_tool_declarations',
+      'setup_repair',
       'environment_chat_messages',
       'environment_chat_abort',
       'environment_chat_history',
@@ -203,6 +205,7 @@ describe('operator structural write boundary', () => {
       { id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true },
     ]);
     expect(patterns.get('setup')).toBe(OPERATOR_SETUP_PATH);
+    expect(OPERATOR_ROUTES.find(route=>route.id==='setup_repair')).toEqual({id:'setup_repair',method:'POST',pattern:SETUP_REPAIR_ROUTE.source,write:true});
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_abort')).toEqual({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true });
