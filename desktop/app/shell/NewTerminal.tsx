@@ -12,7 +12,7 @@ export function NewTerminal(props: { readonly store: OperatorStore }) {
   const dock = CodeDock();
   const running = signal(false);
   const writable = () => props.store.repositories().some((repo) =>
-    repo.repository_id === props.store.code()?.repositoryId && repo.access_mode === "read_write");
+    repo.repository_id === props.store.code()?.repositoryId);
   const press = async () => {
     const repositoryId = props.store.code()?.repositoryId;
     if (!repositoryId || running()) return;

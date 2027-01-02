@@ -356,7 +356,7 @@ function securityReviewTools(context: EnvironmentChatToolContext, note: RecordTo
 
   const read: HostTool = {
     name: 'read_security_findings',
-    description: 'Runs rh security scan on user request and reads its active findings, one row for each command of a file. Secrets and private paths are masked: `command_shown` is `full`, `masked` or `none`. Only a `reviewable` row can be recorded; the user must correct each other row in the file.',
+    description: 'Runs rh security scan on user request and reads RH-owned hook projection findings, one row for each identifiable RH artifact. Native hook security and permissions belong to the native host. Secrets and private paths are masked: `command_shown` is `full`, `masked` or `none`. Only a `reviewable` row can be recorded; the user must correct each other row in the file.',
     inputSchema: toolInput({}, []),
     annotations: { readOnlyHint: true },
     handler: async (_input, { signal }) => {

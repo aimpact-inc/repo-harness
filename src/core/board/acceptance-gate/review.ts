@@ -12,7 +12,6 @@ import {
 import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason } from './review-gate';
 import { reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from './review-input';
 import {
-  acceptanceRowSeat,
   boardPullRequestReviewRule,
   carriedPassContext,
   parseReviewComments,
@@ -42,7 +41,7 @@ export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
  * one record that a seat started for a head, so a second run, or a seat that ended without a record, never starts a second seat
  * of the same role. A released marker permits a retry without restarting the other seat. Three releases for one head and seat stop
  * retries for that seat. Review records are attributed by
- * `acceptanceRowSeat` (explicit `Seat:` on record or claim, or an unambiguous single start marker) and `planReview` reads the
+ * the explicit review seat in the record and `planReview` reads the
  * configured `reviewer` seat. Both seats may use the same family or an unknown family.
  * A dual head takes both independent seats; a Medium head prefers a different family when available,
  * otherwise the gatekeeper or reviewer route that can launch.
@@ -50,8 +49,7 @@ export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
  * The two High seats of a head that no seat reviewed start in parallel on the same head (#3190 section 2.3). The reviewer alone starts
  * when the gatekeeper of the head is `pass` (`BoardPullRequestV1.gatekeeper_review`), and the gatekeeper alone after a gatekeeper FAIL.
  * In a fix round only the seat that returned FAIL starts: the PASS of the other seat carries to the fix head (#3187). The delta base
- * stays the newest earlier head that this seat finished reviewing (by `acceptanceRowSeat`, or legacy seatless family match against the
- * configured seats when two start markers existed), else the whole diff.
+ * stays the newest earlier head with an explicit record from that seat, else the whole diff.
  */
 
 export type ReviewSeat = 'gatekeeper' | 'reviewer';
@@ -89,53 +87,21 @@ const routeWithoutModel = (gatekeeper: SeatRouteV1): string => (gatekeeper.id ==
 const gatekeeperFamily = (gatekeeper: SeatRouteV1): string | null => gatekeeper.id === null || gatekeeper.seat.model === null ? null : modelFamily(gatekeeper.seat.model);
 
 /** Resolve the unique seat that recorded the earlier blocking FAIL on a confined fix head. */
-function resolveSingleFailSeat(
-  failRows: readonly AcceptanceRowV1[],
-  carriedRows: readonly AcceptanceRowV1[],
-  page: BoardCommentPageV1,
-  reviewer: string | null,
-  gkFamily: string | null,
-): ReviewSeat | null {
-  const failSeats = new Set<ReviewSeat>();
-  for (const row of failRows) {
-    const explicit = acceptanceRowSeat(row, page);
-    if (explicit !== null) {
-      failSeats.add(explicit);
-      continue;
-    }
-    const family = row.model === null ? null : modelFamily(row.model);
-    if (family !== null && reviewer !== null && gkFamily !== null && reviewer !== gkFamily) {
-      if (family === reviewer) failSeats.add('reviewer');
-      else if (family === gkFamily) failSeats.add('gatekeeper');
-    }
-  }
-  if (failSeats.size === 1) return [...failSeats][0]!;
-  if (failSeats.size > 1) return null;
-  const passSeats = new Set(carriedRows.map(row => acceptanceRowSeat(row, page)).filter((seat): seat is ReviewSeat => seat !== null));
-  if (passSeats.size === 1) return [...passSeats][0] === 'gatekeeper' ? 'reviewer' : 'gatekeeper';
-  return null;
+function resolveSingleFailSeat(failRows: readonly AcceptanceRowV1[]): ReviewSeat | null {
+  const seats = new Set(failRows.map(row => row.seat));
+  const seat = seats.size === 1 ? [...seats][0] : null;
+  return seat === 'gatekeeper' || seat === 'reviewer' ? seat : null;
 }
 
 type ReviewComments = ReturnType<typeof parseReviewComments>;
 
-/**
- * The newest earlier head that has an acceptance row belonging to this seat (`acceptanceRowSeat` first, else legacy
- * seatless row matched against distinct configured `reviewer` and `gkFamily`). Works with or without a live start
- * marker when `acceptanceRowSeat` establishes the seat; otherwise returns null so that seat reviews the whole diff.
- */
-function deltaBase(page: BoardCommentPageV1, { records }: ReviewComments, head: string, seat: ReviewSeat, reviewer: string | null, gkFamily: string | null): string | null {
-  const own = (row: AcceptanceRowV1): boolean => {
-    const resolved = acceptanceRowSeat(row, page);
-    if (resolved !== null) return resolved === seat;
-    if (reviewer === null || gkFamily === null || reviewer === gkFamily) return false;
-    const family = row.model === null ? null : modelFamily(row.model);
-    return family !== null && (seat === 'reviewer' ? family === reviewer : family === gkFamily);
-  };
+/** The newest earlier head with an explicit record from this seat; otherwise review the whole diff. */
+function deltaBase({ records }: ReviewComments, head: string, seat: ReviewSeat): string | null {
   let best: { readonly subject_sha: string; readonly created_at: string } | null = null;
   for (const { record, rows } of records) {
     if (rows === null) continue;
     for (const row of rows) {
-      if (row.subject_sha === head || !own(row)) continue;
+      if (row.subject_sha === head || row.seat !== seat) continue;
       if (best === null || record.created_at >= best.created_at) {
         best = { subject_sha: row.subject_sha, created_at: record.created_at };
       }
@@ -334,7 +300,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const rawCarried = pr.carried_fix_confined === true ? carryCtx.rows : [];
     const r3DualCtx = round === 3 ? round3DualFixCheckContext(read, parsed) : null;
     const r3Ctx = round3FixCheckContext(read, r3DualCtx);
-    const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, rawCarried, page, reviewer, gkFamily);
+    const r3Seat = r3Ctx?.fail_seat ?? null;
     const r3SingleConfined = round === 3
       && r3Ctx !== null
       && pr.round3_fix_confined === true
@@ -346,16 +312,16 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     }
     const carried = r3DualUnconfined ? [] : rawCarried;
     const carriedReviewerOnly = carried.length > 0 && pr.second_review === 'pending' && !relayOpen && pr.gatekeeper_review === 'none'
-      && carried.some(row => acceptanceRowSeat(row, page) === 'reviewer');
+      && carried.some(row => row.seat === 'reviewer');
     const carriedGatekeeperOnly = carried.length > 0 && pr.second_review === 'pending' && !relayOpen && pr.gatekeeper_review === 'none'
-      && carried.some(row => acceptanceRowSeat(row, page) === 'gatekeeper');
+      && carried.some(row => row.seat === 'gatekeeper');
     const mediumUseReviewer = reviewerAvailable && (input.gatekeeper.id === null
       || (gkFamily !== null && gkFamily === pr.writer_family && reviewer !== null && reviewer !== pr.writer_family));
     // A confined Medium fix follows the seat that reported the blocking FAIL.
     const mediumFailSeat = round === 3
       ? r3Seat
       : rule === 'medium' && pr.carried_fix_confined === true && carried.length > 0
-        ? resolveSingleFailSeat(carryCtx.fail_rows, carried, page, reviewer, gkFamily)
+        ? resolveSingleFailSeat(carryCtx.fail_rows)
         : null;
     const required: readonly ReviewSeat[] = round === 3 && r3SingleConfined
       ? [r3Seat!]
@@ -380,7 +346,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const seats = attempts.filter(({ released }) => released < REVIEW_LAUNCH_BREAKER_LIMIT)
       .map(({ seat }): ReviewSeatStartV1 => ({
         seat, reviewer_family: seat === 'gatekeeper' ? gkFamily : reviewer,
-        delta_from: round === 3 && r3SingleConfined && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(page, parsed, pr.head_sha, seat, reviewer, gkFamily),
+        delta_from: round === 3 && r3SingleConfined && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(parsed, pr.head_sha, seat),
       }));
     if (seats.length === 0) {
       const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');

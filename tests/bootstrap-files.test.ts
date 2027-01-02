@@ -136,8 +136,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin.rh).toBe("src/cli/index.ts");
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
-    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(19);
-    expect(pkg.files).toContain("docs/reference-configs/legacy-pm-recovery.md");
+    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(18);
+    expect(pkg.files).not.toContain("docs/reference-configs/legacy-pm-recovery.md");
     const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout.trim()).toBe(pkg.version);

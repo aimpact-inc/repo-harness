@@ -29,6 +29,8 @@ export interface GlobalRuntimeOptions {
   /** The host profile to project. Omitted, the recorded profile of the install state, or `local` with no state. */
   profile?: InstallProfile;
   updateMode?: boolean;
+  /** Explicit clean reinstall only. */
+  retireLegacyUserExcludes?: boolean;
   /** Render inputs for a Global Working Rules block that records none. A recorded header wins. */
   reportLanguage?: ReportLanguageFlag;
   /** The user's `--override` selection, checked by the caller before any write. */

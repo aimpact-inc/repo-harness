@@ -97,6 +97,58 @@ describe('git runner', () => {
     }
   });
 
+  test.skipIf(process.platform === 'win32')('the Pi Node runtime can run Darwin bare git without bypassing custom PATH shims', async () => {
+    const root = tmpWorkspace('git-runner-node');
+    try {
+      const first = join(root, 'tools'), second = join(root, 'non-executable'), third = join(root, 'directory');
+      for (const dir of [first, second, third]) mkdirSync(dir);
+      writeGit(first, '#!/bin/sh\nprintf "%s\\n" custom');
+      writeGit(root, '#!/bin/sh\nprintf "%s\\n" cwd');
+      writeFileSync(join(second, 'git'), '#!/bin/sh\nexit 17\n', { mode: 0o600 });
+      mkdirSync(join(third, 'git'));
+      const built = await Bun.build({ entrypoints: [join(SRC, 'effects/git/runner.ts')], target: 'node', format: 'esm' });
+      expect(built.success).toBe(true);
+      const runner = join(root, 'git-runner.mjs');
+      writeFileSync(runner, await built.outputs[0]!.text());
+      const fixture = join(root, 'node-fixture.mjs');
+      writeFileSync(fixture, `
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { text } from 'node:stream/consumers';
+// Use the actual Darwin selection branch even on Linux CI. The native Node
+// subprocess and each PATH lookup still execute the real POSIX shims.
+Object.defineProperty(process, 'platform', { value: 'darwin' });
+assert.equal(globalThis.Bun, undefined);
+const {gitExecFileSync, gitSpawnSync, gitExecFile, spawnGit} = await import('./git-runner.mjs');
+const root = ${JSON.stringify(root)};
+delete process.env.REPO_HARNESS_GIT_BIN;
+const env = {...process.env};
+const custom = { ...env, PATH: ${JSON.stringify([third, second, first, '/usr/bin'].join(':'))} };
+const out = options => gitExecFileSync(['status'], {encoding:'utf8', ...options}).trim();
+assert.equal(out({env:custom}), 'custom');
+assert.equal(gitSpawnSync(['status'], {encoding:'utf8',env:custom}).stdout.trim(), 'custom');
+assert.equal((await gitExecFile(['status'], {env:custom, cwd:root})).trim(), 'custom');
+const child = spawnGit(['status'], {env:custom,cwd:root,stdio:['ignore','pipe','pipe']});
+const [stdout, [code]] = await Promise.all([text(child.stdout), once(child,'close')]);
+assert.equal(code,0);assert.equal(stdout.trim(),'custom');
+assert.equal(out({env:{...env,PATH:'tools:/usr/bin'},cwd:root}), 'custom');
+assert.equal(out({env:{...env,PATH:':/usr/bin'},cwd:root}), 'cwd');
+assert.equal(out({env:{...env,PATH:''},cwd:root}), 'cwd');
+assert.equal(out({env:custom,gitBin:root+'/git'}), 'cwd');
+assert.equal(out({env:{...custom,REPO_HARNESS_GIT_BIN:root+'/git'}}), 'cwd');
+const systemGit = options => gitExecFileSync(['--version'], {encoding:'utf8', ...options}).trim();
+assert.match(systemGit({env:{...env,PATH:'/usr/bin:/bin'}}), /^git version /);
+const withoutPath = {...env}; delete withoutPath.PATH;
+assert.match(systemGit({env:withoutPath}), /^git version /);
+console.log('Node Darwin git selection passed');
+`);
+      const output = execFileSync(process.env.REPO_HARNESS_NODE_BIN ?? 'node', [fixture], { encoding: 'utf8', cwd: root, timeout: 15_000 });
+      expect(output.trim()).toBe('Node Darwin git selection passed');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('a hung git stops at the runner timeout', () => {
     const root = tmpWorkspace('git-runner-hang');
     try {

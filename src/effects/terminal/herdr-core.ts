@@ -367,8 +367,8 @@ export function hcRun(input: {
 }
 
 /** The login shell of this machine in a new terminal without a parent. hc removes the terminal when the shell ends. */
-export async function hcOpenShellAsync(input: { readonly labels: HcLabels; readonly cwd: string }, options: HerdrCoreOptions = {}): Promise<HcTerminalSummary> {
-  return terminalSummary(await invokeAsync('hc', ['run', '--json', '--bg', '--no-parent', '--rm', ...labelArgs(input.labels), '--cwd', input.cwd], options));
+export async function hcOpenShellAsync(input: { readonly labels: HcLabels; readonly cwd: string; readonly argv?:readonly [string,...string[]] }, options: HerdrCoreOptions = {}): Promise<HcTerminalSummary> {
+  return terminalSummary(await invokeAsync('hc', ['run', '--json', '--bg', '--no-parent', input.argv?'--keep':'--rm', ...labelArgs(input.labels), '--cwd', input.cwd,...(input.argv?['--',...input.argv]:[])], options));
 }
 
 export interface HcListOptions extends HerdrCoreOptions {
@@ -521,6 +521,14 @@ export function hcRm(terminalAddress: string, options: HerdrCoreOptions = {}): s
   const result = hc('rm', ['--', target], options);
   if (!isString(result.removed)) throw invalidResponse('rm has no removed address');
   return result.removed;
+}
+
+/** Remove a finished terminal without blocking the operator; the core refuses live terminals. */
+export async function hcRmAsync(terminalAddress: string, options: HerdrCoreOptions = {}): Promise<string> {
+  const target = (await hcGetAsync(terminalAddress, options)).address;
+  const result = await invokeAsync('hc', ['rm', '--json', '--', target], options);
+  if (result.removed !== target) throw invalidResponse('rm has no matching removed address');
+  return target;
 }
 
 /** One `hc events --json` line. A heartbeat (every 15 s by default) only proves the stream is alive: null. */

@@ -350,6 +350,11 @@ function startProcess(
   return { session, control };
 }
 
+/** The same executable discovery used by the actual restricted launch; no inference process starts. */
+export async function restrictedClaudeAvailable(env: NodeJS.ProcessEnv, home: string): Promise<boolean> {
+  return (await resolveClaude(childEnvironment(env), home)) !== null;
+}
+
 export async function openRestrictedClaudeSession(
   options: ClaudeSessionOptions,
   executable?: { readonly command: string; readonly args: readonly string[] },

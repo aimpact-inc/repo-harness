@@ -24,7 +24,7 @@ import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../sr
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
-import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
+import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRecords, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactSeatTextLines, SEAT_TEXT_LINE_WITHHELD } from '../src/core/board/seats-dispatch/seat-text-redaction';
 import {
@@ -185,7 +185,7 @@ test('a live marker takes precedence over three released review starts of the sa
   expect(label(plan([medium], page(...releasedStarts(SHA, 'gatekeeper', 3), live)))).toEqual(['1:started']);
 });
 
-test('the delta base of a seat is an earlier head that the seat reviewed by Seat:, start marker, or legacy model family; otherwise the whole diff', () => {
+test('the delta base requires an explicit record seat, never a start marker or model family', () => {
   const seatConfig = (model: string | null): SeatConfigV1 => ({ ...DEFAULT_SEATS_CONFIG.reviewer, runtime: model === null || model.startsWith('claude') || model === 'opus' ? 'claude' : 'pi', model });
   const base = (seat: ReviewSeat, comments: BoardCommentPageV1, reviewerModel: string | null = 'opus') => {
     const reviewerStart = seat === 'reviewer';
@@ -197,16 +197,32 @@ test('the delta base of a seat is an earlier head that the seat reviewed by Seat
   const reviewerMarker = marker(OLD, 'https://example.test/m2', 'reviewer');
   const both = (comments: BoardCommentPageV1, reviewerModel: string | null = 'opus') => [base('gatekeeper', comments, reviewerModel), base('reviewer', comments, reviewerModel)];
   expect(both(page(marker(OLD)))).toEqual([null, null]);
-  // One live start marker on OLD establishes the row's seat; a second marker on OLD leaves an unestablished row to model-family matching.
-  expect(both(page(marker(OLD), record(OLD)))).toEqual([OLD, null]);
-  expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'claude (opus)')))).toEqual([null, OLD]);
+  // A start marker alone proves launch, not the seat that completed a seatless record.
+  expect(both(page(marker(OLD), record(OLD)))).toEqual([null, null]);
+  expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'claude (opus)')))).toEqual([null, null]);
   expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'acceptor')))).toEqual([null, null]);
   // Explicit Seat: header overrides model-family attribution (e.g. a Pi DeepSeek reviewer vs a Pi DeepSeek gatekeeper-fallback).
   expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'pi (magpie/cursor/deepseek-v41-flash-1017)', 'FAIL', 'reviewer')))).toEqual([null, OLD]);
   expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'pi (magpie/cursor/deepseek-v41-flash-1017)', 'FAIL', 'gatekeeper')))).toEqual([OLD, null]);
-  // Pre-#3353 legacy records without Seat: on a two-marker head still attribute via configured seat families.
-  expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'pi (magpie/cursor/deepseek-v41-flash-1017)')), 'magpie/cursor/deepseek-v41-flash-1017')).toEqual([null, OLD]);
-  expect(both(page(marker(OLD), reviewerMarker, record(OLD)), 'magpie/cursor/deepseek-v41-flash-1017')).toEqual([OLD, null]);
+  // A changed configured reviewer model cannot retrospectively assign a seat.
+  expect(both(page(marker(OLD), reviewerMarker, record(OLD, 'pi (magpie/cursor/deepseek-v41-flash-1017)')), 'magpie/cursor/deepseek-v41-flash-1017')).toEqual([null, null]);
+  expect(both(page(marker(OLD), reviewerMarker, record(OLD)), 'magpie/cursor/deepseek-v41-flash-1017')).toEqual([null, null]);
+});
+
+test('a seatless record cannot finish a launched seat, while its unresolved FAIL stays visible', () => {
+  const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt',
+    confirmed_fixed: [], round: 1, subject_sha: SHA, risk_tier: 'medium',
+    reviewer: { harness: 'codex', actual_model: 'gpt-6.1-sol' }, verdict: 'PASS',
+    model_relation: 'different-family', summary: 'Reviewed.', findings: [] };
+  const current = renderAcceptanceRecord(receipt, undefined, 'gatekeeper');
+  const seatlessPass = comment(current.replace('Seat: gatekeeper\n', ''), 'https://example.test/pull/1#issuecomment-1');
+  const read = (r: BoardCommentV1) => ({ head_sha: SHA, comments: page(marker(SHA), r) }) as BoardPullRequestReadV1;
+  expect(gatekeeperReview(read(seatlessPass))).toBe('none');
+  expect(reviewRecords(read(seatlessPass))).toEqual({ status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } });
+  expect(gatekeeperReview(read(record(SHA, 'pi (gpt-6.1-sol)', 'FAIL')))).toBe('fail');
+  const explicitPass = comment(current, 'https://example.test/pull/1#issuecomment-2');
+  expect(gatekeeperReview(read(explicitPass))).toBe('pass');
+  expect(reviewRecords(read(explicitPass))).toMatchObject({ gatekeeper: explicitPass.created_at, head: { gatekeeper: true, reviewer: false } });
 });
 
 function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: string[]; tabs: Record<string, unknown>[] } {

@@ -1149,7 +1149,6 @@ describe('core-only provider ownership boundary', () => {
 describe('installed copy file projection', () => {
   test('installer and upgrade staging copy exactly the shared canonical and facade file lists', async () => {
     const { hashManagedTree, installedCopyTreeOptions, managedTreeEntries } = await import('../src/effects/managed-tree');
-    const { hashUpgradeSource } = await import('../src/effects/upgrade/legacy-inventory');
     const contract = JSON.parse(readFileSync(join(ROOT, 'assets/workflow-contract.v1.json'), 'utf8'));
     const shippedFiles: string[] = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).files;
     expect(contract.installedCopyIncludes.filter((path: string) => path.startsWith('dist/')).sort())
@@ -1202,7 +1201,7 @@ describe('installed copy file projection', () => {
         const staging = stageInstalledSkillCopy(root, surface, tmp, contract);
         for (const copy of [staging, join(tmp, 'codex', name), join(tmp, 'claude', name)]) {
           expect(managedTreeEntries(copy)).toEqual(expected);
-          expect(hashUpgradeSource(root, source, surface)).toBe(hashManagedTree(copy));
+          expect(hashManagedTree(root, installedCopyTreeOptions(surface, contract))).toBe(hashManagedTree(copy));
           for (const entry of expected) {
             if (entry.type === 'symlink') expect(readlinkSync(join(copy, entry.path))).toBe(readlinkSync(join(root, entry.path)));
             else expect(readFileSync(join(copy, entry.path))).toEqual(readFileSync(join(root, entry.path)));

@@ -39,7 +39,6 @@
     "docs/reference-configs/hook-operations.md",
     "docs/reference-configs/host-invariants.md",
     "docs/reference-configs/install-profiles.md",
-    "docs/reference-configs/legacy-pm-recovery.md",
     "docs/reference-configs/issue-pipeline.md",
     "docs/reference-configs/release-deploy.md",
     "docs/reference-configs/ux-feature-guard.md",

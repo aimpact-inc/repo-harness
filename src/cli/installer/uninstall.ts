@@ -9,7 +9,6 @@ import { hostSkillRoot, providerSkillLock, type ProviderSkillLock } from '../../
 import { PACKAGE_ROOT } from './package-root';
 import { piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
-import { legacyRepositoryExcludesPath } from './repository-excludes';
 import { assertNoResidualHistoricalOwnershipClaims, readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
 import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from './targets/antigravity';
 import { assertDirectUpgrade, prepareHostState } from './host-state';
@@ -504,9 +503,10 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       }
     } catch (error) { unresolved(path, String((error as Error).message)); }
     // Every repository ledger, also of a repository that left the registry: its exclude block goes by the ledger (#3080).
-    const legacy = legacyRepositoryExcludesPath(env);
-    if (lstatSync(legacy, { throwIfNoEntry: false })) unresolved(legacy, 'the repository exclude blocks of an earlier release are not imported yet; every block stays. Run rh update, then rh uninstall');
-    else for (const ledger of repositoryLedgers(env)) {
+    // Obsolete private lists are not ownership evidence and never block current ledger reversion.
+    const legacy = join(hostConfigPaths(env).harness, 'repository-excludes.json');
+    if (lstatSync(legacy, { throwIfNoEntry: false })) items.push({ path: legacy, action: 'kept', reason: 'obsolete private list; not read or replayed' });
+    for (const ledger of repositoryLedgers(env)) {
       let files: string[] = [ledger.ledger];
       try {
         files = Object.keys(readLedger(ledger).files);

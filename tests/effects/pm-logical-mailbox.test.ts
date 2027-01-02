@@ -26,7 +26,7 @@ function assignment(store: MailboxStore, role: MailboxSeatRole, thread = 'issue:
   return { ...record, session_id: record.session_id! };
 }
 
-test('exact released 0.46 v1 schema migration preserves seat rows, other tables, unique index and sequence high-water', () => {
+test('exact released v1 refused without converting or changing historical bytes', () => {
   const home = mkdtempSync(join(tmpdir(), 'rh-mailbox-v1-')); const path = join(home, 'released.sqlite');
   const old = new Database(path);
   try {
@@ -40,31 +40,18 @@ test('exact released 0.46 v1 schema migration preserves seat rows, other tables,
       INSERT INTO wakes VALUES ('w1','m1',8,'101','orchestrator','orchestrator','pm-a','pm-session','pending','native',NULL,'not_attempted',0,NULL,NULL,'${at}');
       INSERT INTO execution_slots VALUES ('pm-a','pm-session','101','orchestrator','orchestrator','w1');
       INSERT INTO business_actions VALUES ('a1','outcome_unknown');`);
-    const tables = ['assignments','wakes','execution_slots','business_actions'] as const;
-    const before = Object.fromEntries(tables.map(table=>[table,old.query(`SELECT * FROM ${table}`).all()]));
-    const messages = old.query('SELECT * FROM messages ORDER BY seq').all(); old.close();
-    const upgraded = new MailboxStore(path);
-    expect(upgraded.pmInbox('101')).toBeNull(); // schema transition is not owner cutover
-    expect(upgraded.activatePmInbox(scope)).toBe(false);
-    expect(upgraded.listAllMessages().map(m=>[m.message_id,m.seq,m.state])).toEqual([['m1',8,'queued'],['m2',12,'acknowledged']]);
-    expect(upgraded.listWakes().map(w=>w.wake_id)).toEqual(['w1']);
-    upgraded.close();
-    const raw = new Database(path);
-    expect(raw.query('PRAGMA user_version').get()).toEqual({user_version:MAILBOX_SCHEMA_VERSION});
-    expect(raw.query('SELECT seq,message_id,sender_assignment_id,sender_session_id,recipient_repository_id,recipient_thread_id,recipient_role,recipient_assignment_id,recipient_session_id,purpose,body,state,created_at FROM messages ORDER BY seq').all()).toEqual(messages);
-    for(const table of tables) expect(raw.query(`SELECT * FROM ${table}`).all()).toEqual(before[table]);
-    expect(raw.query("SELECT seq FROM sqlite_sequence WHERE name='messages'").get()).toEqual({seq:19});
-    expect(raw.query('PRAGMA index_list(messages)').all()).toContainEqual(expect.objectContaining({name:'sqlite_autoindex_messages_1',unique:1}));
-    expect(raw.query("SELECT recipient_kind,pm_input_request_id FROM messages ORDER BY seq").all()).toEqual([{recipient_kind:'seat',pm_input_request_id:null},{recipient_kind:'seat',pm_input_request_id:null}]);
+    old.close();
+    const before=readFileSync(path);
+    expect(()=>new MailboxStore(path)).toThrow('mailbox_database_version_unsupported');
+    expect(readFileSync(path)).toEqual(before);
+    const raw=new Database(path,{readonly:true});
+    expect(raw.query('PRAGMA user_version').get()).toEqual({user_version:1});
+    expect(raw.query('SELECT message_id,state FROM messages ORDER BY seq').all()).toEqual([{message_id:'m1',state:'queued'},{message_id:'m2',state:'acknowledged'}]);
     raw.close();
-    const reopened = new MailboxStore(path);
-    const target = reopened.findActiveAssignment('101','orchestrator','orchestrator')!;
-    expect(reopened.insertMessage({message_id:'m4',sender_assignment_id:'worker-a',sender_session_id:'worker-session',recipient:target,purpose:'report',body:'next',created_at:at}).seq).toBe(20);
-    reopened.close();
   } finally { try {old.close();} catch {} rmSync(home,{recursive:true,force:true}); }
 });
 
-test('migrated replaced PM independently blocks activation on outstanding slot, wake or exact relaunch; clean records remain', () => {
+test('historical replaced PM records do not gate a new logical inbox and remain intact', () => {
   const cases = [
     {sql:"INSERT INTO execution_slots VALUES ('pm-a','pm-session','101','orchestrator','orchestrator','w1');",key:'legacy_slots'},
     ...(['pending','sent','held','unavailable','closed'] as const).flatMap(state=>
@@ -77,12 +64,12 @@ test('migrated replaced PM independently blocks activation on outstanding slot, 
   for(const scenario of cases){
     const home=mkdtempSync(join(tmpdir(),'rh-pm-legacy-route-')),path=join(home,'old.sqlite');
     try{
+      const initial=new MailboxStore(path);initial.close();
       const raw=new Database(path);
-      raw.exec(readFileSync(new URL('../fixtures/mailbox-v1.sql',import.meta.url),'utf8'));
       raw.exec(`INSERT INTO assignments VALUES ('worker-a','101','issue:1','worker','worker-session','active','worker-key',NULL,NULL,NULL,'${at}');
         INSERT INTO assignments VALUES ('pm-a','101','orchestrator','orchestrator','pm-session','replaced',NULL,NULL,NULL,NULL,'${at}');
         INSERT INTO assignments VALUES ('pm-other','202','orchestrator','orchestrator','other-session','replaced',NULL,NULL,NULL,NULL,'${at}');
-        INSERT INTO messages VALUES (1,'m1','worker-a','worker-session','101','orchestrator','orchestrator','pm-a','pm-session','report','historical content','processed','${at}');
+        INSERT INTO messages (seq,message_id,sender_assignment_id,sender_session_id,recipient_kind,recipient_repository_id,recipient_thread_id,recipient_role,recipient_assignment_id,recipient_session_id,purpose,body,state,created_at) VALUES (1,'m1','worker-a','worker-session','seat','101','orchestrator','orchestrator','pm-a','pm-session','report','historical content','processed','${at}');
         INSERT INTO execution_slots VALUES ('worker-a','worker-session','101','issue:1','worker','wk');
         INSERT INTO execution_slots VALUES ('pm-other','other-session','202','orchestrator','orchestrator','other-w');
         INSERT INTO wakes VALUES ('other','m1',1,'202','orchestrator','orchestrator','pm-other','other-session','pending','native',NULL,'unknown',0,NULL,NULL,'${at}');
@@ -92,12 +79,10 @@ test('migrated replaced PM independently blocks activation on outstanding slot, 
       const tables=['assignments','execution_slots','wakes','business_actions'];
       const before=tables.map(table=>raw.query(`SELECT * FROM ${table}`).all());raw.close();
       const store=new MailboxStore(path);
-      const expected:PmMailboxRouteStatus={state:scenario.key?'legacy_reconciliation_pending':'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,
-        legacy_slots:0,legacy_wakes:0,legacy_relaunches:0,...(scenario.key?{[scenario.key]:1}:{})};
-      expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(expected);
-      expect(store.activatePmInbox(scope)).toBe(!scenario.key);
-      expect(store.activatePmInbox(scope)).toBe(!scenario.key);
-      expect(store.pmInbox(scope.repository_id)===null).toBe(Boolean(scenario.key));
+      expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual({state:'logical_not_activated'});
+      expect(store.activatePmInbox(scope)).toBe(true);
+      expect(store.activatePmInbox(scope)).toBe(true);
+      expect(store.pmInbox(scope.repository_id)).not.toBeNull();
       expect(store.listAllMessages()).toMatchObject([{message_id:'m1',state:'processed',body:'historical content'}]);
       store.close();
       const after=new Database(path);
@@ -220,10 +205,10 @@ test('cancelled linked mail stays unread without automatic re-intake; explicit a
   } finally { store.close(); }
 });
 
-test('logical route status counts exact old PM records without altering them or activating a route', () => {
+test('logical route status ignores old PM records without altering historical messages', () => {
   const store = new MailboxStore(':memory:');
   try {
-    const normal = {state:'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
+    const normal = {state:'logical_not_activated'} as const;
     expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(normal);
     expect(store.pmInbox(scope.repository_id)).toBeNull();
     const legacy=assignment(store,'orchestrator','orchestrator'), worker=assignment(store,'worker');
@@ -234,10 +219,10 @@ test('logical route status counts exact old PM records without altering them or 
     store.setMessageState('old-processed','processed');
     assignment(store,'orchestrator','orchestrator','202');
     const before = store.listAllMessages();
-    const status = {state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:1,legacy_acknowledged:1,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
+    const status = {state:'logical_not_activated'} as const;
     expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(status);
-    expect(store.activatePmInbox(scope)).toBe(false);
-    expect(store.pmInbox(scope.repository_id)).toBeNull();
+    expect(store.activatePmInbox(scope)).toBe(true);
+    expect(store.pmInbox(scope.repository_id)).not.toBeNull();
     expect(store.listAllMessages()).toEqual(before);
     expect(store.findActiveAssignment(scope.repository_id,'orchestrator','orchestrator')?.assignment_id).toBe(legacy.assignment_id);
     const fresh={...scope,repository_id:'303'};
@@ -316,11 +301,11 @@ test('logical PM report projection keeps exact historical Worker thread identity
   }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });
 
-test('owner cutover never shadows active legacy PM; only current same-project worker/gatekeeper can send', () => {
+test('current inbox does not grant retired seat authority; current same-project Worker/reviewer can send', () => {
   const store=new MailboxStore(':memory:');
   try {
     const legacy=assignment(store,'orchestrator','orchestrator'), worker=assignment(store,'worker');
-    expect(store.activatePmInbox(scope)).toBe(false);
+    expect(store.activatePmInbox(scope)).toBe(true);
     const binding={kind:'seat',seat:worker} as const;
     const operation={kind:'send_pm',repository_id:'101',purpose:'report'} as const;
     expect(authorizeMailboxOperation({binding,currentCallerAssignment:worker},operation)).toBeNull();

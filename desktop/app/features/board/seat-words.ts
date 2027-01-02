@@ -1,6 +1,6 @@
 import type { LogicalModelId } from "@rh/core/board/model-catalog";
 import { splitAgyModel } from "@rh/core/board/seat-model-ids";
-import type { SeatConfigV1 } from "@rh/core/board/seats-settings";
+import { isCurrentRoleSeatId, type CurrentSeatId, type SeatConfigV1 } from "@rh/core/board/seats-settings";
 import { catalogLine } from "@rh/core/board/worker-seat-id";
 import { t } from "../../i18n";
 
@@ -44,4 +44,10 @@ export function routeWords(route: Route): RouteWords {
 export function routeLine(route: Route): string {
   const words = routeWords(route);
   return `${[words.model, words.effort].filter(Boolean).join(" ")} · ${words.runtime}`;
+}
+
+
+/** A role has its own name; a worker uses the canonical model route. */
+export function seatName(seat: CurrentSeatId, config: SeatConfigV1 | null): string {
+  return isCurrentRoleSeatId(seat) ? t(`seats.${seat}.name`) : config === null ? seat : routeLine(config);
 }

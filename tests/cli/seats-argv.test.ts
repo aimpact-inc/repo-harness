@@ -15,7 +15,7 @@ import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
@@ -147,7 +147,7 @@ function withRepository(home: string, panePrefix: string | undefined, fn: (repo:
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
     git(repo, "worktree", "add", "-q", worktree);
     const at = "2026-11-03T00:00:00.000Z";
-    const entry = { id: repoHarnessRepoIdFor(repo), path: repo, accessMode: "read_only", source: "manual", registeredAt: at, lastSeenAt: at };
+    const entry = { id: repoHarnessRepoIdFor(repo), path: repo, source: "manual", registeredAt: at, lastSeenAt: at };
     mkdirSync(join(home, ".repo-harness"), { recursive: true });
     writeFileSync(join(home, ".repo-harness", "registered-repos.json"),
       JSON.stringify({ version: 1, authorizationRevision: 0, repos: [panePrefix === undefined ? entry : { ...entry, panePrefix }] }));
@@ -2131,7 +2131,7 @@ if (cmd === 'tab.new') {
         expect(set.status).toBe(0);
         expect(childJson(set)).toEqual(expect.objectContaining({ ok: true, registered: true, changed: true, panePrefix: "rhx" }));
         const registry = JSON.parse(readFileSync(join(home, ".repo-harness", "registered-repos.json"), "utf8"));
-        expect([registry.authorizationRevision, registry.repos[0].accessMode, registry.repos[0].panePrefix]).toEqual([0, "read_only", "rhx"]);
+        expect([registry.authorizationRevision, registry.repos[0].panePrefix]).toEqual([0, "rhx"]);
         expect(childJson(run(registryEnv(home), ["worker-astra-medium", "--repository-id", "1", "--issue", "1508", "--json"], repo)).name).toContain("rhx");
       });
     });
@@ -2975,7 +2975,7 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       writeFileSync(join(effectiveHome, ".repo-harness", "registered-repos.json"), JSON.stringify({
         version: 1,
         authorizationRevision: 0,
-        repos: [{ id: repoHarnessRepoIdFor(canonicalRepo), path: canonicalRepo, accessMode: "read_only", source: "manual", registeredAt: "2026-11-03T00:00:00.000Z", lastSeenAt: "2026-11-03T00:00:00.000Z", panePrefix: "rh" }],
+        repos: [{ id: repoHarnessRepoIdFor(canonicalRepo), path: canonicalRepo, source: "manual", registeredAt: "2026-11-03T00:00:00.000Z", lastSeenAt: "2026-11-03T00:00:00.000Z", panePrefix: "rh" }],
       }));
       const env = { ...process.env, HOME: effectiveHome, REPO_HARNESS_HOME: join(effectiveHome, ".repo-harness"), TMPDIR: root };
       const providerUnavailable = (message: string) => new Error(message);

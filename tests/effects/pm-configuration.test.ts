@@ -1,19 +1,22 @@
+import { unregisterTestRepo } from '../helpers/unregister-repo';
 import { applyPmDefaultBrain } from '../../src/effects/operator/pm-default-brain-route';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { randomUUID } from 'node:crypto';
 import { automaticPmBrain, pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult, decodePmConfigurationDiscovery } from '../../src/core/operator/pm-configuration';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decodeProjectPmSettingsRequest } from '../../src/core/board/pm-configuration';
+import { isLocalPmRepositoryId, localProjectPmId, decodeProjectPmSettingsRequest } from '../../src/core/board/pm-configuration';
 import { applyProjectPmSettings, readProjectPmSettings, observeProjectPmSettings, type PmConfigurationError } from '../../src/effects/board/pm-configuration';
-import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { MailboxStore } from '../../src/effects/board/mailbox-store';
+import { decodePmThreadView, decodePmInputReceipt } from '../../src/core/board/pm-input-result';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 
 const signals = () => new AbortController().signal;
@@ -33,7 +36,6 @@ function fixture() {
   mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
   writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
   expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
-  expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
   const registration = repoHarnessRepoIdFor(path);
   const repoKey = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
   const dir = join(repoHarnessHome(env), 'repos', repoKey);
@@ -55,6 +57,67 @@ const expectCode = async (work: Promise<unknown>, code: PmConfigurationError['co
   try { await work; throw new Error('expected typed refusal'); }
   catch (error) { expect((error as PmConfigurationError).code).toBe(code); }
 };
+
+for (const migrated of [false,true]) test.skipIf(process.platform === 'win32')(`explicit local-only PM config and durable typed conversation bind a real registered checkout without origin or gh login (existing Owner registration=${migrated})`, async () => {
+  const f = fixture();
+  const store = new MailboxStore(':memory:');
+  try {
+    gitExecFileSync(['-C', f.path, 'remote', 'remove', 'origin'], { env: f.env });
+    if (migrated) {
+      const registry = join(repoHarnessHome(f.env),'registered-repos.json');
+      const stored = JSON.parse(readFileSync(registry,'utf8'));
+      stored.repos[0].accessMode='read_only'; // obsolete metadata, not a permission.
+      writeFileSync(registry,JSON.stringify(stored));
+    }
+    await expectCode(f.read(), 'project_unverified');
+    expect(readFileSync(f.calls, 'utf8')).toBe('');
+    const initial = await readProjectPmSettings(f.registration, f.env, signals(), true);
+    expect(initial.github).toBeNull();
+    expect(isLocalPmRepositoryId(initial.repository_id)).toBe(true);
+    expect(initial.pm).toBeNull();
+    expect(decodePmConfigurationView(initial, f.registration)).toEqual(initial);
+    const config = await f.apply({ expected_revision: initial.config_revision, brains, local_only: true });
+    expect(config.pm).toMatchObject({ kind: 'local', repository: null, repository_database_id: null,
+      local_repository_id: initial.repository_id, pm_id: localProjectPmId(initial.repository_id), brains });
+    expect(decodePmConfigurationResult(config, f.registration)).toEqual(config);
+    expect((await f.read()).pm).toEqual(config.pm); // no flag on normal resume
+    const verified = await verifiedPmInputScope(f.registration, f.env, signals());
+    expect(verified?.kind).toBe('local');
+    expect(verified?.github).toBeNull();
+    expect(verified?.scope.repository_id).toBe(initial.repository_id);
+    const id = randomUUID(), payload = JSON.stringify({ quotes: [], text: 'local owner discussion' });
+    const accepted = verified?.withCurrent(scope => store.acceptPmInput(scope, id, payload, new Date().toISOString()));
+    expect(decodePmInputReceipt(accepted)).toMatchObject({ repository_id: initial.repository_id, state: 'queued', request_id: id });
+    const visible = await createPmDisplayScopeReader(f.env)(f.registration,signals(),scope=>store.readPmThread(scope,null,f.registration));
+    expect(decodePmThreadView(visible)?.entries[0]?.prompt).toBe('local owner discussion');
+    expect(await createPmWakeScopeReader(f.env)(f.registration,signals(),()=>true)).toBeNull();
+    await expectCode(f.apply({ expected_revision: config.config_revision, local_only: true, brains: [{...brains[0]!,approvals:'host'}] }), 'invalid_request');
+    // Adding a remote never silently migrates a local identity or authorizes provider tools.
+    gitExecFileSync(['-C', f.path, 'remote', 'add', 'origin', 'https://github.com/example/pm.git'], { env: f.env });
+    expect((await verifiedPmInputScope(f.registration, f.env, signals()))?.kind).toBe('local');
+    expect(readFileSync(f.calls, 'utf8')).toBe('');
+    // Same pathname replacement is a different local identity, not the prior conversation.
+    renameSync(join(f.path,'.git'),join(f.home,'prior-dot-git'));
+    gitExecFileSync(['init','-q',f.path],{env:f.env});
+    expect(verified?.withCurrent(()=>true)).toBeNull();
+    expect(await verifiedPmInputScope(f.registration,f.env,signals())).toBeNull();
+    await expectCode(f.read(),'config_binding_mismatch');
+  } finally { store.close(); f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('an existing GitHub PM cannot be silently converted to local-only on a provider outage', async () => {
+  const f = fixture();
+  try {
+    const initial = await f.read();
+    const configured = await f.apply({ expected_revision: initial.config_revision, brains });
+    const bytes = readFileSync(f.file,'utf8');
+    gitExecFileSync(['-C',f.path,'remote','remove','origin'],{env:f.env});
+    await expectCode(readProjectPmSettings(f.registration,f.env,signals(),true),'config_binding_mismatch');
+    await expectCode(f.apply({ expected_revision: configured.config_revision, local_only:true, brains }), 'config_binding_mismatch');
+    expect(await verifiedPmInputScope(f.registration,f.env,signals())).toBeNull();
+    expect(readFileSync(f.file,'utf8')).toBe(bytes);
+  } finally { f.close(); }
+});
 
 test.skipIf(process.platform === 'win32')('owner creates and edits one stable PM bound from exact provider without entering identity; unrelated bytes preserved', async () => {
   const f = fixture();
@@ -131,7 +194,7 @@ test.skipIf(process.platform === 'win32')('same-repo known PM conflict, foreign 
     const calls = readFileSync(f.calls, 'utf8');
     await expectCode(applyProjectPmSettings(f.registration, { expected_revision: created.config_revision, brains: otherBrains }, { ...f.env, REPO_HARNESS_SEAT: 'worker-a' }, signals()), 'owner_required');
     expect(readFileSync(f.calls, 'utf8')).toBe(calls);
-    setRepoHarnessAccessMode(f.path, 'read_only', { env: f.env });
+    unregisterTestRepo(f.path, { env: f.env });
     await expectCode(f.apply({ expected_revision: created.config_revision, brains: otherBrains }), 'project_unverified');
     expect(readFileSync(f.file)).toEqual(before);
   } finally { f.close(); }
@@ -210,7 +273,7 @@ test.skipIf(process.platform === 'win32')('identical configured PM sections keep
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
     expect(registerRepoHarnessRepo(path, 'manual', { env: f.env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env: f.env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env: f.env }).registered).toBe(true);
     const registration = repoHarnessRepoIdFor(path);
     const key = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, f.env));
     const dir = join(repoHarnessHome(f.env), 'repos', key);
@@ -271,6 +334,39 @@ test.skipIf(process.platform === 'win32')('native PM settings channel verifies o
     expect(() => decodePmConfigurationView(fresh,'another-clone')).toThrow();
     expect(() => decodePmConfigurationView({...fresh,config_file:f.file},f.registration)).toThrow();
     expect(JSON.stringify(fresh)).not.toContain(f.home);
+  } finally { await server.close(); f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('native local-only setup with a configured origin never requires provider login and binds audited replay to the selected scope', async () => {
+  const f = fixture();
+  const server = await startOperatorServer({ host: '127.0.0.1', port: 0, env: f.env });
+  try {
+    const path = pmConfigurationPath(f.registration);
+    const post = (suffix: string, body: unknown) => fetch(server.url + path + suffix, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-repo-harness-write-token': server.write_token }, body: JSON.stringify(body),
+    });
+    // The provider cannot answer, but a local-only selection must not call it at all.
+    writeFileSync(f.provider, 'malformed-provider-result');
+    const read = await post('/read', {local_only:true});
+    expect(read.status).toBe(200);
+    const initial = decodePmConfigurationView(await read.json(), f.registration);
+    expect(initial.github).toBeNull();
+    expect(isLocalPmRepositoryId(initial.repository_id)).toBe(true);
+    expect(initial.pm).toBeNull();
+    const payload = {request_id:randomUUID(),expected_revision:initial.config_revision,brains,local_only:true};
+    const applied = await post('/apply',payload);
+    expect(applied.status).toBe(200);
+    const result = decodePmConfigurationResult(await applied.json(),f.registration);
+    expect(result.pm).toMatchObject({kind:'local',local_repository_id:initial.repository_id});
+    const replay=await post('/apply',payload);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(result);
+    const {local_only:_,...providerPayload}=payload;
+    expect((await post('/apply',providerPayload)).status).toBe(409);
+    const resumed=await post('/read',{});
+    expect(resumed.status).toBe(200);
+    expect(decodePmConfigurationView(await resumed.json(),f.registration).pm).toEqual(result.pm);
+    expect(readFileSync(f.calls,'utf8')).toBe('');
   } finally { await server.close(); f.close(); }
 });
 

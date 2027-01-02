@@ -278,7 +278,7 @@ test('the route serves the tree and names a missing one', async () => {
   mkdirSync(repo);
   const id = repoHarnessRepoIdFor(repo);
   const at = '2026-12-31T00:00:00.000Z';
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
+  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: repo, source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
   const env = { ...process.env, REPO_HARNESS_HOME: home };
   const state = hub();
   const collector = startFeatureTreeCollector({ env, read_github: () => 'owner/repo', run_process: runner(state) });

@@ -15,7 +15,6 @@ import {
   agySeatTools,
   decodeSeatsConfig,
   isAgyToolsValid,
-  isCouncilSeat,
   isReviewSeat,
   isRoleSeatId,
   isWorkerSeat,
@@ -507,12 +506,12 @@ function assertRuntimePreservesRestrictions(id: SeatId, base: SeatConfigV1, targ
   }
 
   // Claude, Codex, and agy block direct Edit/Write tools when `edit` is omitted.
-  // Pi passes `--exclude-tools edit,write` only for review and council seats.
-  if (targetRuntime === 'pi' && !base.tools.includes('edit') && !isReviewSeat(id) && !isCouncilSeat(id)) {
+  // Pi passes `--exclude-tools edit,write` only for review seats.
+  if (targetRuntime === 'pi' && !base.tools.includes('edit') && !isReviewSeat(id)) {
     throw new SeatOverrideValidationError(
       'seat_tool_not_allowed',
       `seat_overrides.${id}.runtime`,
-      `The ${id} seat omits edit, which pi does not block with --exclude-tools outside review and council seats. Choose a runtime that blocks direct edits or update the seat tools in Settings.`,
+      `The ${id} seat omits edit, which pi does not block with --exclude-tools outside review seats. Choose a runtime that blocks direct edits or update the seat tools in Settings.`,
     );
   }
 }

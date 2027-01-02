@@ -16,11 +16,11 @@ const ORIGIN = "http://127.0.0.1:43210";
 const FIRST = "repo_0123456789abcdef";
 const SECOND = "repo_fedcba9876543210";
 const REPOSITORIES = [
-  { repository_id: SECOND, display_name: "repo-harness-page", access_mode: "read_only" },
-  { repository_id: FIRST, display_name: "repo-harness", access_mode: "read_write" },
+  { repository_id: SECOND, display_name: "repo-harness-page" },
+  { repository_id: FIRST, display_name: "repo-harness" },
 ];
 const MANY = Array.from({ length: 20 }, (_, n) => ({
-  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`, access_mode: "read_only",
+  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`,
 }));
 const TERMINALS = {
   projection_version: RUNTIME_OVERLAY_VERSION, status: "ready", reason: null, observed_at: "2026-12-20T03:15:00.000Z",
@@ -102,7 +102,7 @@ const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text
 
 describe("Open repository", () => {
   const path = "/work/existing app";
-  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app", access_mode: "read_only" };
+  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app" };
   const pickFolder = async (app: App) => {
     await openSwitch(app);
     await app.press("id:repository-open-folder");
@@ -560,7 +560,7 @@ describe("Sidebar", () => {
       if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{
         repository_id:path.includes(FIRST)?"101":"202",pm_id:"pm",thread_id:"main",registered_workers:null,
         entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,
-        mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}
+        mailbox_route:{state:"logical_active"}
       },approvals:[]})};
       if(path.endsWith("/messages"))return {status:200,body:JSON.stringify({protocol:1,kind:"operator_pm_chat_accepted",turn_id:request.request_id})};
       return {status:503,body:"{}"};
@@ -619,7 +619,7 @@ describe("Sidebar", () => {
       if(path.includes("/architecture/repairs")) oldRepairWrites.push(path);
       if(!path.includes("/pm-chat/"))return null;
       writes.push(path);
-      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}},approvals:[]})};
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active"}},approvals:[]})};
       return {status:503,body:"{}"};
     }});
     await app.press(`id:rail-project-${FIRST}-pm`);

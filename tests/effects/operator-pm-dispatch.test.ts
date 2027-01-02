@@ -39,7 +39,7 @@ async function start() {
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const id = repoHarnessRepoIdFor(home);
   const at = '2026-12-30T00:00:00.000Z';
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: home, accessMode: 'read_only', source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
+  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{ id, path: home, source: 'adopt', registeredAt: at, lastSeenAt: at }] }));
   const item = (number: number, more: Partial<Item> = {}): [number, Item] => [number, { id: 1000 + number, body: `Body of ${number}.`, labels: [], state: 'open', parent: null, comments: [], ...more }];
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);

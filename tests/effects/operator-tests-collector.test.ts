@@ -38,7 +38,7 @@ function fixture() {
   const id = repoHarnessRepoIdFor(repo);
   const at = '2026-10-27T00:00:00.000Z';
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [
-    { id, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: at, lastSeenAt: at },
+    { id, path: repo, source: 'adopt', registeredAt: at, lastSeenAt: at },
   ] }));
   return { repo, home, id, env: { ...process.env, REPO_HARNESS_HOME: home } };
 }

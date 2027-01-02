@@ -6,7 +6,7 @@ import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
 import { HostConfigError, sameExpected, type ExpectedFile, type HostPath } from '../../core/host-config/types';
 import { publishFileByRename } from '../atomic-append';
 import { isObject, isSha } from './ledger-validation';
-import { expectedOf, isRepositoryLedgerKey, legacyRepositoryExcludesPathAt, observeFile, putVault, removeTarget, replaceTarget, repositoryLedgerLayout, resolveHostPath, vaultPath, type HostConfigPaths } from './store';
+import { expectedOf, isRepositoryLedgerKey, observeFile, putVault, removeTarget, replaceTarget, repositoryLedgerLayout, resolveHostPath, vaultPath, type HostConfigPaths } from './store';
 
 interface FileSnapshot {
   readonly before: ExpectedFile;
@@ -79,11 +79,10 @@ function readBackup(root: string, path: string, expected: ExpectedFile): Buffer 
   return bytes;
 }
 
-/** Allow the ignore migration's private state within the harness directory. */
+/** Allow only the current repository ledger state within the harness directory. */
 function isIgnoreMigrationState(paths: HostConfigPaths, path: string): boolean {
   const key = basename(dirname(path));
-  return path === legacyRepositoryExcludesPathAt(paths.harness)
-    || (isRepositoryLedgerKey(key) && path === repositoryLedgerLayout(paths.harness, key).ledger);
+  return isRepositoryLedgerKey(key) && path === repositoryLedgerLayout(paths.harness, key).ledger;
 }
 
 function restoreFile(paths: HostConfigPaths, root: string, path: HostPath, snapshot: FileSnapshot): void {

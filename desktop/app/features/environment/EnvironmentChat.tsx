@@ -52,11 +52,9 @@ const NOTICE_CODES: readonly string[] = [
   "turn_active",
   "no_active_turn",
   "cleanup_unverified",
-  "runtime_not_enabled",
   "runtime_not_restrictable",
   "action_not_repairable",
   "text_too_long",
-  "agents_config_unavailable",
   "runtime_unavailable",
   "invalid_body",
 ];
@@ -344,7 +342,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
           </Alert>
         </If>
-        <If when={current() === null ? settingsFailure() : null}>
+        <If when={settingsFailure()}>
           {(reason) => (
             <Alert testID="environment-chat-settings-failure" variant="destructive">
               <AlertTitle>{t("settings.failed.title")}</AlertTitle>

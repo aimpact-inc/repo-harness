@@ -13,7 +13,7 @@ const shown = signal<HomeView>(HOME_VIEW_SAMPLE);
 /** One BBS card with no wait rows, through the real mapper. */
 const emptyQueue = (card: BbsCardV1): HomeView => homeViewFromBbs(
   { ...HOME_BOARD, repositories: [card], owner_waits: [], recent_merges: [], next_check_at: null },
-  [{ repository_id: card.operator_repository_id, display_name: "sample", access_mode: "read_write" }],
+  [{ repository_id: card.operator_repository_id, display_name: "sample" }],
   { question: () => null, time: iso => iso, age: iso => iso, oldest: iso => iso, past: () => false, waitTitle: wait => wait.id, waitContext: (_wait, repository) => repository, paneWords: () => "" },
 );
 

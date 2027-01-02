@@ -35,7 +35,7 @@ import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV4 } from '../../src/core/setup/types';
-import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
+import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
 import { environmentChatTools, pendingSeatTiersTurn, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
 import { sharedSettingsRefusal } from '../../src/effects/operator/global-cli';
 import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
@@ -991,14 +991,43 @@ describe('environment chat routes', () => {
     expect(fake.launches()).toEqual([]);
   });
 
-  test('refuses a runtime that is not enabled, a runtime that cannot be restricted, a long text and an unknown session', async () => {
+  test('refuses unsupported runtimes, a long text and an unknown session', async () => {
     const h = await startChat(() => {}, ['claude', 'codex']);
-    expect(await errorCode(await send(h, MESSAGES, { runtime: 'pi', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_enabled']);
+    expect(await errorCode(await send(h, MESSAGES, { runtime: 'pi', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_restrictable']);
     expect(await errorCode(await send(h, MESSAGES, { runtime: 'codex', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_restrictable']);
     expect(await errorCode(await send(h, MESSAGES, { runtime: 'claude', text: 'x'.repeat(ENVIRONMENT_CHAT_TEXT_MAX_CHARS + 1), source: 'typed' }))).toEqual([422, 'text_too_long']);
     expect(await errorCode(await send(h, MESSAGES, { session_id: randomUUID(), text: 'x', source: 'typed' }))).toEqual([404, 'session_not_found']);
     expect(h.opened).toEqual([]);
     expect((await fetch(`${h.server.url}/api/v1/environment/chat/${randomUUID()}`)).status).toBe(404);
+  });
+
+  test('explicit repair works before RH runtime configuration is enabled or readable; plain chat needs no setup snapshot', async () => {
+    const h = await startChat(({ input, say }) => say(input), ['codex']);
+    const first = await send(h, MESSAGES, { runtime: 'claude', text: 'repair', source: 'repair_prefill', action_id: REPAIR.id });
+    expect(first.status).toBe(202);
+    const a = decodeEnvironmentChatAccepted(await first.json());
+    await until(() => view(h, a.session_id), value => value.turns.at(-1)?.state === 'completed');
+    writeFileSync(join(h.home, '.repo-harness', 'config.json'), '{broken');
+    h.setup = unavailableSetupSnapshot('setup_check_failed');
+    const second = await send(h, MESSAGES, { runtime: 'claude', text: 'inspect', source: 'typed' });
+    expect(second.status).toBe(202);
+    const b = decodeEnvironmentChatAccepted(await second.json());
+    await until(() => view(h, b.session_id), value => value.turns.at(-1)?.state === 'completed');
+    expect(h.opened).toHaveLength(2);
+  });
+
+  test('actual native discovery reports an absent Claude before admitting a repair', async () => {
+    const home = temporary('rh-env-repair-no-claude-');
+    const env = { HOME: home, USERPROFILE: home, PATH: home, REPO_HARNESS_HOME: home };
+    const host = createEnvironmentChatHost({ env, home, runtime: claudeEnvironmentChatRuntime, tools: {
+      check: async () => ({ ok: false }), run_rh: async () => ({ ok: false, stderr: '' }),
+      shared_settings_refusal: async () => null, code_roots: () => [],
+    } });
+    try {
+      await expect(host.start({ session_id: null, runtime: 'claude', model: null, text: 'inspect', source: 'typed', action_id: null }))
+        .rejects.toMatchObject({ code: 'runtime_unavailable' });
+      expect(host.history().sessions).toEqual([]);
+    } finally { await host.close(); }
   });
 
   test('a repair prefill must name a needs_agent check of the current snapshot', async () => {
@@ -1493,10 +1522,12 @@ describe('environment chat seat tiers', () => {
 describe('environment chat security review', () => {
   const ACTION = 'doctor.security-config';
   const SECRET = `ghp_${'e'.repeat(36)}`;
-  const SHELL = "/bin/sh -c '/opt/tools/notify'";
-  const TOKEN = `notify --token ${SECRET}`;
+  const SHELL = ": repo-harness-managed-hook-v1; /bin/sh -c '/opt/tools/notify'";
+  const TOKEN = `: repo-harness-managed-hook-v1; notify --token ${SECRET}`;
 
-  /** A HOME with three user hooks that repo-harness does not manage. The check and the scan run outside HOME, as in the Desktop app. */
+  const MINE = ': repo-harness-managed-hook-v1; echo mine';
+
+  /** A HOME with three RH-tagged differing hooks. The check and the scan run outside HOME, as in the Desktop app. */
   function reviewChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
     const real: { check?: () => Promise<{ status: string }> } = {};
     const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
@@ -1517,7 +1548,7 @@ describe('environment chat security review', () => {
     const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
     mkdirSync(join(chat.home, '.claude'), { recursive: true });
     mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
-    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [hook(SHELL), hook('echo mine')], SessionStart: [hook('echo mine'), hook(TOKEN)] } }));
+    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [hook(SHELL), hook(MINE)], SessionStart: [hook(MINE), hook(TOKEN)] } }));
     writeFileSync(config, JSON.stringify({ note: 'keep' }));
     return { host, settings, config, check: () => real.check!() };
   }
@@ -1567,7 +1598,7 @@ describe('environment chat security review', () => {
 
     await h.host.start(typed(id, 'confirmed'));
     await h.host.settled();
-    expect(recorded(h.config).map(entry => [entry.commandSha256, entry.reason])).toEqual([SHELL, 'echo mine'].map(command => [sha256Prefixed(command), 'my own hook']));
+    expect(recorded(h.config).map(entry => [entry.commandSha256, entry.reason])).toEqual([SHELL, MINE].map(command => [sha256Prefixed(command), 'my own hook']));
     expect(JSON.parse(readFileSync(h.config, 'utf8')).note).toBe('keep');
     expect((await h.check()).status).toBe('warn');
 
@@ -1575,7 +1606,7 @@ describe('environment chat security review', () => {
       await h.host.start(typed(id, text));
       await h.host.settled();
     }
-    expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, 'echo mine', TOKEN].map(command => sha256Prefixed(command)));
+    expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, MINE, TOKEN].map(command => sha256Prefixed(command)));
     expect((await h.check()).status).toBe('ok');
     expect(readFileSync(h.settings, 'utf8')).toBe(hooks);
 

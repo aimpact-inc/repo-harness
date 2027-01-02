@@ -43,10 +43,12 @@ export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'atte
 /** The shells that a person opens in Code for one registered checkout. No seat, board or mailbox read selects them. */
 export const codeShellLabels = (checkout: string): HcLabels => ({ [RH_LABEL.service]: 'shell', [RH_LABEL.checkout]: checkout });
 
+export const codeToolShellLabels = (checkout: string): HcLabels => ({ [RH_LABEL.service]: 'tool-shell', [RH_LABEL.checkout]: checkout });
+
 const RH_PREFIX = 'repo-harness.';
 const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
 const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
-const RH_SERVICES: ReadonlySet<string> = new Set(['attention', 'shell']);
+const RH_SERVICES: ReadonlySet<string> = new Set(['attention', 'shell', 'tool-shell']);
 const LABEL_KEY = /^[a-z][a-z0-9._-]{0,63}$/;
 const LABEL_VALUE = /^[\x21-\x7e][\x20-\x7e]{0,255}$/;
 

@@ -40,7 +40,7 @@ export const isCurrentSeatId = (id: string): id is CurrentSeatId => isCurrentRol
 /** Retired role IDs remain readable in historical configuration, but cannot launch. The fallback launches as gatekeeper. */
 export const LAUNCH_ROLE_SEAT_IDS = ['gatekeeper','gatekeeper-light','reviewer'] as const;
 export type LaunchSeatId = typeof LAUNCH_ROLE_SEAT_IDS[number] | WorkerSeatId;
-export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead. Obsolete installations require clean reinstall.';
 export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched. Use the configured project PM to coordinate independent judgment.';
 /** The seats that may be null in the section. */
 export type OptionalSeatId = 'gatekeeper-fallback' | 'council';

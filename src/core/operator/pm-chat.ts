@@ -46,10 +46,10 @@ export const PM_CHAT_TOOL_REGISTRY = {
   change_board:            { kind: 'board', scope: 'board' },
   read_issue:              { kind: 'read', scope: 'shared' },
   search_issues:           { kind: 'read', scope: 'shared' },
-  list_documents:          { kind: 'read', scope: 'shared' },
-  read_document:           { kind: 'read', scope: 'shared' },
-  read_guide:              { kind: 'read', scope: 'shared' },
-  read_architecture:       { kind: 'read', scope: 'shared' },
+  list_documents:          { kind: 'read', scope: 'shared', local: true },
+  read_document:           { kind: 'read', scope: 'shared', local: true },
+  read_guide:              { kind: 'read', scope: 'shared', local: true },
+  read_architecture:       { kind: 'read', scope: 'shared', local: true },
   read_architecture_drift: { kind: 'read', scope: 'shared' },
   read_feature_tree:       { kind: 'read', scope: 'shared' },
   propose_feature_tree:    { kind: 'proposal', scope: 'ordinary' },
@@ -58,19 +58,19 @@ export const PM_CHAT_TOOL_REGISTRY = {
   dispatch_issue:          { kind: 'dispatch', scope: 'ordinary' },
   stop_work:               { kind: 'dispatch', scope: 'ordinary' },
   review_pull_request:     { kind: 'dispatch', scope: 'continuation' },
-} as const satisfies Record<string, { kind: 'read' | 'board' | 'proposal' | 'dispatch'; scope: 'shared' | 'board' | 'ordinary' | 'continuation' }>;
+} as const satisfies Record<string, { kind: 'read' | 'board' | 'proposal' | 'dispatch'; scope: 'shared' | 'board' | 'ordinary' | 'continuation'; local?: true }>;
 
 export type PmChatToolName = keyof typeof PM_CHAT_TOOL_REGISTRY;
 export type PmDispatchToolName = { [Name in PmChatToolName]: typeof PM_CHAT_TOOL_REGISTRY[Name]['kind'] extends 'dispatch' ? Name : never }[PmChatToolName];
 export const PM_CHAT_TOOLS: readonly PmChatToolName[] = Object.freeze(Object.keys(PM_CHAT_TOOL_REGISTRY) as PmChatToolName[]);
 
-export type PmChatToolScope = 'ordinary' | 'goal' | 'recovery' | 'background' | 'continuation';
+export type PmChatToolScope = 'ordinary' | 'goal' | 'background' | 'continuation' | 'local';
 export function pmChatToolAvailable(name: PmChatToolName, turn: PmChatToolScope): boolean {
   const { scope } = PM_CHAT_TOOL_REGISTRY[name];
   switch (turn) {
     case 'ordinary': return true;
+    case 'local': return 'local' in PM_CHAT_TOOL_REGISTRY[name];
     case 'goal': return scope === 'shared';
-    case 'recovery':
     case 'background': return scope === 'shared' || scope === 'board';
     case 'continuation': return scope === 'shared' || scope === 'board' || scope === 'continuation';
   }
@@ -78,7 +78,6 @@ export function pmChatToolAvailable(name: PmChatToolName, turn: PmChatToolScope)
 
 /** Progressive disclosure of existing packaged guidance, not a parallel guide or memory system. */
 export const PM_GUIDE_INDEX = {
-  'legacy-pm-recovery': 'One-time owner-invoked cleanup of legacy PM evidence; load only on explicit request',
   whiteboard: 'Intent, proposal/decision state, notes and whiteboard changes',
   'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
   'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',
@@ -312,7 +311,8 @@ export function pmChatHistory(turns: readonly PmChatTurnV1[]): string {
 /** The same observed feature snapshot supplies the index and any exact quotes. A cached source is not a fresh read. */
 export function pmContextSourceIndex(input: {
   readonly repository_id: string;
-  readonly whiteboard: DirectionSnapshotV1;
+  readonly whiteboard: DirectionSnapshotV1 | null;
+  readonly whiteboard_unavailable?: string;
   readonly feature: { readonly state: 'ready'; readonly snapshot: FeatureTreeV1 } | { readonly state: 'unavailable'; readonly reason: FeatureTreeUnavailableReason };
   readonly documents: { readonly state: 'ready'; readonly tree: DocsTreeV1 } | { readonly state: 'unavailable'; readonly reason: DocsUnavailableReason };
 }): { readonly text: string; readonly feature: FeatureTreeV1 | null } {
@@ -322,9 +322,9 @@ export function pmContextSourceIndex(input: {
   const needs = tree?.needs ?? [];
   const top = needs.slice(0, 12).map(need => `${need.id}: ${cut(publicPmText(need.name), 160)}`).join('; ');
   return { feature: tree, text: [
-    whiteboard.repository_id === id
+    whiteboard?.repository_id === id
       ? `Whiteboard: ${whiteboard.issue.url} (updated ${whiteboard.issue.updated_at}; observed ${whiteboard.collected_at})`
-      : 'Whiteboard: unavailable (repository mismatch).',
+      : `Whiteboard: unavailable (${whiteboard === null ? input.whiteboard_unavailable ?? 'not observed' : 'repository mismatch'}).`,
     tree === null
       ? `Feature tree: unavailable (${feature.state === 'unavailable' ? feature.reason : 'repository mismatch'}).`
       : `Feature tree: docs/feature-tree.yaml (cached observation ${tree.collected_at}); root needs: ${top || 'none recorded'}${needs.length > 12 ? `; ${needs.length - 12} more` : ''}. Read the source for full scenarios.`,

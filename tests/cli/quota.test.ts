@@ -1502,7 +1502,7 @@ describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit che
     const at = '2026-12-01T00:00:00.000Z';
     writeFileSync(join(f.home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
       version: 1, authorizationRevision: 0,
-      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
     }));
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(options.config ?? { seats: { ...defaultSeatsConfig('magpie'), workers: workerSeats({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' }) } }));
     seedPiHookFixture(f.env.BUN_INSTALL);

@@ -70,6 +70,7 @@ impl Selection {
 struct Update {
     deadline: Instant,
     frames: Vec<Output>,
+    retained: Option<String>,
 }
 
 // Keep command arguments, session records and output off the HTTP channel.
@@ -88,10 +89,11 @@ async fn inspect(
         Value::Null => Value::Null,
         status => json!({"state":status["state"],"app":status["app"]}),
     };
+    let foreground = if fg.is_null() { Value::Null } else { json!({"pid":fg["pid"],"name":fg["name"],"cwd":fg["cwd"],"argv":[fg["argv"][0]]}) };
     let facts = json!({"core":core,"created_ms":created_ms,"terminal":{
         "address":address,"state":t["state"],"turn":t["turn"],"pid":t["pid"],"labels":t["labels"],
         "status":status,
-        "foreground":{"pid":fg["pid"],"name":fg["name"],"cwd":fg["cwd"],"argv":[fg["argv"][0]]}
+        "foreground":foreground
     }});
     Ok((
         herdr_client::Target {
@@ -169,7 +171,31 @@ async fn serve(
     let lookup = selection.authorize(Value::Null).await?;
     let address = lookup["address"].as_str().ok_or(Fault::Refused)?;
     let (id, proof) = inspect(&socket, address).await?;
+    let finished = proof["terminal"]["state"] == "finished";
     let mut deadline = verify(&selection, proof).await?;
+    if finished {
+        // Upstream hc refuses attach for finished terminals. Read the retained screen
+        // directly from the same native core; no terminal contents cross HTTP.
+        if selection.interactive { return Err(Fault::Refused); }
+        let read: Value = herdr_client::call_on(
+            &socket, &id.core, "terminal.read", &json!({"terminal":address,"lines":200}),
+        ).await?;
+        let text = read["text"].as_str().ok_or(Fault::Refused)?;
+        let complete = read["complete"].as_bool().ok_or(Fault::Refused)?;
+        let retained = retained_screen(text, complete);
+        let mut first = Some(retained);
+        loop {
+            let (current, proof) = inspect(&socket, address).await?;
+            if current.core != id.core || current.created_ms != id.created_ms || proof["terminal"]["state"] != "finished" {
+                return Err(Fault::Refused);
+            }
+            let renewed = verify(&selection, proof).await?;
+            if tx.is_closed() || Instant::now() >= deadline.min(renewed) { return Err(Fault::Refused); }
+            deadline = renewed;
+            tx.send(Update { deadline, frames: Vec::new(), retained: first.take() }).await.map_err(|_| Fault::Down)?;
+            tokio::time::sleep(Duration::from_millis(750)).await;
+        }
+    }
     let mut stream = attach(&socket, id, size, selection.interactive).await?;
     loop {
         // Collect only the input already queued before checking the assignment.
@@ -216,10 +242,26 @@ async fn serve(
                 control.input.send(key).map_err(|_| Fault::Down)?;
             }
         }
-        tx.send(Update { deadline, frames })
+        tx.send(Update { deadline, frames, retained: None })
             .await
             .map_err(|_| Fault::Down)?;
     }
+}
+
+// terminal.read is rendered screen text, not an ANSI program. Keep visible text
+// and line breaks only, and mark actual incomplete history without claiming success.
+fn retained_screen(text: &str, complete: bool) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => plain.push_str("\r\n"),
+            '\t' => plain.push(' '),
+            c if !c.is_control() => plain.push(c),
+            _ => {}
+        }
+    }
+    if !complete { plain.push_str("\r\n[…]"); }
+    plain
 }
 
 /// A layout operation supplied by the owner of the dock.
@@ -313,6 +355,11 @@ pub fn WorkerTerminal(
                     break;
                 }
                 deadline = update.deadline;
+                if let Some(retained) = update.retained {
+                    api.write_bytes(retained.as_bytes());
+                    ready.set(true);
+                    state.set(props.watching.get_untracked());
+                }
                 for frame in update.frames {
                     if renderer.render(&api, frame) > 0 && !ready.get_untracked() {
                         ready.set(true);
@@ -381,4 +428,14 @@ pub fn WorkerTerminal(
                     Some(items)
                 }),
         )
+}
+
+#[cfg(test)]
+mod retained_tests {
+    use super::retained_screen;
+    #[test]
+    fn retained_screen_keeps_plain_output_and_marks_incomplete_history() {
+        assert_eq!(retained_screen("done\nnext", true), "done\r\nnext");
+        assert_eq!(retained_screen("failure\u{1b}\n", false), "failure\r\n\r\n[…]");
+    }
 }

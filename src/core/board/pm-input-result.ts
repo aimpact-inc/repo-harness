@@ -1,7 +1,7 @@
 import { isRecord } from '../evidence/is-record';
 import { parseOperatorRequestId } from '../evidence/idempotency';
 import { MAILBOX_THREAD_REF_PATTERN, PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
-import { decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
+import { isPmRepositoryId, decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
 import { isPrivateBoardText, isPublicPmText, publicPmText } from '../security/public-board-text';
 
 /** The executor asserts readback, not the shape decoder. No new source of project truth. */
@@ -235,56 +235,12 @@ export interface PmThreadEntry {
 }
 /** Observed mailbox route, not a native-process or cleanup receipt. */
 export interface PmMailboxRouteStatus {
-  readonly state: 'logical_active' | 'logical_not_activated' | 'legacy_reconciliation_pending' | 'identity_mismatch';
-  readonly legacy_active: number;
-  readonly legacy_queued: number;
-  readonly legacy_acknowledged: number;
-  readonly legacy_slots: number;
-  readonly legacy_wakes: number;
-  readonly legacy_relaunches: number;
-  readonly legacy_recovery_pending?:true;
-}
-export function legacyPmPending(counts: Omit<PmMailboxRouteStatus,'state'>): boolean {
-  return counts.legacy_active > 0 || counts.legacy_queued > 0 || counts.legacy_acknowledged > 0
-    || counts.legacy_slots > 0 || counts.legacy_wakes > 0 || counts.legacy_relaunches > 0;
+  readonly state: 'logical_active' | 'logical_not_activated' | 'identity_mismatch';
 }
 export function decodePmMailboxRouteStatus(value: unknown): PmMailboxRouteStatus | null {
-  if (!isRecord(value) || !keys(value, 'legacy_recovery_pending' in value ? 'legacy_acknowledged,legacy_active,legacy_queued,legacy_recovery_pending,legacy_relaunches,legacy_slots,legacy_wakes,state':'legacy_acknowledged,legacy_active,legacy_queued,legacy_relaunches,legacy_slots,legacy_wakes,state')
-    || ('legacy_recovery_pending' in value&&(value.legacy_recovery_pending!==true||value.state!=='logical_active'))
-    || !['logical_active','logical_not_activated','legacy_reconciliation_pending','identity_mismatch'].includes(value.state as string)) return null;
-  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-  if (!count(value.legacy_active) || !count(value.legacy_queued) || !count(value.legacy_acknowledged)
-    || !count(value.legacy_slots) || !count(value.legacy_wakes) || !count(value.legacy_relaunches)) return null;
-  const counts = { legacy_active:value.legacy_active, legacy_queued:value.legacy_queued, legacy_acknowledged:value.legacy_acknowledged,
-    legacy_slots:value.legacy_slots,legacy_wakes:value.legacy_wakes,legacy_relaunches:value.legacy_relaunches };
-  const legacy = legacyPmPending(counts);
-  if (value.state !== 'identity_mismatch' && (value.state === 'legacy_reconciliation_pending') !== legacy) return null;
-  return { state:value.state as PmMailboxRouteStatus['state'], ...counts,...(value.legacy_recovery_pending===true?{legacy_recovery_pending:true as const}:{}) };
-}
-export interface PmCutoverPreview {
-  readonly route: PmMailboxRouteStatus;
-  readonly preview_sha256: string | null;
-  readonly reason: 'ready' | 'legacy_route_not_exact' | 'legacy_records_pending' | 'restart_in_flight' | 'legacy_input_pending_or_unknown';
-}
-export interface PmCutoverReceipt {
-  readonly state: 'owner_attested';
-  readonly repository_id: string;
-  readonly request_id: string;
-  readonly preview_sha256: string;
-  readonly attested_at: string;
-}
-export function decodePmCutoverPreview(value:unknown):PmCutoverPreview|null {
-  if(!isRecord(value)||!keys(value,'preview_sha256,reason,route'))return null;
-  const route=decodePmMailboxRouteStatus(value.route);
-  if(!route||!['ready','legacy_route_not_exact','legacy_records_pending','restart_in_flight','legacy_input_pending_or_unknown'].includes(value.reason as string)
-    ||(value.reason==='ready'?!revision(value.preview_sha256)||route.state!=='legacy_reconciliation_pending'||route.legacy_active!==1||legacyPmPending({...route,legacy_active:0}):value.preview_sha256!==null))return null;
-  return {route,preview_sha256:value.preview_sha256 as string|null,reason:value.reason as PmCutoverPreview['reason']};
-}
-export function decodePmCutoverReceipt(value:unknown):PmCutoverReceipt|null {
-  if(!isRecord(value)||!keys(value,'attested_at,preview_sha256,repository_id,request_id,state')||value.state!=='owner_attested'
-    ||!repositoryId(value.repository_id)||!parseOperatorRequestId(value.request_id)||!revision(value.preview_sha256)
-    ||typeof value.attested_at!=='string'||!Number.isFinite(Date.parse(value.attested_at)))return null;
-  return value as unknown as PmCutoverReceipt;
+  if (!isRecord(value) || !keys(value, 'state')
+    || !['logical_active','logical_not_activated','identity_mismatch'].includes(value.state as string)) return null;
+  return {state:value.state as PmMailboxRouteStatus['state']};
 }
 /** Only existing mailbox registrations, not native execution or archived history. */
 export interface PmRegisteredWorkerDirectory {
@@ -304,7 +260,7 @@ export interface PmThreadView {
 }
 
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const repositoryId = (value: unknown): value is string => typeof value === 'string' && /^[1-9][0-9]*$/u.test(value) && Number.isSafeInteger(Number(value));
+const repositoryId = isPmRepositoryId;
 const pmId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value) && isPublicPmText(value);
 const time = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const revision = (value: unknown): value is string => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);

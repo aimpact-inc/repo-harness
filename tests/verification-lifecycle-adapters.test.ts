@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { seedReviewAdmissionFixture } from "./helpers/review-admission-fixture";
-import { parseVerificationPlanFromContractText } from "../src/core/evidence/verification-plan";
+import { verificationPlanFromFixtureText } from "./helpers/verification-plan-fixture";
 
 const approved = new Map<string, ReturnType<typeof seedReviewAdmissionFixture>>();
 const ROOT = resolve(import.meta.dir, "..");
@@ -101,7 +101,7 @@ function fixture(name: string, checks: unknown[]): { root: string; counter: stri
     const home = mkdtempSync(join(tmpdir(), "verification-adapter-authority-"));
     tempDirs.push(home);
     approved.set(root, seedReviewAdmissionFixture(root, home, {
-      plan: parseVerificationPlanFromContractText(readFileSync(join(root, contractPath), "utf8")),
+      plan: verificationPlanFromFixtureText(readFileSync(join(root, contractPath), "utf8")),
     }));
   }
   return { root, counter, contract: contractPath };
