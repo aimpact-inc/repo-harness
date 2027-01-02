@@ -178,6 +178,23 @@ only from an observed event or the playback cursor.
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |
 
+### First PM conversation (`app/features/direction/PmOnboarding.tsx`)
+
+The page that starts the first conversation with a PM owns the screen. The page under it waits, so a person never sees two starts. A project that has its own PM keeps its page and never shows this one. It asks one question at a time, in one centred column under the carrot PM: which project, who is its PM, then who writes and who checks. Each question has its usual answer chosen and one primary button. All other ways are quiet, and `Later` stands in the corner.
+
+- A project that is open, or the only one, is the answer to the first question, so the page does not ask it. `Choose another project` stays under the button, and a press on a project in the sidebar counts as the same answer.
+- Projects are `ChoiceCard`s in three columns: a tile with the initial, the name, and the state in words when it says something. The open project is first, then the last active ones. Nine show; `All projects` shows the others with a search. Without a project, the two ways to get one are the page.
+- An agent is its pixel picture and its name. The model is one `Select` under the chosen agent, and only when there is a choice.
+- The team is rows: the work in plain words, the agent's picture, a `Select`. One writer for all tiers is one row until the person asks for one for each kind of work. A saved team stays; only an empty tier, or a reviewer on a runtime that is off, gets a suggestion, and the rows show it before the one press that saves it. Priorities and effort stay in `Environment`.
+- A result that is not confirmed keeps its answer and offers only `Try again`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| The next question | Instant swap of the title and the answers | Identical |
+| Card hover, press and selection | `ChoiceCard` `transition-colors duration-100 ease-out`; the chosen one has the `primary` outline | `motion-reduce:transition-none` |
+| Looking for the agents | `Skeleton` cards in the place of the agents | No pulse |
+| Save | `Button` `loading` | The spinner stops turning |
+
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
 
 The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
