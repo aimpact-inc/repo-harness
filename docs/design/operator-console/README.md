@@ -2,7 +2,7 @@
 
 The current native Desktop UI contract is [desktop/DESIGN.md](../../../desktop/DESIGN.md). The implementation and approved Feature Tree take precedence over retired designs.
 
-- [Design system](design-system/README.md): tokens, component guidance, logos and mascots.
+- [Design system](design-system/README.md): tokens and design guidance. Brand logos live in [desktop/assets/logos/](../../../desktop/assets/logos/).
 - [Software Factory mockup](mockups/software-factory.html): interactive sample data, not implementation or acceptance evidence.
 - [Software Factory design](../../prds/DESIGN-software-factory.md): current design direction.
 
