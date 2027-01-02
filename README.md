@@ -19,7 +19,7 @@
 
 ---
 
-<video src="https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62" controls width="100%"></video>
+https://github.com/user-attachments/assets/75ba24a8-78ac-49cd-a4ff-1154b79f0c62
 
 <img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.en.svg" alt="Turn a rough idea into a product people really need: a scribble under the ground becomes a sketched carrot, then a full-grown one that users love" width="100%">
 
