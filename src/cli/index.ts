@@ -515,12 +515,12 @@ export function buildProgram(): Command {
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
 
   const security = declareCommandEnvironment(program.command('security'), 'both')
-    .description('Security checks for local hook and editor task configs');
+    .description('Inspect RH-owned hook projections');
   security
     .command('scan')
-    .description('Scan Claude/Codex hook configs and VS Code folder-open tasks')
+    .description('Compare identifiable RH hook artifacts with the current projection')
     .option('--json', 'Output JSON instead of human-readable text')
-    .option('--strict', 'Exit non-zero when high-risk or failed findings are present')
+    .option('--strict', 'Exit non-zero when an RH projection cannot be verified')
     .action((rawOpts: { json?: boolean; strict?: boolean }) => {
       const report = runSecurityScan();
       console.log(formatSecurityScan(report, rawOpts.json === true));
