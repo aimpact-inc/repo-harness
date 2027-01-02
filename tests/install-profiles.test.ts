@@ -2108,7 +2108,7 @@ describe('skill projection ownership', () => {
       if (acquisition === 'gate-created') {
         const ledgerPath = hostConfigPaths(env).ledger;
         const ledgerBefore = readFileSync(ledgerPath);
-        expect(() => applyInstallSelection('all', ALL_PLUGINS, env)).toThrow(/refusing install selection update:.*\[waza-skill\].*skills\/think.*Manual recovery/s);
+        expect(() => applyInstallSelection('all', ALL_PLUGINS, env)).toThrow(/refusing install selection update:.*\[waza-skill\].*skills\/think.*Agent-assisted recovery/s);
         expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
         for (const path of paths) {
           expect(ownedPath(env, path)).toBeNull();
@@ -2168,6 +2168,60 @@ describe('skill projection ownership', () => {
     expect(readlinkSync(paths[0]!)).toBe(join(env.HOME!, '.codex/skills/mermaid'));
   }));
 
+  test('ordinary 0.46 upgrade retires owned old rules without manual cleanup and preserves edited bytes', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ALL_PLUGINS);
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'));
+    const installState = installStateFixturePath(env);
+    const stored = JSON.parse(readFileSync(installState, 'utf8'));
+    writeFileSync(installState, JSON.stringify({ ...stored, core: { ...stored.core, version: '0.46.0' } }));
+    const dir = join(env.HOME!, '.codex', 'rules');
+    const exact = join(dir, 'anti-patterns.md');
+    const missing = join(dir, 'chinese.md');
+    const edited = join(dir, 'english.md');
+    const user = join(dir, 'user.md');
+    const unproved = join(dir, 'durable-context.md');
+    openHostConfigGate({ env }).writePaths([exact, missing, edited, unproved].map(path => ({
+      path, owner: 'core', entry: { type: 'file' as const, bytes: Buffer.from('old generated rule\n') },
+    })));
+    rmSync(missing);
+    writeFileSync(edited, 'my customized rules\n');
+    writePath(user, 'unrelated user rules\n');
+    const paths = hostConfigPaths(env);
+    const original = readLedger(paths);
+    const unprovedKey = pathRecordKey(env, unproved);
+    const { identity: _identity, ...unprovedRecord } = original.paths[unprovedKey]!;
+    writeLedger(paths, { ...original, paths: { ...original.paths, [unprovedKey]: unprovedRecord } });
+    const before = readLedger(paths);
+    const keys = [exact, missing, edited, unproved].map(path => pathRecordKey(env, path));
+    expect(keys.every(key => before.paths[key])).toBe(true);
+    let setupRan = 0;
+    const refresh = () => runTransactionalRuntimeRefresh({
+      env, cwd: env.HOME, updateMode: true, plugins: [], hostAdapters: false, syncSkill: false,
+    }, () => {
+      setupRan += 1;
+      expect(existsSync(exact)).toBe(false);
+      expect(existsSync(missing)).toBe(false);
+      expect(readFileSync(edited, 'utf8')).toBe('my customized rules\n');
+      expect(readFileSync(user, 'utf8')).toBe('unrelated user rules\n');
+      expect(readFileSync(unproved, 'utf8')).toBe('old generated rule\n');
+      expect(keys.every(key => !readLedger(paths).paths[key])).toBe(true);
+      return { exitCode: 0, steps: [], lines: [], stdout: '', stderr: '' };
+    });
+    expect(refresh().exitCode).toBe(0);
+    expect(refresh().exitCode).toBe(0);
+    expect(setupRan).toBe(2);
+    // A normal later selection update and rollback no longer require any old
+    // rule ownership or regenerate a retired rule.
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-03T00:00:00Z'));
+    rollbackInstallSelection(env);
+    expect(readFileSync(edited, 'utf8')).toBe('my customized rules\n');
+    expect(readFileSync(user, 'utf8')).toBe('unrelated user rules\n');
+    expect(readFileSync(unproved, 'utf8')).toBe('old generated rule\n');
+    expect(existsSync(exact)).toBe(false);
+    expect(keys.every(key => !readLedger(paths).paths[key])).toBe(true);
+  }));
+
   test('residual Waza claims fail closed on install update and rollback without dropping ledger records or touching user files', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
     applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
@@ -2220,7 +2274,7 @@ describe('skill projection ownership', () => {
       expect(message).toMatch(/\[waza-rule\].*anti-patterns\.md disk=edited/);
       expect(message).toMatch(/\[waza-skill\].*skills\/think disk=matches/);
       expect(message).toMatch(/\[waza-lock-fragment\].*skills\.think\) disk=edited/);
-      expect(message).toContain('Manual recovery');
+      expect(message).toContain('Agent-assisted recovery');
       expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
       expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
       expect(readFileSync(rule, 'utf8')).toBe('user edited rule\n');
@@ -2317,7 +2371,11 @@ describe('skill projection ownership', () => {
     const ledgerPath = hostConfigPaths(env).ledger;
     const paths = [statePath, ledgerPath, owned, ...(kind === 'journal' ? [join(hostConfigPaths(env).root, 'retired-path-writes', createHash('sha256').update(pathRecordKey(env, owned)).digest('hex'))] : [])];
     const before = paths.map(path => readFileSync(path));
-    for (const args of [['update', '--no-cli', '--json'], ['uninstall', '--dry-run', '--json']]) {
+    // Direct update now safely releases unproved created Waza rules; the
+    // ordinary upgrade test above covers their preserved bytes. Preview
+    // uninstall still cannot write ownership state.
+    const commands = kind === 'waza' ? [['uninstall', '--dry-run', '--json']] : [['update', '--no-cli', '--json'], ['uninstall', '--dry-run', '--json']];
+    for (const args of commands) {
       const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', env });
       expect(result.status, args.join(' ')).not.toBe(0);
       expect(result.stdout + result.stderr).toContain('residual historical ownership claim');

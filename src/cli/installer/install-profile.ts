@@ -1394,9 +1394,11 @@ function snapshot(state: InstallState): InstallStateSnapshot {
  * `refused` skill path holds a user copy that the gate kept: it counts as
  * present here, and status reports the missing skill until the user moves it.
  */
-export function assertNoResidualHistoricalOwnershipClaims(env: NodeJS.ProcessEnv, action: string): void {
+export function assertNoResidualHistoricalOwnershipClaims(env: NodeJS.ProcessEnv, action: string, prepare = false): void {
   const paths = hostConfigPaths(env);
-  const claims = residualHistoricalOwnershipClaims(env, readLedger(paths));
+  const ledger = readLedger(paths);
+  const claims = residualHistoricalOwnershipClaims(env, ledger).filter(claim =>
+    !prepare || !retirableHistoricalRule(claim, ledger, env));
   if (claims.length === 0) return;
   const lines = claims.map((claim) => {
     const target = claim.selector ? `${claim.path} (${claim.selector})` : claim.path;
@@ -1407,12 +1409,39 @@ export function assertNoResidualHistoricalOwnershipClaims(env: NodeJS.ProcessEnv
     [
       `refusing ${action}: ${claims.length} residual historical ownership claim(s) remain in ${paths.ledger}; rh changed nothing and preserved the ledger and files.`,
       ...lines,
-      'Manual recovery (one-time, review before changing anything):',
-      '  1. Back up the ledger and recovery material; inspect the listed targets without changing user files.',
-      '  2. Complete the pinned 0.46 host retirement, or use explicit owner-reviewed recovery of the exact unresolved claim. Do not remove Pi aliases or whole config records containing unrelated fragments.',
-      `  3. Re-run ${action} after the recorded ownership and pending retirement evidence have been reconciled.`,
+      'Agent-assisted recovery: ask your project agent to back up the recovery material and reconcile the listed claims using current ownership evidence. Do not remove Pi aliases, delete user files or edit raw ledger entries.',
+      'After reconciliation, let the agent retry the operation.',
     ].join('\n'),
   );
+}
+
+/** The current gate can release or retire a created Waza rule without guessing
+ * a backup or touching a user-edited file. Other historical formats still
+ * require their own reconciliation. This predicate grants no file ownership.
+ */
+function retirableHistoricalRule(claim: ResidualHistoricalOwnershipClaim, ledger: HostConfigLedger, env: NodeJS.ProcessEnv): boolean {
+  const record = ledger.paths[claim.path];
+  if (claim.kind !== 'waza-rule' || record?.kind !== 'created' || claim.diskState === 'unreadable') return false;
+  // The active installer excludes retired surfaces. Name the former rule slots
+  // explicitly instead of accepting any old rules path.
+  const root = record.host === 'claude' ? '.claude' : record.host === 'codex' ? '.codex'
+    : record.host === 'staged' ? '.agents' : null;
+  return root !== null && recordKeyOrNull(env, join(requireHome(env), root, 'rules', basename(claim.path))) === claim.path;
+}
+
+/** One-time, durable retirement before a new install snapshot. The caller
+ * holds the host state lock. The current path gate alone decides whether a
+ * file is owned; edited or re-created bytes are left untouched.
+ */
+export function retireHistoricalCreatedRules(env: NodeJS.ProcessEnv): readonly HostConfigRevertEntry[] {
+  const paths = hostConfigPaths(env);
+  const ledger = readLedger(paths);
+  const claims = residualHistoricalOwnershipClaims(env, ledger);
+  // Unsettled historical writes must not be treated as completed.
+  const unsettled = new Set(claims.filter(c => c.kind === 'waza-journal').map(c => c.path));
+  const keys = claims.filter(c => retirableHistoricalRule(c, ledger, env) && !unsettled.has(c.path)).map(c => c.path);
+  if (keys.length === 0) return [];
+  return openHostConfigGate({ env }).revertPaths(keys, { retire: true });
 }
 
 const RETIRED_WAZA_RULE_FILES: ReadonlySet<string> = new Set(['anti-patterns.md', 'chinese.md', 'durable-context.md', 'english.md']);
