@@ -2189,7 +2189,7 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
     expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
     expect(saved.seat_overrides.gatekeeper).toEqual({ ...owner, active: false });
     expect(JSON.parse(readFileSync(log, 'utf8'))).toMatchObject({ args: ['issue', 'comment', '3925', '--body-file', '-'],
-      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.3-astra\nReason: route-preference\nAgent: orchestrator') });
+      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.3-astra\nReason: route-preference\nAgent: local operator') });
     expect(readFileSync(log, 'utf8')).not.toContain(owner.model);
     const codexArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
     expect(codexArgv.status, codexArgv.stderr).toBe(0);
