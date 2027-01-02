@@ -19,7 +19,7 @@ describe("what came of an answer", () => {
       { url: `${REPO}/pull/12`, title: "Own merged pull", state: "merged" },
     ]);
     const results = pmResults([`${REPO}/issues/7#issuecomment-1`, `${REPO}/pull/12`, `${FOREIGN}/issues/7`, `${FOREIGN}/pull/12`, `${REPO}/issues/12`]);
-    expect(results.map(facts)).toEqual([{ title: "Own issue" }, { title: "Own merged pull", merged: true }, null, null, null]);
+    expect(results.map(facts)).toEqual([{ title: "Own issue" }, { title: "Own merged pull", merged: true }, null, null, {}]);
     expect(githubWorkKey(`${REPO}/issues/41#issuecomment-2`)).toBe(`${REPO}/issues/41`);
     expect(githubWorkKey(`${FOREIGN}/issues/41#issuecomment-2`)).not.toBe(githubWorkKey(`${REPO}/issues/41`));
     expect(githubWorkKey("https://github.com/OWNER/REPO/pull/12")).toBe(`${REPO}/pull/12`);
