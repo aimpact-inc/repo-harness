@@ -50,7 +50,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   /** The agents of this computer are the same for each project, so one look is enough. */
   let looked=false;
   const workspace=()=>props.store.location().workspace;
-  const guidedWorkspace=()=>["home","pm","chat","board"].includes(workspace())&&props.store.code()===null;
+  const guidedWorkspace=()=>["home","pm","board"].includes(workspace())&&props.store.code()===null;
   const saveCheckpoint=async(value:Checkpoint|null)=>{await Storage.setItem(CHECKPOINT,value?JSON.stringify(value):"").catch(()=>{});};
 
   cleanup(()=>{live=false;sequence++;});
@@ -79,7 +79,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   /** The project that is already open, or the only one: nobody has to choose it again. */
   const openProject=computed(()=>{
     const rows=registered(),at=props.store.location().workspace;
-    const open=at==="pm"?props.store.selectedRepoId():at==="chat"?props.store.conversationRepoId():null;
+    const open=at==="pm"?props.store.selectedRepoId():null;
     return rows?.find(row=>row.repository_id===open)?.repository_id??(rows?.length===1?rows[0]!.repository_id:null);
   });
   let loaded:Host|null=null;
@@ -229,7 +229,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
     if(!guidedWorkspace())return false;
     if(seats()!==null)return true;
     // Without the first read nobody knows that a PM is missing, so only the PM's own pages say that it failed.
-    if(seen===null)return failed()&&(at==="pm"||at==="chat");
+    if(seen===null)return failed()&&at==="pm";
     if(seen.brain!==null)return failed();
     return settled()&&(hasPm()===false||hasPm()===null&&repo()!==null);
   };

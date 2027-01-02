@@ -121,9 +121,9 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     origin, repositoryId:selectedRepository, refreshTick: store.refreshTick, questions,
   });
   effect(()=>{
-    const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
+    const selected=selectedRepository(),code=store.code()?.repositoryId??null;
     feed.update(questionScope(),[
-      ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
+      ...[selected,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
       ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
     ]);
   });

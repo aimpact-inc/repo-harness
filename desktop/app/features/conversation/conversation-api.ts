@@ -81,10 +81,11 @@ function inOrder(repositoryId: string, run: () => Promise<Reply>): Promise<Reply
 export type ConversationReadMode = "open" | "refresh";
 
 /** A newer opener owns the lease; a temporary tool launch must never close it. */
-const opened = new Map<string, number>();
+const opened = new Map<string, object>();
 
-export async function readConversation(repositoryId: string, mode: ConversationReadMode): Promise<ConversationRead> {
-  if (mode === "open") opened.set(repositoryId, (opened.get(repositoryId) ?? 0) + 1);
+export async function readConversation(repositoryId: string, mode: ConversationReadMode, owner: object): Promise<ConversationRead> {
+  if (mode === "open") opened.set(repositoryId, owner);
+  else if (opened.get(repositoryId) !== owner) return { state: "ended", refusal: null };
   const { status, value } = await inOrder(repositoryId, () => post("read", { repository_id: repositoryId, mode }));
   if (status === 200) {
     try {
@@ -105,7 +106,10 @@ export async function readConversation(repositoryId: string, mode: ConversationR
 }
 
 /** Ends the lease of one repository in the operator service. */
-export async function closeConversation(repositoryId: string): Promise<void> {
+export async function closeConversation(repositoryId: string, owner: object): Promise<void> {
+  // The old view may unmount after a new one opens. Its cleanup must not close the new lease.
+  if (opened.get(repositoryId) !== owner) return;
+  opened.delete(repositoryId);
   await inOrder(repositoryId, () => post("close", { repository_id: repositoryId }));
 }
 
@@ -132,12 +136,13 @@ export async function openShell(repositoryId: string, toolAction?: RepositoryOnb
 
 /** A user-selected Connector action opens its fixed native tool shell under a short-lived project lease. */
 export async function openDeveloperToolShell(repositoryId: string, action: RepositoryOnboardingToolAction): Promise<Awaited<ReturnType<typeof openShell>> | null> {
-  const read = readConversation(repositoryId, "open");
-  const mine = opened.get(repositoryId);
+  const existing = opened.get(repositoryId);
+  const mine = existing ?? {};
+  const read = readConversation(repositoryId, existing ? "refresh" : "open", mine);
   try {
     return (await read).state === "ok" ? await openShell(repositoryId, action) : null;
   } finally {
-    if (opened.get(repositoryId) === mine) void closeConversation(repositoryId);
+    if (!existing) void closeConversation(repositoryId, mine);
   }
 }
 

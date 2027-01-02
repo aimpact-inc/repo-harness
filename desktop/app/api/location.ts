@@ -13,11 +13,11 @@ export const WORKSPACES = [
 
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
-/** A project in the sidebar opens its `pm`. `chat` and `pages` belong to a project too, and have an address only. */
-export type Workspace = SidebarWorkspace | "pm" | "chat" | "pages";
+/** A project in the sidebar opens its `pm`. `pages` belong to a project too, and have an address only. */
+export type Workspace = SidebarWorkspace | "pm" | "pages";
 
 /** The pages that the sidebar marks on the row of the project. */
-export const isProjectWorkspace = (workspace: Workspace): boolean => workspace === "pm" || workspace === "chat" || workspace === "pages";
+export const isProjectWorkspace = (workspace: Workspace): boolean => workspace === "pm" || workspace === "pages";
 
 export interface WorkspaceLocation {
   readonly workspace: Workspace;
@@ -156,7 +156,6 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
   if (name === "tools") return rest.length === 0 && (parameter === undefined || isToolTab(parameter))
     ? toolsLocation(parameter ?? "skills") : DEFAULT_LOCATION;
   if (name === "pm") return parameter === undefined ? PM_LOCATION : DEFAULT_LOCATION;
-  if (name === "chat") return parameter === undefined ? CONVERSATION_LOCATION : DEFAULT_LOCATION;
   if (name === "pages") {
     if (parameter === undefined) return { workspace: "pages", module: null, item: null };
     if (rest.length > 0) return DEFAULT_LOCATION;
@@ -209,7 +208,6 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
 
 /** The conversation of the selected repository. The address names none, so a link cannot choose one. */
 export const PM_LOCATION: WorkspaceLocation = { workspace: "pm", module: null, item: null };
-export const CONVERSATION_LOCATION: WorkspaceLocation = { workspace: "chat", module: null, item: null };
 
 export function workspaceHash(location: WorkspaceLocation): string {
   return `#${workspaceFragment(location)}`;
