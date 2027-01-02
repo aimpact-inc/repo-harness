@@ -16,11 +16,11 @@ const ORIGIN = "http://127.0.0.1:43210";
 const FIRST = "repo_0123456789abcdef";
 const SECOND = "repo_fedcba9876543210";
 const REPOSITORIES = [
-  { repository_id: SECOND, display_name: "repo-harness-page", access_mode: "read_only" },
-  { repository_id: FIRST, display_name: "repo-harness", access_mode: "read_write" },
+  { repository_id: SECOND, display_name: "repo-harness-page" },
+  { repository_id: FIRST, display_name: "repo-harness" },
 ];
 const MANY = Array.from({ length: 20 }, (_, n) => ({
-  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`, access_mode: "read_only",
+  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`,
 }));
 const TERMINALS = {
   projection_version: RUNTIME_OVERLAY_VERSION, status: "ready", reason: null, observed_at: "2026-12-20T03:15:00.000Z",
@@ -102,7 +102,7 @@ const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text
 
 describe("Open repository", () => {
   const path = "/work/existing app";
-  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app", access_mode: "read_only" };
+  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app" };
   const pickFolder = async (app: App) => {
     await openSwitch(app);
     await app.press("id:repository-open-folder");

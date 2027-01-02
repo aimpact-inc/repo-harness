@@ -49,6 +49,8 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly env?: NodeJS.ProcessEnv;
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
+  /** Available only during the exact running local-only PM turn. */
+  readonly local_current?: () => boolean;
   readonly docs: () => DocsRepositoryCache;
   readonly read_resources?: (signal: AbortSignal) => Promise<PmResources | null>;
   readonly read_bbs?: (since: string | undefined, signal: AbortSignal) => Promise<BbsContextV1 | null>;
@@ -367,7 +369,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     description: 'Lists the committed documents of this repository.',
     inputSchema: toolInput({}, []),
     handler: () => {
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const docs = context.docs();
       return docs.state === 'ready' ? cut(answer({ ref: docs.tree.ref, files: docs.tree.files.map(file => file.path) })) : refuse(docs.reason);
     },
@@ -377,11 +379,13 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     description: 'Reads one document that list_documents names.',
     inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
     handler: async ({ path }) => {
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const docs = context.docs();
       if (docs.state !== 'ready') return refuse(docs.reason);
       try {
-        return readable((await docs.reader.file(path)).text);
+        const file = await docs.reader.file(path);
+        if (context.local_current && !context.local_current()) return refuse('project_scope_unverified');
+        return readable(file.text);
       } catch (error) {
         if (error instanceof DocsReadError) return refuse(error.code);
         throw error;
@@ -394,8 +398,9 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     inputSchema: toolInput({ id: { type: 'string', enum: Object.keys(PM_GUIDE_INDEX) } }, ['id']),
     handler: async ({ id }, { signal }) => {
       if (typeof id !== 'string' || !Object.hasOwn(PM_GUIDE_INDEX, id)) return refuse('invalid_input', 'Use an id from the guide index.');
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const result = await context.ports.run_rh(['docs', 'show', id], signal);
+      if (context.local_current && !context.local_current()) return refuse('project_scope_unverified');
       return result.ok ? readable(result.stdout) : refuse('guide_unavailable');
     },
   };
@@ -405,7 +410,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
     inputSchema: toolInput({ capability_id: { type: 'string', description: 'Omit for the module index; otherwise an exact capability ID from that index.' } }, []),
     handler: async ({ capability_id }, { signal }) => {
       if (capability_id !== undefined && (typeof capability_id !== 'string' || capability_id.length > 160 || !ARCHITECTURE_CAPABILITY_ID.test(capability_id))) return refuse('invalid_input');
-      if (github() === null) return refuse('github_unknown');
+      if (github() === null && !context.local_current?.()) return refuse('project_scope_unverified');
       const request: ArchitectureRequest = capability_id === undefined
         ? { kind:'architecture_modules', repository_id:context.repository_id }
         : { kind:'architecture_module', repository_id:context.repository_id, capability_id:capability_id as string };
@@ -418,7 +423,7 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
             if (detail.module.id !== req.capability_id) throw new Error('identity');
             return detail;
           } });
-        if (signal.aborted || github() === null) return refuse('github_unknown');
+        if (signal.aborted || (github() === null && !context.local_current?.())) return refuse('project_scope_unverified');
         const docs = context.docs();
         const ref = docs.state === 'ready' ? docs.tree.commit : null;
         return readable(answer({ source:'local_committed_head', commit:snapshot.commit, documents_commit:ref,

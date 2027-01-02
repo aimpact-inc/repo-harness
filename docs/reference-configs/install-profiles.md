@@ -413,9 +413,14 @@ chain. An installation is unsupported when its recorded version is older, its
 install state or ledger uses protocol 1 to 4, or a retired ownership receipt
 contains an active or interrupted configuration change.
 
-The current commands stop before writing and require a fresh install in a clean
-host environment. Preserve existing data and configuration; there is no
-automatic migration and no bridge release. A versionless adapter-only protocol 5
+Ordinary update does not replay unsupported state. Use the app's clean repair
+or the explicit current `rh install --clean-reinstall` entry to archive recognized
+obsolete RH-private metadata and perform a fresh install. User-owned data and
+unknown files are preserved; there is no compatibility migration or bridge release.
+A confirmed released v1 mailbox is archived without importing its rows, even if
+the install ledger is current. Current mailbox schemas, unrecognized files and
+active daemon writers are not retired. The archive retains old unresolved
+evidence; clean repair does not reconcile or replay external actions. A versionless adapter-only protocol 5
 ledger cannot establish the version of its writer; recorded ownership and
 retirement checks still apply.
 

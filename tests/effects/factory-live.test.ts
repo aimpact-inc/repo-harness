@@ -1,3 +1,4 @@
+import { unregisterTestRepo } from '../helpers/unregister-repo';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -79,7 +80,7 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
   const { resolveGitCommonDirectory } = await import('../../src/effects/git/common-directory');
   const { projectPmConfigRevision } = await import('../../src/core/board/pm-configuration');
   const { hostConfigRepositoryKey } = await import('../../src/effects/git/repository-identity');
-  const { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } = await import('../../src/effects/repo-registry');
+  const { registerRepoHarnessRepo, repoHarnessRepoIdFor } = await import('../../src/effects/repo-registry');
   const { repoHarnessHome } = await import('../../src/effects/repo-harness-home');
   const { projectFactoryHome, readFactoryPmCheckouts } = await import('../../src/effects/board/factory-live');
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-factory-project-')));
@@ -93,7 +94,6 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{"version":1}');
     expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
     const operator_repository_id = repoHarnessRepoIdFor(path);
     const common = resolveGitCommonDirectory(path, undefined, undefined, env);
     if (separate) expect(common).toBe(realpathSync(join(home, 'project-git')));
@@ -116,9 +116,10 @@ for (const separate of [false, true]) test.skipIf(process.platform === 'win32')(
     expect(await read()).toEqual({ state: 'unobserved', observed_at: null });
     writeFileSync(configPath, JSON.stringify({ pm }));
     const proof = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
-    expect(setRepoHarnessAccessMode(path, 'read_only', { env }).registered).toBe(true);
+    expect(unregisterTestRepo(path, { env })).toBe(true);
     expect(projectFactoryHome(store, bbs, null, env, proof, at).repositories[0]!.pm.state).toBe('unobserved');
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
+    expect(projectFactoryHome(store, bbs, null, env, proof, at).repositories[0]!.pm.state).toBe('unobserved');
     // Keep the former root allocated to make replacement deterministic even on filesystems
     // that do not recycle inode numbers immediately. A same pathname is not an identity.
     const beforeRebind = await readFactoryPmCheckouts(bbs, env, new AbortController().signal);
@@ -149,7 +150,7 @@ test.skipIf(process.platform === 'win32')('Factory checkout probes yield the Sup
     mkdirSync(state);
     const id = repoHarnessRepoIdFor(path);
     writeFileSync(join(state, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1,
-      repos: [{ id, path, accessMode: 'read_write', source: 'manual', registeredAt: at, lastSeenAt: at }] }));
+      repos: [{ id, path, source: 'manual', registeredAt: at, lastSeenAt: at }] }));
     writeFileSync(executable, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(marker)}, 'started');setInterval(()=>{},1000);\n`, { mode: 0o755 });
     const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: state, REPO_HARNESS_GIT_BIN: executable };
     const bbs = { status: '', repositories: [{ repository_id: '101', operator_repository_id: id, freshness: 'unknown' as const,

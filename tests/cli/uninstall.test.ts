@@ -120,7 +120,6 @@ test.each<[string,(home:string,env:NodeJS.ProcessEnv)=>void]>([
  ['install state',(home)=>put(home,'.repo-harness/install-state.json',BROKEN_JSON)],
  ['receipt',(home)=>put(home,'.repo-harness/configuration-restore.json',BROKEN_JSON)],
  ['rh config',(home)=>put(home,'.repo-harness/config.json',BROKEN_JSON)],
- ['repository excludes ledger',(home)=>put(home,'.repo-harness/repository-excludes.json',BROKEN_JSON)],
 ])('no parser message of a broken %s reaches rh uninstall output, text or --json (I1, #3164)',(name,seed)=>fixture((home,env)=>{
  seed(home,env);
  const bunInstall=mkdtempSync(join(tmpdir(),'user-uninstall-bun-'));
@@ -133,6 +132,14 @@ test.each<[string,(home:string,env:NodeJS.ProcessEnv)=>void]>([
   }
  }finally{rmSync(bunInstall,{recursive:true,force:true});}
 }),60_000);
+test('obsolete malformed excludes list is preserved without parsing, does not obstruct uninstall',()=>fixture((home,env)=>{
+ put(home,'.repo-harness/repository-excludes.json',BROKEN_JSON);
+ const result=runUserUninstall({target:'both',env});
+ expect(result.exitCode,result.lines.join('\n')).toBe(0);
+ expect(result.items).toContainEqual({path:join(home,'.repo-harness/repository-excludes.json'),action:'kept',reason:'obsolete private list; not read or replayed'});
+ expect(result.lines.join('\n')).not.toMatch(/sk[-_]FAKE/);
+ expect(readFileSync(join(home,'.repo-harness/repository-excludes.json'),'utf8')).toBe(BROKEN_JSON);
+}));
 test('malformed receipt prevents all mutation',()=>fixture((home,env)=>{
  put(home,'.repo-harness/configuration-restore.json','{"protocol":999}');
  put(home,'.codex/hooks.json',JSON.stringify({hooks:buildManagedHooks('codex')}));

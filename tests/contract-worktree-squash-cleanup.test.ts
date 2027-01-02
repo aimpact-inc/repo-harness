@@ -18,7 +18,7 @@ import { dirname, join } from "path";
 import { commitAll, initGitRepo as initFixtureGitRepo, run, tmpWorkspace } from "./helpers/repo-fixture";
 import { executeAdmittedVerification } from "../src/effects/evidence/verification-execution";
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
-import { parseVerificationPlanFromContractText } from '../src/core/evidence/verification-plan';
+import { verificationPlanFromFixtureText } from "./helpers/verification-plan-fixture";
 
 function nativeVerificationPlan(source = 'feature.txt'): string {
   return [
@@ -117,7 +117,7 @@ describe("contract-worktree cleanup squash-merge absorption", () => {
       commitAll(cwd, "native cleanup fixture");
       expect(run("git", ["worktree", "add", worktreePath, "-b", "codex/native-evidence"], cwd).status).toBe(0);
       const { source: authority } = seedReviewAdmissionFixture(worktreePath, authorityHome, {
-        plan: parseVerificationPlanFromContractText(readFileSync(join(worktreePath, contract), 'utf8')),
+        plan: verificationPlanFromFixtureText(readFileSync(join(worktreePath, contract), 'utf8')),
       });
       const report = executeAdmittedVerification({ repoRoot: worktreePath, authority });
       expect(report.passed).toBe(true);

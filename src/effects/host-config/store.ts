@@ -296,10 +296,6 @@ export function repositoryLedgerLayout(harness: string, key: string): HostConfig
   return { harness, root, ledger: join(root, 'ledger.json'), vault: join(root, 'vault') };
 }
 
-export function legacyRepositoryExcludesPathAt(harness: string): string {
-  return join(harness, 'repository-excludes.json');
-}
-
 /** Every repository ledger, also of a repository that left the registry or is gone: uninstall reverts each. */
 export function repositoryLedgers(env: NodeJS.ProcessEnv): HostConfigPaths[] {
   const { harness } = hostConfigPaths(env);

@@ -18,7 +18,7 @@ export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 export type Workspace = SidebarWorkspace | "pages" | "pm";
 
 export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace | null {
-  return workspace === "pm" ? null : workspace === "pages" ? "chat" : workspace;
+  return workspace === "pm" || workspace === "pages" ? "chat" : workspace;
 }
 
 export interface WorkspaceLocation {

@@ -1,6 +1,7 @@
 import { isRecord } from '../evidence/is-record';
 import { sha256Prefixed } from '../evidence/sha256';
 import { parseOperatorRequestId } from '../evidence/idempotency';
+import { isPmRepositoryId } from './pm-configuration';
 import { isPublicPmText } from '../security/public-board-text';
 
 export type PmApprovalDecision = 'allow_once' | 'reject';
@@ -73,7 +74,7 @@ export function matchesPmApprovalTarget(receipt: PmApprovalReceipt, target: PmAp
 export function decodePmApprovalReceipt(v: unknown): PmApprovalReceipt | null {
   if (!shape(v, 'action_sha256,answer_seq,attempt_id,config_revision,created_at,decided_at,decision,decisions,details,harness,input_request_id,model,native_seq,pm_id,relay_id,repository_id,state,title')
     || !parseOperatorRequestId(v.relay_id) || !parseOperatorRequestId(v.input_request_id) || !parseOperatorRequestId(v.attempt_id)
-    || typeof v.repository_id !== 'string' || !/^[1-9][0-9]*$/u.test(v.repository_id) || !Number.isSafeInteger(Number(v.repository_id))
+    || !isPmRepositoryId(v.repository_id)
     || typeof v.pm_id !== 'string' || !/^[a-z][a-z0-9-]{0,62}$/u.test(v.pm_id) || !isPublicPmText(v.pm_id)
     || !digest(v.config_revision) || !harness(v.harness) || !model(v.model) || !seq(v.native_seq) || !digest(v.action_sha256)
     || !title(v.title) || !details(v.details) || !choices(v.decisions) || (v.decisions.includes('allow_once') && sha256Prefixed(v.details) !== v.action_sha256) || !time(v.created_at)

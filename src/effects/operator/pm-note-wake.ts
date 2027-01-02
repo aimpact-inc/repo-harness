@@ -25,6 +25,7 @@ const sourceEnv = (env: NodeJS.ProcessEnv) => {
 };
 
 async function board(project: VerifiedPmInputScope, env: NodeJS.ProcessEnv, run: DevActivityProcessRunner, signal: AbortSignal) {
+  if (project.kind !== 'github') return null;
   const read = await readDirectionBoard({ id: project.registration_id, github: project.github, env: sourceEnv(env), run, signal, now: new Date() });
   if (read.state !== 'ready') return null;
   try { return { issue: read.snapshot.issue.number, notes: readBoardText(read.snapshot.issue.body).notes }; }
@@ -32,6 +33,7 @@ async function board(project: VerifiedPmInputScope, env: NodeJS.ProcessEnv, run:
 }
 
 async function holds(project: VerifiedPmInputScope, fact: NoteFact, env: NodeJS.ProcessEnv, run: DevActivityProcessRunner, signal: AbortSignal): Promise<boolean | null> {
+  if (project.kind !== 'github') return null;
   const [path, jq] = fact.kind === 'released' ? [`releases/tags/${fact.tag}`, '.draft == false']
     : fact.kind === 'merged' ? [`pulls/${fact.number}`, '.merged == true']
       : [`issues/${fact.number}`, '.state == "closed"'];
@@ -111,10 +113,9 @@ export function startPmNoteWake(options: {
       let auditUnavailable=false;
       for (const entry of readRepoHarnessRegistryStrictSnapshot({ env }).repos) {
         if (signal.aborted) break;
-        if (entry.accessMode !== 'read_write') continue;
         try {
           const project = await verifiedPmInputScope(entry.id, env, signal);
-          if (!project) continue;
+          if (project?.kind !== 'github') continue;
           // This existing Supervisor project observation also establishes new
           // logical inbox routes. Old active/unread native recipients refuse
           // cutover rather than sharing two writers.

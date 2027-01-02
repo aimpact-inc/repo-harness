@@ -1,3 +1,4 @@
+import { unregisterTestRepo } from '../helpers/unregister-repo';
 import { decodeMachinesReport } from '../../src/core/operator/machines';
 import { createMachinesReader, createOperatorMachinesReader } from '../../src/effects/operator/machines';
 import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
@@ -34,7 +35,7 @@ import {
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
 
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
@@ -3589,7 +3590,7 @@ describe('persistent project PM input queue', () => {
     mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
     expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
     const registration_id = repoHarnessRepoIdFor(path);
     const repoKey = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
     const dir = join(repoHarnessHome(env), 'repos', repoKey);
@@ -3621,7 +3622,7 @@ describe('persistent project PM input queue', () => {
     expect(admitted).toBe(false);
     expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
     gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/pm.git'], { env: daemon.env });
-    setRepoHarnessAccessMode(path, 'read_only', { env: daemon.env });
+    unregisterTestRepo(path, { env: daemon.env });
     expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
   });
 

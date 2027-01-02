@@ -20,7 +20,6 @@ test("project selection precedes runtime discovery; real explicit nonpreferred m
   }}});
   await app.waitFor("id:pm-onboard-project-"+FIRST);
   expect(calls).toEqual([{path:PATH+"/read",body:{}}]);
-  expect(app.texts("id:pm-onboard-project-readonly")).toEqual([]);
   await app.press("id:pm-onboard-project-"+FIRST);
   await app.waitFor("id:pm-onboard-brain-claude-claude-model");
   expect(calls.length).toBe(2);

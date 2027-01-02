@@ -64,6 +64,8 @@ export interface DocsReaderOptions {
   root: string;
   /** The full ref to read, for example `refs/remotes/origin/main`. The caller owns how it is found. */
   ref: string;
+  /** Only the verified local PM checkout may explicitly observe its own HEAD. */
+  localHead?: boolean;
   timeoutMs?: number;
   gitBin?: string;
   env?: NodeJS.ProcessEnv;
@@ -256,7 +258,7 @@ export class DocsReader {
   private listing: Listing | null = null;
 
   constructor(options: DocsReaderOptions) {
-    if (!validDocsRef(options.ref)) throw new DocsReadError('ref_invalid');
+    if (!validDocsRef(options.ref) && !(options.localHead && options.ref === 'HEAD')) throw new DocsReadError('ref_invalid');
     // The native error names the absolute root; only the code may leave this module.
     try { this.root = realpathSync(options.root); } catch { throw new DocsReadError('repo_unavailable'); }
     this.ref = options.ref;

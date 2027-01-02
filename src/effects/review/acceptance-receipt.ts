@@ -94,8 +94,6 @@ export {
   acceptancePolicySource,
   acceptanceReviewContextDigest,
   acceptanceVerificationObservationSubjectKey,
-  authorityFingerprint,
-  contractCarriesArchiveProjection,
   renderAcceptanceProjection,
 } from '../../core/review/acceptance-receipt';
 export {
