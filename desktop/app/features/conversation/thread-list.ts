@@ -68,7 +68,8 @@ function groupOf(seat: ThreadSeat | null, waits: boolean): ThreadGroupId {
 
 const CI_VARIANT = { success: "success", failure: "danger", pending: "warning", none: "secondary" } as const;
 
-function pullOf(number: number, pull: DevActivityPullRequest | null): NonNullable<ThreadRow["pull"]> {
+/** The pull request of a seat, in the words of its checks. */
+export function pullOf(number: number, pull: DevActivityPullRequest | null): NonNullable<ThreadRow["pull"]> {
   if (pull?.state === "merged") return { text: t("conversation.pull.merged", { pr: number }), variant: "success" };
   if (pull?.state !== "open" || pull.ci === null || pull.ci === "none") return { text: `PR #${number}`, variant: "secondary" };
   return { text: t(`conversation.pull.${pull.ci}`, { pr: number }), variant: CI_VARIANT[pull.ci] };

@@ -29,6 +29,7 @@ import {
   SheetHeader,
   SheetTitle,
   Spinner,
+  ThreadItem,
   type BadgeVariant,
 } from "../../ui";
 import type { AgentsSettingsForm } from "../settings/settings-api";
@@ -102,65 +103,85 @@ function TurnRow(props: {
   // The calls show while the turn runs and fold when it ends; a press decides from then on.
   const pressed = signal<boolean | null>(null);
   const toolsShown = () => pressed() ?? props.turn.state === "running";
+  const noRepair = () => props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null;
+  /** A finished turn that said something needs no word for it. */
+  const finished = () => props.turn.state === "completed" && !noRepair() && props.turn.reply !== "";
+  const uncleaned = () => props.turn.state !== "running" && props.turn.cleanup !== "confirmed";
+  const stateShown = () => props.pendingConfirmation || !finished() || props.turn.launch === "unknown" || uncleaned();
+  const results = (): readonly ("tools" | "recheck")[] =>
+    [...(props.turn.tools.length > 0 ? ["tools" as const] : []), ...(props.turn.recheck !== null ? ["recheck" as const] : [])];
   return (
     <View testID={`environment-chat-turn-${props.turn.turn_id}`} class="gap-2">
       <Card variant="muted" size="xs">
         <Text class="text-sm text-foreground">{props.turn.prompt}</Text>
       </Card>
-      <If when={props.turn.reply}>
-        {(reply) => <View testID={`environment-chat-reply-${props.turn.turn_id}`} class="min-w-0"><Markdown markdown={reply()} /></View>}
-      </If>
-      <If when={props.turn.tools.length > 0}>
-        <View class="items-start gap-1">
-          <Button
-            testID={`environment-chat-tools-${props.turn.turn_id}`}
-            size="sm"
-            variant="ghost"
-            class="-ml-2"
-            expanded={toolsShown()}
-            onPress={() => pressed.set(!toolsShown())}
-          >
-            <Icon name={toolsShown() ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
-            {t("console.env.tools", { count: props.turn.tools.length })}
-          </Button>
-          <If when={toolsShown()}>
-            <Each of={props.turn.tools} key={(tool, idx) => `${idx}:${tool.name}`}>
-              {(tool) => <ToolRow tool={tool()} />}
-            </Each>
+      <ThreadItem
+        icon={<Icon name="bot" class="size-5 text-muted-foreground" />}
+        results={results()}
+        resultKey={(result) => result}
+        result={(result) => (
+          <If when={result() === "tools"} else={
+            <If when={props.turn.recheck}>
+              {(recheck) => (
+                <View class="min-h-8 items-start justify-center">
+                  <Badge testID={`environment-chat-recheck-${props.turn.turn_id}`} variant={RECHECK_BADGE[recheck().state]}>
+                    {t(`environment.chat.recheck.${recheck().state}` as OperatorMessageKey)}
+                  </Badge>
+                </View>
+              )}
+            </If>
+          }>
+            <View class="items-start gap-1">
+              <Button
+                testID={`environment-chat-tools-${props.turn.turn_id}`}
+                size="sm"
+                variant="ghost"
+                class="px-1"
+                expanded={toolsShown()}
+                onPress={() => pressed.set(!toolsShown())}
+              >
+                <Icon name={toolsShown() ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
+                {t("console.env.tools", { count: props.turn.tools.length })}
+              </Button>
+              <If when={toolsShown()}>
+                <Each of={props.turn.tools} key={(tool, idx) => `${idx}:${tool.name}`}>
+                  {(tool) => <ToolRow tool={tool()} />}
+                </Each>
+              </If>
+            </View>
+          </If>
+        )}
+      >
+        <View class="gap-2">
+          <If when={props.turn.reply}>
+            {(reply) => <View testID={`environment-chat-reply-${props.turn.turn_id}`} class="min-w-0"><Markdown markdown={reply()} /></View>}
+          </If>
+          <If when={stateShown()}>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <If when={props.pendingConfirmation} else={
+                <If when={!finished()}>
+                  <Badge variant={noRepair() ? "outline" : TURN_BADGE[props.turn.state]}>
+                    {t(props.turn.state === "running" && props.turn.launch === "pending" ? "environment.chat.launch.pending"
+                      : noRepair() ? "environment.chat.turn.noRepair" : `environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
+                  </Badge>
+                </If>
+              }>
+                <Badge variant="warning">{t("environment.chat.confirmation.waiting")}</Badge>
+                <Button testID={`environment-chat-confirm-${props.turn.turn_id}`} size="sm" variant="outline"
+                  disabled={!props.canPrepareConfirmation} onPress={props.onPrepareConfirmation}>
+                  {t("environment.chat.confirmation.prepare")}
+                </Button>
+              </If>
+              <If when={props.turn.state!=="running"&&props.turn.launch==="unknown"}><Badge variant="warning">{t("environment.chat.launch.unknown")}</Badge></If>
+              <If when={uncleaned()}>
+                <Badge testID={`environment-chat-cleanup-${props.turn.turn_id}`} variant="warning">
+                  {t(props.turn.cleanup==="pending"?"environment.chat.cleanup.pending":"environment.chat.cleanup.unknown")}
+                </Badge>
+              </If>
+            </View>
           </If>
         </View>
-      </If>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <If when={props.pendingConfirmation} else={
-          <Badge variant={props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null ? "outline" : TURN_BADGE[props.turn.state]}>
-            {t(props.turn.state === "running"&&props.turn.launch==="pending"?"environment.chat.launch.pending":props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null
-              ? "environment.chat.turn.noRepair"
-              : `environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
-          </Badge>
-        }>
-          <Badge variant="warning">{t("environment.chat.confirmation.waiting")}</Badge>
-          <Button testID={`environment-chat-confirm-${props.turn.turn_id}`} size="sm" variant="outline"
-            disabled={!props.canPrepareConfirmation} onPress={props.onPrepareConfirmation}>
-            {t("environment.chat.confirmation.prepare")}
-          </Button>
-        </If>
-        <If when={props.turn.state!=="running"&&props.turn.launch==="unknown"}><Badge variant="warning">{t("environment.chat.launch.unknown")}</Badge></If>
-        <If when={props.turn.state!=="running"&&props.turn.cleanup!=="confirmed"}>
-          <Badge testID={`environment-chat-cleanup-${props.turn.turn_id}`} variant="warning">
-            {t(props.turn.cleanup==="pending"?"environment.chat.cleanup.pending":"environment.chat.cleanup.unknown")}
-          </Badge>
-        </If>
-        <If when={props.turn.recheck}>
-          {(recheck) => (
-            <Badge
-              testID={`environment-chat-recheck-${props.turn.turn_id}`}
-              variant={RECHECK_BADGE[recheck().state]}
-            >
-              {t(`environment.chat.recheck.${recheck().state}` as OperatorMessageKey)}
-            </Badge>
-          )}
-        </If>
-      </View>
+      </ThreadItem>
     </View>
   );
 }

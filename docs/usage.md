@@ -670,8 +670,9 @@ has no end, because no record proves one.
 ### Desktop conversation
 
 Open a registered repository in **Bot** mode to talk to its persistent project
-PM. The left panel is the PM's main Thread; the other panel lists that
-project's current Worker and review seat observations. Select a Worker to
+PM. A press on the project in the sidebar opens it. The PM's main Thread is
+the page; the panel at the right lists that project's current Worker and
+review seat observations, and you can drag its width. Select a Worker to
 read its current transcript or quote its evidence back to the PM. A Worker
 whose source cannot be verified is shown as unavailable. Switch to **Code**
 to work with the actual native terminals; return to **Bot** for the project
