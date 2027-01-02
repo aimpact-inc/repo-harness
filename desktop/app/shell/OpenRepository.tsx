@@ -26,7 +26,7 @@ export interface OpenProblem {
 }
 
 /** Picks a folder, registers it with the local service and opens it. A folder without repo-harness is set up on request. */
-export function createOpenRepository(store: OperatorStore, host: Accessor<{ readonly origin: string } | null>) {
+export function createOpenRepository(store: OperatorStore, host: Accessor<{ readonly origin: string } | null>, onOpened = (id:string) => openRepository(store,id)) {
   const problem = signal<OpenProblem | null>(null);
   const settingUp = signal(false);
   let picking = false;
@@ -46,7 +46,7 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
     const observed = store.registryObservation();
     if (host() !== expected || observed?.hostEpoch !== expected
       || !observed.repositories.some(row => row.repository_id === reply.data.repository_id)) return;
-    openRepository(store, reply.data.repository_id);
+    onOpened(reply.data.repository_id);
   };
 
   const pick = async () => {

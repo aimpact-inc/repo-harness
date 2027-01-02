@@ -71,7 +71,7 @@ class Refusal extends Error {
   constructor(readonly code: string, readonly detail?: string) { super(code); }
 }
 
-type Name = Exclude<typeof PM_CHAT_TOOLS[number], 'read_board' | 'read_bbs' | 'read_resources' | 'change_board' | 'read_issue' | 'search_issues' | 'list_documents' | 'read_document' | 'read_architecture' | 'read_architecture_drift'>;
+type Name = Exclude<typeof PM_CHAT_TOOLS[number], 'read_board' | 'read_bbs' | 'read_resources' | 'change_board' | 'read_issue' | 'search_issues' | 'list_documents' | 'read_document' | 'read_architecture' | 'read_architecture_drift' | 'read_feature_tree' | 'propose_feature_tree'>;
 
 const TITLE_MAX_CHARS = 256;
 const BODY_MAX_CHARS = 60_000;

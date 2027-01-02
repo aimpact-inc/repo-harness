@@ -43,6 +43,12 @@ removes what repo-harness knows about one repository.
 Each key has one scope. No scope overlays another, and no reader falls back from
 one scope to another.
 
+The account-level `registered-repos.json` owns this developer's explicit
+repository registrations and revisions. `rh fleet` operates on those rows;
+registering a checkout or pruning a row does not scan a workspace, delete
+repository files, or change shared GitHub issue/PR authority. The registry
+effects own normalization, locking and expected-revision checks.
+
 A key belongs in the tracked file only when one of these is true:
 
 - CI or the merge executor reads it at a base commit, so a pull request cannot

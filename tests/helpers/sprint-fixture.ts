@@ -1,17 +1,4 @@
-import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
 import { createHash } from 'crypto';
-import { mkdirSync, existsSync } from 'fs';
-import { join } from 'path';
-
-const FIXTURE_TASK_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
-
-export function coordinationRoot(cwd: string): string {
-  return join(resolveGitCommonDirectory(cwd), 'repo-harness/coordination/v1');
-}
-export function leaseDirectory(cwd: string, taskId: string): string {
-  if (!FIXTURE_TASK_DIGEST_PATTERN.test(taskId)) throw new Error('invalid fixture task id');
-  return join(coordinationRoot(cwd), 'leases', taskId);
-}
 
 const FIXTURE_ID_DOMAIN = 'repo-harness-fixture-task-id';
 
@@ -22,12 +9,4 @@ const FIXTURE_ID_DOMAIN = 'repo-harness-fixture-task-id';
  */
 export function fixtureTaskId(taskCell: string): string {
   return createHash('sha256').update(`${FIXTURE_ID_DOMAIN}\0${taskCell}`, 'utf-8').digest('hex');
-}
-
-/** Seed historical owner bytes. This helper does not implement lease transitions. */
-export function seedLeaseDirectory(cwd: string, taskId: string): boolean {
-  const path = leaseDirectory(cwd, taskId);
-  if (existsSync(path)) return false;
-  mkdirSync(path, { recursive: true });
-  return true;
 }

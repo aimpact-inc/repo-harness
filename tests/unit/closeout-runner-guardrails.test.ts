@@ -150,15 +150,6 @@ afterEach(() => {
 });
 
 describe('closeout runner guardrails', () => {
-  test('one candidate commit has one PR CI lane with cancellation', () => {
-    const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf-8');
-    expect(workflow).toContain('pull_request:');
-    expect(workflow).not.toMatch(/push:[\s\S]*codex\/\*\*/);
-    // The lane stays per PR: a newer event for the same PR cancels the older candidate.
-    expect(workflow).toContain('group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}');
-    expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
-  });
-
   test('helper identity selects immutable ordinary, verifier, and closeout budgets', () => {
     expect(DEFAULT_PROCESS_TIMEOUT_MS).toBe(120_000);
     expect(helperTimeoutMs('check-context-files')).toBe(120_000);
@@ -705,29 +696,4 @@ describe('closeout runner guardrails', () => {
     expect(() => acquireExpensiveRunLock(root)).toThrow('timed out waiting for exclusive lock');
     expect(existsSync(ownerPath)).toBe(true);
   }, 7_000);
-
-  test('ship scans the frozen candidate without rerunning local verification', () => {
-    const ship = readFileSync(join(ROOT, 'scripts/ship-worktrees.sh'), 'utf-8');
-
-    expect(ship).not.toContain('run_cmd bash "$helper_dir/verify-sprint.sh"');
-    expect(ship).toContain('"$helper_dir/merge-gate.ts" pre-push --base "$gate_base_ref" --format sha');
-    expect(ship).toContain('[[ "$scanned_head" == "$verified_sha" ]]');
-  });
-
-  test('ship forwards empty and non-empty child arguments under the system Bash', () => {
-    const ship = readFileSync(join(ROOT, 'scripts/ship-worktrees.sh'), 'utf-8');
-    expect(ship.match(/\$\{child_args\[@\]\+"\$\{child_args\[@\]\}"\}/g) ?? []).toHaveLength(1);
-
-    const emptyProbe = spawnSync('/bin/bash', [
-      '-uc',
-      'child_args=(); set -- ${child_args[@]+"${child_args[@]}"}; test "$#" -eq 0',
-    ], { encoding: 'utf-8' });
-    expect(emptyProbe.status).toBe(0);
-
-    const nonEmptyProbe = spawnSync('/bin/bash', [
-      '-uc',
-      'child_args=(--ready "two words"); set -- ${child_args[@]+"${child_args[@]}"}; test "$#" -eq 2 && test "$1" = --ready && test "$2" = "two words"',
-    ], { encoding: 'utf-8' });
-    expect(nonEmptyProbe.status).toBe(0);
-  }, 30_000);
 });

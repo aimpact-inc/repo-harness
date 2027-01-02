@@ -19,7 +19,7 @@ test("a recorded no-write refusal permits a fresh request after repair and disco
     // Leave the synchronous native UUID export intact; function stubs return promises in NSH test.
     "OperatorHost.postWrite":(path:string,body:string)=>{
       const request=JSON.parse(body);calls.push({path,id:request.request_id??null});
-      if(path===`${PATH}/read`){expect(request).toEqual({discover_brains:true});return ok({settings:present?configured:initial,choices:[brain]});}
+      if(path===`${PATH}/read`){expect(request).toEqual({discover_brains:true});return ok({settings:present?configured:initial,choices:[brain],default_brain:{harness:brain.harness,model:brain.model}});}
       expect(path).toBe(`${PATH}/apply`);expect(request.expected_revision).toBe(initial.config_revision);
       expect(request.brains).toEqual([{harness:brain.harness,model:brain.model}]);
       const previous=recorded.get(request.request_id);if(previous)return previous;
@@ -47,7 +47,7 @@ test("unknown outcome keeps the original request id and later live configuration
     // Leave the synchronous native UUID export intact; function stubs return promises in NSH test.
     "OperatorHost.postWrite":(path:string,body:string)=>{
       const request=JSON.parse(body);calls.push({path,id:request.request_id??null});
-      return path===`${PATH}/read`?ok({settings:present?configured:initial,choices:[brain]}):refused("reconcile_required",409);
+      return path===`${PATH}/read`?ok({settings:present?configured:initial,choices:[brain],default_brain:{harness:brain.harness,model:brain.model}}):refused("reconcile_required",409);
     },
   }}});
   await app.press("id:pm-connect");await app.waitFor(`text:${translate("en","pm.connect.recheck")}`);

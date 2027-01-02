@@ -1,3 +1,4 @@
+import { applyPmDefaultBrain } from '../../src/effects/operator/pm-default-brain-route';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { randomUUID } from 'node:crypto';
 import { automaticPmBrain, pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult, decodePmConfigurationDiscovery } from '../../src/core/operator/pm-configuration';
@@ -282,16 +283,23 @@ test.skipIf(process.platform === 'win32')('connect discovery observes the exact 
       expect(existsSync(f.file)).toBe(false);
       return available;
     });
-    const decoded = decodePmConfigurationDiscovery({settings: discovery.settings, choices: discovery.observation}, f.registration);
+    const decoded = decodePmConfigurationDiscovery({settings: discovery.settings, choices: discovery.observation, default_brain: null}, f.registration);
     expect(decoded.choices).toEqual(available);
-    expect(automaticPmBrain(decoded)).toEqual(available[0]);
-    expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:true}]})).toBeUndefined();
-    expect(automaticPmBrain({...decoded, choices:[...available,{...available[0]!, model:'other', preferred:false}]})).toEqual(available[0]);
-    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: [...available,...available]}, f.registration)).toThrow();
-    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: available}, 'another-project')).toThrow();
+    expect(automaticPmBrain(decoded)).toBeUndefined(); // sole available runtime still needs the owner
+    const chosen = {...decoded, default_brain: { harness: 'pi', model: 'fixture/model' }};
+    expect(automaticPmBrain(chosen)).toEqual(available[0]);
+    expect(automaticPmBrain({...chosen, choices:[...available,{...available[0]!, model:'other', preferred:true}]})).toEqual(available[0]);
+    expect(automaticPmBrain({...chosen, choices:[{...available[0]!, model:'other', preferred:true}]})).toBeUndefined();
+    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: [...available,...available], default_brain: null}, f.registration)).toThrow();
+    expect(() => decodePmConfigurationDiscovery({settings: discovery.settings, choices: available, default_brain: null}, 'another-project')).toThrow();
     const created = await f.apply({expected_revision: discovery.settings.config_revision, brains: [{harness: 'pi', model: 'fixture/model'}]});
     expect(created.pm?.pm_id).toBe('pm-101');
-    expect(automaticPmBrain({...decoded,settings:created})).toBeUndefined();
+    expect(automaticPmBrain({...chosen,settings:created})).toBeUndefined();
+    const beforeDefaultChange = readFileSync(f.file, 'utf8');
+    const laterDefault = { harness: 'pi', model: 'fixture/other' };
+    await applyPmDefaultBrain({expected_revision:'absent',brain:laterDefault},f.env,async()=>[{...laterDefault,preferred:true}]);
+    expect(readFileSync(f.file,'utf8')).toBe(beforeDefaultChange);
+    expect((await f.read()).pm?.brains).toEqual([{harness:'pi',model:'fixture/model'}]);
     await expectCode(observeProjectPmSettings(f.registration, f.env, signals(), async () => {
       const doc = JSON.parse(readFileSync(f.file, 'utf8'));
       doc.pm.brains = [{harness:'pi',model:'fixture/changed'}];

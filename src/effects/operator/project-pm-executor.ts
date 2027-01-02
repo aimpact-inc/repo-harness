@@ -327,6 +327,7 @@ ${body}`, quotes: [] };
         changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
         turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
         attempt_id: () => callable() ? attempt : null,
+        owner_instruction: () => callable() && !recovery && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null && !logicalQuestion ? message.text : null,
         effect_unknown: id => { if (id === attempt) effectUnknown = true; },
         effect_audited: id => { if (id === attempt) effectAudited = true; },
         settle: work => {
@@ -335,8 +336,8 @@ ${body}`, quotes: [] };
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture', 'read_architecture_drift'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift'].includes(tool.name)
-        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift',...(continuation?['review_pull_request','read_resources']:[])].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture', 'read_architecture_drift','read_feature_tree'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift','read_feature_tree'].includes(tool.name)
+        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture', 'read_architecture_drift','read_feature_tree',...(continuation?['review_pull_request','read_resources']:[])].includes(tool.name)).map((tool): HostTool => {
         if(tool.name==='read_guide')return {...tool,handler:async (input,call)=>{
           if(input.id==='legacy-pm-recovery'&&!recovery)return refused('legacy_recovery_owner_prompt_required');
           const result=await tool.handler(input,call);
