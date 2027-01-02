@@ -101,6 +101,34 @@ test('refuses non-owner, mismatching repository, symlink, stale source or semant
   await expect(proposeFeatureTree(f.ports,{...f.request,path:'src/a.ts'},f.signal)).rejects.toMatchObject({code:'feature_proposal_not_authorized'});
   expect(f.writes).toEqual([]);
 });
+// A named lower-case credential is not a recognizable token pattern. Use a
+// harmless fixture literal and prove none of the public fields reaches a provider write.
+const syntheticAssignment='password: fixture-only-value';
+for (const [field, change] of [
+  ['YAML', () => ({yaml:CHANGED.replace('name: Switch my project',`name: "${syntheticAssignment}"`)})],
+  ['reason', () => ({why:syntheticAssignment})],
+  ['prune reason', () => ({
+    yaml:CHANGED.replace('      - {id: unused, name: Not used}\n',''),
+    mode:'owner_direction',
+    prune:[{id:'unused',reason:syntheticAssignment}],
+  })],
+] as const) {
+  test(`refuses a lower-case credential assignment in the public ${field} before any provider write`,async()=>{
+    const f=fixture();
+    const outcome=await proposeFeatureTree(f.ports,{...f.request,...change()},f.signal).catch(error=>error);
+    expect(f.writes).toHaveLength(0);
+    expect(outcome).toMatchObject({code:'private_text'});
+  });
+}
+test('retains legitimate public evidence links, repository paths, and a password-field requirement',async()=>{
+  const f=fixture();
+  const yaml=CHANGED.replace('name: Switch my project','name: The user can use a password field without exposing a secret');
+  expect(await proposeFeatureTree(f.ports,{...f.request,yaml,
+    why:'Update docs/feature-tree.yaml. Evidence: https://github.com/example/project/issues/42',
+  },f.signal)).toMatchObject({proposed:true,changed:true});
+  expect(f.writes).toHaveLength(4);
+});
+
 test('lost create-PR outcome is not retried; the same deterministic branch is reconciled read-only',async()=>{
   const f=fixture();f.losePr();
   await expect(proposeFeatureTree(f.ports,f.request,f.signal)).rejects.toMatchObject({code:'reconcile_required'});

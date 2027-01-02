@@ -14,6 +14,7 @@ import {
 } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
+import { planCleanReinstall } from '../installer/clean-reinstall';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
@@ -768,8 +769,20 @@ function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => re
   const describe = 'Recorded install profile and its remote-only commands';
   let profile: InstallProfile | null;
   try { profile = readRecordedInstallState(env)?.profile ?? null; }
-  catch (error) { return { id, describe, status: 'fail', detail: (error as Error).message, profile: null }; }
-  if (profile === null) return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
+  catch (error) {
+    // Only a concrete read-only retirement plan enables the one-click path.
+    // Unknown/edited/symlinked metadata stays a normal Agent-assisted check.
+    let retired = false;
+    try { retired = planCleanReinstall(env).length > 0; } catch { /* no safe retirement */ }
+    return { id: retired ? 'install-profile-retired' : id, describe, status: 'fail', detail: (error as Error).message, profile: null };
+  }
+  if (profile === null) {
+    try {
+      if (planCleanReinstall(env).length > 0) return { id: 'install-profile-retired', describe, status: 'fail',
+        detail: 'An obsolete RH ownership ledger remains; repair the installation to archive it and install the current runtime.', profile };
+    } catch { /* no proven retirement */ }
+    return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
+  }
   if (profile === 'local') return { id, describe, status: 'ok', detail: 'local: every command runs on this host', profile };
   const remoteOnly = localOnlyCommands();
   return {

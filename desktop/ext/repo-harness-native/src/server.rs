@@ -1,7 +1,7 @@
 use crate::async_bridge::run_blocking;
 use crate::contract::{
     CLI_NOT_FOUND, CLI_NOT_FOUND_ACTION, CLI_NOT_FOUND_DETAIL, HealthCheck, RhEnvironment,
-    SUPPORTED_PROTOCOL, ServeHandshake, check_health, parse_serve_handshake, rh_command,
+    SUPPORTED_PROTOCOL, ServeHandshake, check_health, clean_install_command, parse_serve_handshake, rh_command,
 };
 #[cfg(unix)]
 use crate::contract::{LoginShellParse, login_shell_command, parse_login_shell_output};
@@ -31,6 +31,10 @@ const SHELL_REPAIR: &str =
 const SERVE_REPAIR: &str =
     "Restart Repo Harness Desktop. If the problem persists, reinstall the app.";
 const UPDATE_REPAIR: &str = "Update Repo Harness Desktop, then reopen the app.";
+const INSTALL_RETIRED: &str = "install_state_protocol_retired";
+const INSTALL_REPAIR_FAILED: &str = "clean_install_failed";
+const INSTALL_REPAIR: &str = "Repair the recognized old Repo Harness installation and reconnect.";
+static INSTALL_REPAIR_RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub enum StartError {
@@ -446,6 +450,9 @@ fn exit_detail_or_stderr(
 }
 
 fn check_startup_handshake(line: &str) -> Result<ServeHandshake, StartError> {
+    if serde_json::from_str::<Value>(line).ok() == Some(serde_json::json!({"error": INSTALL_RETIRED})) {
+        return Err(StartError::new(INSTALL_RETIRED, INSTALL_REPAIR, None));
+    }
     parse_serve_handshake(line).ok_or_else(|| {
         StartError::new(
             "serve_url_invalid",
@@ -591,6 +598,71 @@ pub async fn start_host() -> HostStatus {
     }
 }
 
+fn installed_receipt(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(stdout).ok()
+        .and_then(|receipt| receipt.pointer("/installed_state/core/version").and_then(Value::as_str).map(|version| !version.is_empty()))
+        .unwrap_or(false)
+}
+
+fn retirement_preview(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(stdout).ok().map(|value| {
+        value.get("preserves_user_data").and_then(Value::as_bool) == Some(true)
+            && value.get("retire").and_then(Value::as_array).is_some_and(|paths|
+                !paths.is_empty() && paths.iter().all(|path| path.as_str().is_some_and(|path| !path.is_empty())))
+    }).unwrap_or(false)
+}
+
+/// User-selected repair from a healthy console or a previously failed repair.
+/// The bundled installer independently proves the old ownership before stopping
+/// the live host; the UI's cached setup result is never permission to mutate.
+pub async fn repair_installation() -> HostStatus {
+    let current = current_host_status();
+    let retry = current.phase == "error" && matches!(current.error_code.as_deref(), Some(INSTALL_REPAIR_FAILED));
+    if (current.phase != "ready" && !retry && !(current.phase == "error" && current.error_code.as_deref() == Some(INSTALL_RETIRED)))
+        || INSTALL_REPAIR_RUNNING.swap(true, Ordering::SeqCst) {
+        return current;
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) { INSTALL_REPAIR_RUNNING.store(false, Ordering::SeqCst); }
+    }
+    let _release = Release;
+    let cached_env = runtime().lock().unwrap_or_else(|e| e.into_inner()).rh_environment.clone();
+    let installed = run_blocking(move || -> Result<bool, StartError> {
+        let env = match cached_env {
+            Some(existing) => existing,
+            #[cfg(unix)]
+            None => read_login_shell_env()?,
+            #[cfg(windows)]
+            None => RhEnvironment,
+        };
+        if !retry {
+            let preview = clean_install_command(&env).and_then(|mut command| command.arg("--dry-run")
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).output());
+            if !preview.is_ok_and(|output| output.status.success() && retirement_preview(&output.stdout)) {
+                return Ok(false); // stale/unknown state, leave the running console alone.
+            }
+        }
+        stop_child_process();
+        set_host_status(HostStatus::starting());
+        let result = clean_install_command(&env).and_then(|mut command| command
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).output());
+        match result {
+            Ok(output) if output.status.success() && installed_receipt(&output.stdout) => Ok(true),
+            _ => Err(StartError::new(INSTALL_REPAIR_FAILED,
+                "The repair was not completed. Existing files were not assumed safe to delete. Try repair again.", None)),
+        }
+    }).await;
+    match installed {
+        Ok(true) => start_host().await,
+        Ok(false) => current,
+        Err(StartError::Failure(status)) => {
+            set_host_status(status.clone());
+            status
+        }
+    }
+}
+
 pub fn stop_host() {
     {
         let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
@@ -604,6 +676,33 @@ pub fn stop_host() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn clean_repair_requires_the_installed_state_receipt() {
+        assert!(installed_receipt(br#"{"installed_state":{"core":{"version":"0.48.0"}}}"#));
+        assert!(!installed_receipt(br#"{"retire":[],"preserves_user_data":true}"#));
+        assert!(!installed_receipt(b"not json"));
+    }
+
+    #[test]
+    fn repair_preview_requires_nonempty_safe_retirement() {
+        assert!(retirement_preview(br#"{"retire":["/home/u/.repo-harness/install-state.json"],"preserves_user_data":true}"#));
+        assert!(!retirement_preview(br#"{"retire":[],"preserves_user_data":true}"#));
+        assert!(!retirement_preview(br#"{"retire":[""],"preserves_user_data":true}"#));
+        assert!(!retirement_preview(br#"{"retire":["/old"],"preserves_user_data":false}"#));
+        assert!(!retirement_preview(b"not json"));
+    }
+
+    #[test]
+    fn only_exact_obsolete_install_marker_offers_clean_repair() {
+        let StartError::Failure(status) = check_startup_handshake(r#"{"error":"install_state_protocol_retired"}"#).unwrap_err();
+        assert_eq!(status.error_code.as_deref(), Some(INSTALL_RETIRED));
+        let StartError::Failure(status) = check_startup_handshake(r#"{"error":"install_state_invalid"}"#).unwrap_err();
+        assert_eq!(status.error_code.as_deref(), Some("serve_url_invalid"));
+        let StartError::Failure(status) = check_startup_handshake(r#"{"error":"install_state_protocol_retired","extra":true}"#).unwrap_err();
+        assert_eq!(status.error_code.as_deref(), Some("serve_url_invalid"));
+    }
+
     use std::io::{BufRead, Write};
     use std::net::TcpListener;
 

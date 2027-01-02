@@ -407,7 +407,15 @@ try {
   renameSync(candidate, target);
   // The new installation is complete. A stop from here leaves it in use, and the next run updates it.
   // The CLI keeps this file in the home directory, also when REPO_HARNESS_HOME names another place.
-  run(target, existsSync(join(home, ".repo-harness/install-state.json")) ? "update" : "install", "--no-external-skills");
+  const statePath = join(home, ".repo-harness/install-state.json");
+  const state = json(statePath);
+  // Only recognized historical state requests the explicit clean reinstall.
+  // Unknown or current state keeps the normal update path and its protections.
+  const obsolete = state && ((Number.isInteger(state.protocol) && state.protocol >= 1 && state.protocol < 5)
+    || (state.protocol === 5 && typeof state.core?.version === "string" && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(state.core.version)
+      && Bun.semver.order(state.core.version, "0.46.0") < 0));
+  if (obsolete || !existsSync(statePath)) run(target, "install", "--clean-reinstall", "--no-external-skills");
+  else run(target, "update", "--no-external-skills");
 } catch (error) {
   const failures = restore(record);
   if (failures.length) {

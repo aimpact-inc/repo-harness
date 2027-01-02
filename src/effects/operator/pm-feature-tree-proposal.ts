@@ -5,6 +5,7 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { FEATURE_TREE_PATH, parseFeatureTree, type FeatureTree, type Feature, type UserNeed } from '../../core/ci/feature-tree';
 import { validateFeatureTreeTransition } from '../../core/ci/feature-tree-transition';
 import { holdsSecret } from '../../core/security/secret-patterns';
+import { isPrivateBoardText } from '../../core/security/public-board-text';
 import type { GithubGet } from './github-read';
 import type { GithubWrite } from './github-write';
 
@@ -140,6 +141,14 @@ interface Proposal {
   readonly base_commit:string; readonly source_blob:string; readonly yaml:string; readonly mode:'structural'|'owner_direction';
   readonly why:string; readonly owner_instruction:string; readonly prune:readonly {id:string;reason:string}[];
 }
+/** A proposal is public as soon as the first Git object is written, not only when the PR merges. */
+function privateProposalText(text:string,ports:FeatureProposalPorts):boolean {
+  return isPrivateBoardText(text) || text.includes(ports.home);
+}
+function publicProposalBody(proposal:Proposal):string {
+  // Separate the identifier from the reason without creating a credential-like key/value assignment.
+  return `${proposal.why.trim()}\n\nBase: ${proposal.base_commit}\nMode: ${proposal.mode}\n${proposal.prune.map(ref=>`Prune ${ref.id} — ${ref.reason}`).join('\n')}\n\nProposal only. Owner direction, referenced evidence and actual acceptance remain reviewable; this does not merge or grant publication.`;
+}
 function decode(input:Readonly<Record<string,unknown>>,ports:FeatureProposalPorts):Proposal {
   if (Object.keys(input).sort().join()!=='base_commit,mode,owner_instruction,prune,source_blob,why,yaml'
     || !validSha(input.base_commit)||!validSha(input.source_blob)||(input.mode!=='structural'&&input.mode!=='owner_direction')
@@ -147,10 +156,10 @@ function decode(input:Readonly<Record<string,unknown>>,ports:FeatureProposalPort
     ||typeof input.why!=='string'||!input.why.trim()||input.why.length>2000
     ||typeof input.owner_instruction!=='string'||!input.owner_instruction.trim()||input.owner_instruction!==ports.ownerInstruction()
     ||!Array.isArray(input.prune)) return fail('feature_proposal_not_authorized');
-  if (holdsSecret(input.yaml)||holdsSecret(input.why)||input.yaml.includes(ports.home)||input.why.includes(ports.home)) return fail('private_text');
+  if (privateProposalText(input.yaml,ports)||privateProposalText(input.why,ports)) return fail('private_text');
   const prune=input.prune.map(entry=>{
-    if(!isRecord(entry)||Object.keys(entry).sort().join()!=='id,reason'||typeof entry.id!=='string'||typeof entry.reason!=='string'||!entry.reason.trim()
-      ||holdsSecret(entry.reason)||entry.reason.includes(ports.home)) return fail('invalid_input');
+    if(!isRecord(entry)||Object.keys(entry).sort().join()!=='id,reason'||typeof entry.id!=='string'||typeof entry.reason!=='string'||!entry.reason.trim()) return fail('invalid_input');
+    if(privateProposalText(entry.id,ports)||privateProposalText(entry.reason,ports)) return fail('private_text');
     return {id:entry.id,reason:entry.reason};
   });
   return {base_commit:input.base_commit,source_blob:input.source_blob,yaml:input.yaml,mode:input.mode,why:input.why,owner_instruction:input.owner_instruction,prune};
@@ -173,7 +182,10 @@ async function existingProposal(ports:FeatureProposalPorts, repo:string, branch:
 }
 const validPr=(value:unknown,repo:string):value is string=>typeof value==='string'&&value.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/pull/`)&&/^[1-9][0-9]*$/u.test(value.slice(`https://github.com/${repo}/pull/`.length));
 export async function proposeFeatureTree(ports:FeatureProposalPorts,input:Readonly<Record<string,unknown>>,signal:AbortSignal):Promise<Receipt|{proposed:false;reason:'same'}>{
-  const proposal=decode(input,ports), observed=await currentSource(ports,signal);
+  const proposal=decode(input,ports), body=publicProposalBody(proposal);
+  // Validate the final published representation as well as the input fields. The owner message is private and never published.
+  if(privateProposalText(body,ports))return fail('private_text');
+  const observed=await currentSource(ports,signal);
   const repo=observed.repository, targetBlob=blobOf(Buffer.from(proposal.yaml,'utf8'));
   const branch=`pm/feature-tree-${sha256Hex(canonicalize({repo,base:proposal.base_commit,blob:targetBlob,mode:proposal.mode,prune:proposal.prune})).slice(0,32)}`;
   // Reconcile an exact prior branch/PR first; never submit a second attempt for it.
@@ -207,7 +219,7 @@ export async function proposeFeatureTree(ports:FeatureProposalPorts,input:Readon
   if(pushed.ref!==`refs/heads/${branch}`||pushed.sha!==commit.sha)return fail('reconcile_required');
   if(!await sameBase(ports,observed,signal))return fail('reconcile_required','The base moved after creating the proposal branch. No PR was submitted.');
   const pr=await post('pulls',{title:'docs: propose feature tree update',head:branch,base:observed.branch,draft:true,
-    body:`${proposal.why.trim()}\n\nBase: ${observed.commit}\nMode: ${proposal.mode}\n${proposal.prune.map(ref=>`Prune ${ref.id}: ${ref.reason}`).join('\n')}\n\nProposal only. Owner direction, referenced evidence and actual acceptance remain reviewable; this does not merge or grant publication.`},
+    body},
     '{url: .html_url, head: .head.sha, base: .base.ref, draft}');
   if(!validPr(pr.url,repo)||pr.head!==commit.sha||pr.base!==observed.branch||pr.draft!==true)return fail('reconcile_required');
   const receipt=await existingProposal(ports,repo,branch,observed.branch,observed.commit,targetBlob,signal);

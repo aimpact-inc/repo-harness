@@ -38,6 +38,7 @@ export interface WorkspaceHostProps {
   readonly questions: QuestionFeedView;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
+  readonly onRepairInstallation?: () => void;
 }
 
 /**
@@ -152,6 +153,15 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       </If>
 
       <View class="flex-1 min-h-0" style={{ display: props.store.code() || workspace() === "chat" ? "none" : "flex" }}>
+        <If when={workspace() === "environment" && props.onRepairInstallation !== undefined &&
+          setupLoader.data()?.status === "ready" && setupLoader.data()?.checks.some(check => check.id === "doctor.install-profile-retired") === true}>
+          <View class="gap-2 p-4">
+            <Text class="text-sm text-foreground">{t("desktop.repairBody")}</Text>
+            <Button testID="environment-clean-repair" size="sm" onPress={() => props.onRepairInstallation?.()}>
+              {t("desktop.repairInstallation")}
+            </Button>
+          </View>
+        </If>
         <If when={workspace() === "home"}>
           <HomePage
             view={props.home}
