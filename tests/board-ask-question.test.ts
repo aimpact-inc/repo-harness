@@ -669,6 +669,31 @@ describe('ask question crash recovery', () => {
     expect(pendingCompleted.question.layers.actions[0]?.state).toBe('completed');
   });
 
+  test('an explicit unknown wake on a stored logical question is never replayed without confirmation', () => {
+    const question = createAskQuestion({
+      question_id: 'q-unknown-wake', delivery: 'pm_inbox', repository_id: '42', thread_id: 'issue:9',
+      issue: 9, question: 'Ship this?', boundary: 'ordinary', choices: CHOICES,
+      created_at: '2026-12-19T00:00:00.000Z',
+    });
+    const uncertain: AskQuestionV1 = {
+      ...question, layers: { ...question.layers,
+        wake: { ...question.layers.wake, submission_unknown: true },
+        actions: [{ ...question.layers.actions[0]!, state: 'outcome_unknown' }],
+      },
+    };
+    const result = planAskQuestionRecovery(uncertain, {
+      message: { status: 'absent' }, wake: { status: 'unknown' }, action_evidence: {},
+    });
+    expect(result.effects).toEqual([]);
+    expect(result.question.layers.wake).toEqual(uncertain.layers.wake);
+    const reportNotRun = planAskQuestionRecovery(uncertain, {
+      message: { status: 'unknown' }, wake: { status: 'unknown' },
+      action_evidence: { [uncertain.layers.actions[0]!.action_id]: { source: 'run_state', result: 'not_run' } },
+    });
+    expect(reportNotRun.effects).toEqual([]);
+    expect(reportNotRun.question.layers.wake.submission_unknown).toBe(true);
+  });
+
   test('an open question re-mails after a mailbox cleanup with the same message id', () => {
     const env = tempEnv();
     const mailbox = fakeMailbox();

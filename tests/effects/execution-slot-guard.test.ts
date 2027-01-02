@@ -110,6 +110,19 @@ test('a process outside the Supervisor reads no lease only when no mailbox ran, 
   const lease = { repository_id: REPOSITORY, thread_id: 'issue:45', role: 'worker' as const, assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: 't1' };
   const read = (slots: unknown) => mailboxExecutionSlotReader(env, () => ({ ok: true, result: { slots } }))(REPOSITORY);
   expect(read([lease])).toEqual({ status: 'observed', slots: [lease] });
+  // The read-only lease projection retains a historic unknown native turn alongside a current worker.
+  const historic = { ...lease, role: 'orchestrator' as const, thread_id: 'orchestrator',
+    assignment_id: 'old-a', session_id: 'old-s', wake_id: 'old-unknown-w', hc_address: 't2' };
+  expect(read([historic, lease])).toEqual({ status: 'observed', slots: [historic, lease] });
+  const { host, closed } = fakeHost([idleWorker('t1'), idleWorker('t2'), idleWorker('t3')]);
+  const guarded = withExecutionSlots(host, () => read([historic, lease]));
+  const mixed = guarded.seatTerminals(REPOSITORY);
+  expect(mixed.status).toBe('observed');
+  if (mixed.status !== 'observed') throw new Error('mixed leases unavailable');
+  expect(mixed.terminals.map(terminal => terminal.execution_slot)).toEqual(['held', 'held', 'free']);
+  expect(guarded.closeTerminal('t1')).toEqual({ status: 'unavailable', reason: 'execution_slot_held' });
+  expect(guarded.closeTerminal('t2')).toEqual({ status: 'unavailable', reason: 'execution_slot_held' });
+  expect(closed).toEqual([]);
   for (const invalid of [undefined, [{ ...lease, hc_address: undefined }], [{ ...lease, repository_id: '77' }]]) {
     expect(read(invalid)).toEqual({ status: 'unavailable', reason: 'mailbox_client_failed' });
   }

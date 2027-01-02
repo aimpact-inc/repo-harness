@@ -3051,8 +3051,26 @@ describe('mailbox Supervisor in-process ports', () => {
       const list = { op: 'list_execution_slots', repository_id: 'repo' };
       const orchestratorSeat = { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' } as const;
       const retired = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'retired' });
-      const orchestrator = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'bound' });
-      expect(await rpc(paths.socketPath, supervisor, list)).toEqual({ id: 1, ok: true, result: { slots: leased.slots } });
+      const orchestrator = seedHistoricalAssignment(paths.databasePath, { ...orchestratorSeat, session_id: 'bound', hc_address: 't9' });
+      // Seed only historical evidence directly: the retired key cannot create a current wake.
+      const history = new MailboxStore(paths.databasePath);
+      try {
+        const historic = history.insertMessage({ message_id: 'historic-unknown', sender_assignment_id: next.assignment.assignment_id,
+          sender_session_id: next.assignment.session_id, recipient: orchestrator.assignment, purpose: 'report',
+          body: 'historical evidence', created_at: new Date().toISOString() });
+        history.insertWake({ wake_id: 'historic-wake', message_id: historic.message_id, seq: historic.seq,
+          seat: orchestrator.assignment, state: 'pending', mode: 'native', reason: null, submission: 'unknown',
+          attempts: 1, retry_at: null, turn_base: null, created_at: historic.created_at });
+        history.writeSlot({ ...orchestrator.assignment, wake_id: 'historic-wake' });
+      } finally { history.close(); }
+      const mixed = await rpcOk<{ slots: ReadonlyArray<{ assignment_id: string; hc_address: string; wake_id: string }> }>(paths.socketPath, supervisor, list);
+      expect(mixed.slots).toHaveLength(2);
+      expect(mixed.slots.find(slot => slot.hc_address === 't1')).toEqual(leased.slots[0]);
+      expect(mixed.slots.find(slot => slot.hc_address === 't9')).toMatchObject({
+        role: 'orchestrator', assignment_id: orchestrator.assignment.assignment_id, wake_id: 'historic-wake',
+      });
+      expect<unknown>(service.readExecutionSlots('repo')).toEqual({ status: 'observed', slots: mixed.slots });
+      expect(wakeSnapshot(daemon).wakes.find(wake => wake.wake_id === 'historic-wake')).toMatchObject({state:'pending',submission:'unknown'});
       expect(await rpc(paths.socketPath, orchestrator.key, list)).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
       expect(await rpc(paths.socketPath, orchestrator.key, { ...list, repository_id: 'other' })).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
       expect(await rpc(paths.socketPath, next.key, list)).toMatchObject({ ok: false, error: 'mail_scope_denied' });

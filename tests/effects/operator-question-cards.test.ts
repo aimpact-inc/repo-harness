@@ -279,10 +279,10 @@ describe('operator question cards', () => {
     const question_id=worker.ask(key);
     const open=worker.ask(key);
     expect((await post(server,id,{question_id,expected_sha256:questionFingerprint(questionCard(stored(question_id))),decision:{choice_id:'left'}})).status).toBe(200);
-    expect(stored(question_id).answer?.value).toBe('left');
+    expect(stored(question_id).answer).toMatchObject({source:'owner',value:'Left path',choice_id:'left'});
     expect(stored(open).state).toBe('open');
     const messages=mailboxClientRequest(env,key,{op:'list_messages'});
-    expect(messages).toMatchObject({ok:true,result:{messages:[{body:expect.stringContaining('left'),purpose:'report'}]}});
+    expect(messages).toMatchObject({ok:true,result:{messages:[{body:expect.stringContaining('Answer: Left path\nChoice ID: left'),purpose:'report'}]}});
     expect(store.findPmMessage('ask:'+question_id)?.state).toBe('queued');
     expect(store.findPmMessage('ask:'+open)?.state).toBe('queued');
   });

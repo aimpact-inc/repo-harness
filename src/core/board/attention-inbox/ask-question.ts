@@ -498,7 +498,7 @@ export function planAskQuestionRecovery(
   const send = findAction('send_question');
   // Only the current logical PM route can create or re-submit a question report.
   // A historical native question retains its exact message and wake IDs.
-  if (question.delivery === 'pm_inbox' && !answered && send !== undefined && message.state !== 'superseded') {
+  if (question.delivery === 'pm_inbox' && !answered && send !== undefined && message.state !== 'superseded' && !wake.submission_unknown) {
     if (send.state !== 'outcome_unknown' && knownAbsent) send.state = 'pending';
     if (send.state === 'pending'
       && (messageStatus !== 'unknown' || observation.action_evidence[send.action_id]?.result === 'not_run')) {
