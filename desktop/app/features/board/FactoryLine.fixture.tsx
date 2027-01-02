@@ -63,7 +63,7 @@ mount(() => {
       questions={{scope:()=>scope,rows:()=>snapshot().rows,reload:feed.reload}}
       onOpen={navigate}
     />}>
-      <HomePage view={home} repositories={registered} origin="http://127.0.0.1:43123" onNavigate={navigate} onOpenProject={(repository_id,at)=>{if(at!==null)navigate(replayLocation({repository_id,at}));}} />
+      <HomePage view={home} repositories={registered} origin="http://127.0.0.1:43123" onNavigate={navigate} onOpenProject={()=>undefined} />
     </If>
   </View>
   );

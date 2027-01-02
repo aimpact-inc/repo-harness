@@ -5,8 +5,6 @@ import { describe, expect, open, test, type OpenOptions, type StubResponse } fro
 import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
 import { recordedActivitySummary } from "./FactoryLine";
-import { localInstant, sampleDay } from "../home/home-day.fixture";
-import { campusTransform } from "./campus-paint";
 import { parseWorkspaceLocation, replayLocation, replayPlace } from "../../api/location";
 
 const DAY = "http://127.0.0.1:43123/api/v1/repositories/repo_0123456789abcdef/board/day?date=2027-01-01";
@@ -320,28 +318,6 @@ describe("recorded replay from Home", () => {
     for (const item of ["replay/repo_x/1", `replay/${mobile}`, `replay/${mobile}/12`]) expect(replayPlace(item)).toBe(null);
     const place = { repository_id: mobile, at: Date.parse(at(10, 30)) };
     expect(parseWorkspaceLocation(`#board/${replayLocation(place).item}`)).toEqual(replayLocation(place));
-  });
-
-  test("a press on a building during the replay of Home opens the line of that project at the same moment", async () => {
-    const ids = ["repo_0123456789abcdef", "repo_fedcba9876543210", "repo_1111111111111111"];
-    const mobile = ids[1]!;
-    const { app } = await openLine(() => refused("day_pending"), { network: {
-      "http://127.0.0.1:43123/api/v1/factory/day?date=2027-01-01": { body: sampleDay("usual", "2027-01-01", localInstant("2027-01-01", 12), null, ids.map((repository_id) => ({ repository_id, display_name: repository_id }))) },
-      [DAY.replace("repo_0123456789abcdef", mobile)]: () => ok(day(at(12))),
-    } });
-    await app.press("id:fixture-home");
-    await app.waitFor("id:home-factory");
-    await app.press(`id:home-moment-${ids[0]}:101:check_failed:101-4`);
-    const moment = app.texts("id:home-factory-clock");
-    expect(moment.join("")).toMatch(/^10:/u);
-    const size = app.layout("id:home-factory-picture")!;
-    const layout = campusLayout(3, new Map());
-    const { scale, tx, ty } = campusTransform(size.width, size.height, layout, 1, { x: 0, y: 0 });
-    const building = layout.factories[0]!;
-    await app.press("id:home-factory-picture", { position: { x: tx + building.x * scale, y: ty + building.y * scale } });
-    await app.waitFor("id:line-card-1");
-    expect(app.texts("id:line-repo")).toEqual(["Mobile"]);
-    expect(app.texts("id:line-clock")).toEqual(moment);
   });
 
   test("the place where work has been longest is marked", async () => {

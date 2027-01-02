@@ -25,7 +25,7 @@ import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
-import { PM_LOCATION, replayLocation, toolTab, toolsLocation } from "../api/location";
+import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
 import { removeMcpDeclaration } from "../features/tools/McpRemoveAction";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
@@ -223,7 +223,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={props.origin}
             onAddProject={openFolder === null ? undefined : () => void openFolder.pick()}
             onNavigate={props.store.navigate}
-            onOpenProject={(id, at) => at === null ? props.store.openProjectPm(id) : props.store.navigate(replayLocation({ repository_id: id, at }))}
+            onOpenProject={id => props.store.openProjectPm(id)}
           />
         </If>
 
