@@ -178,7 +178,6 @@ function bare(args: string[]): unknown[] {
   return args.slice(expectedUnset.length);
 }
 
-const AGY_ORCHESTRATOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] } as const;
 const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"] } as const;
 const AGY_WORKER_NO_GH = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: "xhigh", tools: ["edit", "net", "read", "shell"] } as const;
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
@@ -192,7 +191,7 @@ const workerMap = (...seats: readonly SeatConfigV1[]) => ({ workers: Object.from
 const withWorker = <T extends { readonly workers: object }>(seats: T, worker: SeatConfigV1) => ({ ...seats, workers: { ...seats.workers, ...workerMap(worker).workers } });
 /** The Pi worker on the Magpie Astra route. */
 const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } as const;
-const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR },
+const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG,
   ...workerMap({ ...PI_ULTRA_WORKER_NEON }, { ...PI_ULTRA_WORKER_NEON_DEEP }, PI_WORKER_LIGHT) };
 const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"] } as const;
 const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"] } as const;
@@ -221,7 +220,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     const configure = (overrides: Record<string, unknown> = {}, enabled = true) => {
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
         agents: { enabled: enabled ? ["antigravity", "claude", "codex", "pi"] : [], uses: { review: [] } },
-        seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: AGY_ORCHESTRATOR, ...overrides },
+        seats: { ...DEFAULT_SEATS_CONFIG, ...overrides },
       }));
     };
     configure();
@@ -709,10 +708,9 @@ try {
     expect(help.stdout).not.toMatch(/Pi\s+fleet role files/u);
   }));
 
-  test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
+  test("Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
     const legacyNativeSeats = {
       ...DEFAULT_SEATS_CONFIG,
-      orchestrator: AGY_ORCHESTRATOR,
       ...workerMap(
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS },
         { ...AGY_WORKER, tools: ["net", "read", "shell"] },
@@ -936,7 +934,7 @@ describe("rh seats argv", () => {
   });
 
   test("an old seats section fails closed with the update action", () => {
-    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.orchestrator, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } };
+    const seats = { orchestrator: DEFAULT_SEATS_CONFIG.reviewer, worker: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "medium", tools: WORKER_TOOLS } };
     withHome(seats, home => {
       const result = argv(home, "worker-astra-medium", "--json");
       expect([result.status, result.stdout]).toEqual([1, ""]);
@@ -1757,13 +1755,9 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     expect(()=>seatTabName("council" as never)).toThrow(expect.objectContaining({code:"pane_name_invalid"}));
   });
 
-  test("historical council never selects a model in saving and hyper modes", () => {
-    const council = { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable", advisor_model: null, effort: "medium" };
-    const seats = { ...DEFAULT_SEATS_CONFIG, council };
-    const quota = seatAccountQuotas([], seats.routing);
-    for (const mode of ["saving", "hyper"] as const) {
-      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toBeNull();
-    }
+  test("historical council settings require explicit clean retirement", () => {
+    expect(() => decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, council: null }))
+      .toThrow(expect.objectContaining({ code: "seats_config_migration_required" }));
   });
 
   test("seats launch starts exactly one Core terminal with exact argv and optional safe view grouping even without Herdr.app", () => {
@@ -1949,7 +1943,6 @@ console.log(process.env.FAKE_HERDR_LS_JSON || JSON.stringify({spaces:[]}));
     const seatsConfig = {
       ...defaultSeatsConfig("magpie"),
       ...workerMap(PI_ASTRA_WORKER),
-      council: PI_COUNCIL,
       reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "pi" as const, model: "magpie/group/deepseek-v4.1-flash", effort: null },
     };
     withHome(seatsConfig, (home) => {
@@ -2498,7 +2491,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(piOnly.unavailable.reviewer).toContain("No detected host can serve");
     expect(piOnly.unavailable.reviewer).not.toContain("magpie");
-    expect(piOnly.unavailable.orchestrator).toBeUndefined();
+    expect(Object.hasOwn(piOnly.unavailable, "orchestrator")).toBeFalse();
     expect(Object.hasOwn(piOnly.resolved, "orchestrator")).toBe(false);
 
     // A stored worker with a model outside the catalog decodes cleanly and is marked outside_recommendations in the seat pool (#4181).

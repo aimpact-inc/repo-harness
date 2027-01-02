@@ -6,7 +6,6 @@ import { CLI_NAME } from '../../skill-surface/cli-name';
 import { hasRetiredOverrideNote, isHistoricalControlSeat, isRetiredGeminiPiProvider, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
-  ROLE_SEAT_IDS,
   CURRENT_ROLE_SEAT_IDS,
   isCurrentRoleSeatId,
   SEAT_RUNTIMES,
@@ -333,13 +332,13 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
   });
 }
 
-const isRetiredOverrideSeat = (key: string): boolean => key === 'advisor' || key === 'gatekeeper-deep' || key === 'worker' || isWorkerSeat(key);
+const isRetiredOverrideSeat = (key: string): boolean => isHistoricalControlSeat(key) || key === 'advisor' || key === 'gatekeeper-deep' || key === 'worker' || isWorkerSeat(key);
 
 /** Explicit-reset candidate, never a decoded active override. */
 export function retiredOverridesReset(overrides: Record<string, unknown>): Record<string, unknown> | null {
   const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
     && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model))));
-  const cleaned=Object.fromEntries(Object.entries(overrides).filter(([key,value]) => !isHistoricalControlSeat(key) && !isRetiredOverrideSeat(key) && !(isCurrentRoleSeatId(key) && retiredRoute(value))));
+  const cleaned=Object.fromEntries(Object.entries(overrides).filter(([key,value]) => !isRetiredOverrideSeat(key) && !(isCurrentRoleSeatId(key) && retiredRoute(value))));
   for (const [key,value] of Object.entries(cleaned)) if (isCurrentRoleSeatId(key) && hasRetiredOverrideNote(value)) {
     const {instruction: _retired,...current}=value;
     cleaned[key]=current;
@@ -350,7 +349,6 @@ export function retiredOverridesReset(overrides: Record<string, unknown>): Recor
 function decodeCurrentOverrideEntries(value: Record<string, unknown>, code: string): SeatOverridesV1 {
   const overrides: { [seat in RoleSeatId]?: SeatRouteOverrideV1 } = {};
   for (const key of Object.keys(value)) {
-    if (isHistoricalControlSeat(key)) continue;
     if (!isSeatId(key)) invalid(code, 'seat_overrides');
     overrides[key] = decodeSeatOverrideEntry(key, value[key], code);
   }

@@ -411,6 +411,10 @@ Ordinary update does not replay unsupported state. Use the app's clean repair
 or the explicit current `rh install --clean-reinstall` entry to archive recognized
 obsolete RH-private metadata and perform a fresh install. User-owned data and
 unknown files are preserved; there is no compatibility migration or bridge release.
+The same explicit repair archives obsolete RH-private Orchestrator, Council and
+Planner seat records, even in a supported-version installation, when the current
+Seats decoder cannot read them. Valid current seat choices and unrelated settings
+remain intact; ordinary reads and writes never import those old role records.
 A confirmed released v1 mailbox is archived without importing its rows, even if
 the install ledger is current. Current mailbox schemas, unrecognized files and
 active daemon writers are not retired. The archive retains old unresolved
