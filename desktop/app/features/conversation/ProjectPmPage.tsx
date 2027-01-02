@@ -21,14 +21,14 @@ export interface ProjectPmPageProps {
 /** The PM of one project in the middle, and the threads that work for it in a side panel. Without a thread the conversation has the whole page. */
 export function ProjectPmPage(props: ProjectPmPageProps) {
   const pick = signal<ThreadPick | null>(null);
-  /** The reader's own choice. Null: the panel stands while there is a thread. */
+  /** The reader's own choice. Null: the panel stands while there is a thread and room for it, and an opened thread stays. */
   const choice = signal<boolean | null>(null);
   const room = signal(0);
   const width = signal(THREADS_WIDTH);
   void readPanelWidth(WIDTH_KEY, THREADS_WIDTH).then((stored) => width.set(stored));
   const wide = () => room() >= ROOM_FOR_BOTH;
   const count = () => projectThreads(props.threads).length;
-  const open = () => props.shown && (choice() ?? (wide() && (pick() !== null || count() > 0)));
+  const open = () => props.shown && (choice() ?? (pick() !== null || (wide() && count() > 0)));
   const toggle = () => (
     <Tooltip content={t("conversation.workers.toggle")} placement="bottom">
       <Button testID="project-threads-toggle" variant="ghost" size={!open() && count() > 0 ? "sm" : "icon-sm"}

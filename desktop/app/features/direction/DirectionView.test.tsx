@@ -659,10 +659,20 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitUntil(() => app.texts().join("\n").includes("An agent works on the pinned notes."));
     const shown = app.texts().join("\n");
-    expect(app.texts("id:pm-result-7")).toEqual(["Issue#7"]);
-    expect(app.texts("id:pm-result-12")).toEqual(["Pull request#12"]);
+    expect(app.texts("id:pm-result-7").join("")).toContain("owner/repo · Issue#7");
+    expect(app.texts("id:pm-result-12").join("")).toContain("owner/repo · Pull request#12");
+    // Equal number in a different repo is not this project's whiteboard.
+    expect(app.texts("id:pm-result-41").join("")).toContain("another/project · Issue#41");
+    expect(app.texts("id:pm-result-41").join("")).not.toContain("Whiteboard");
+    expect(app.texts("id:pm-result-question").join("")).toContain("Answered an agent's question");
+    expect(app.shows("id:pm-result-comment-7-0")).toBe(false);
+    await app.press("id:pm-result-comments-7");
+    await app.waitFor("id:pm-result-comment-7-0");
+    await app.press("id:pm-result-comment-7-0");
+    await app.press("id:pm-result-comment-7-1");
     await app.press("id:pm-result-12");
-    expect(app.openedUrls()).toEqual(["https://github.com/owner/repo/pull/12"]);
+    expect(app.openedUrls()).toEqual(["https://github.com/owner/repo/issues/7#issuecomment-1",
+      "https://github.com/owner/repo/issues/7#issuecomment-2", "https://github.com/owner/repo/pull/12"]);
     expect(shown).not.toContain("https://github.com");
     expect(app.shows("id:pm-brain-fallback")).toBe(true);
     expect(shown).toContain("Preferred Brain claude/haiku unavailable; used pi/fixture/model.");

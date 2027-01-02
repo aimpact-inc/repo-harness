@@ -1272,6 +1272,25 @@ test("in a narrow window the threads lie over the PM until they are closed", asy
   expect(app.shows("id:project-threads-pane")).toBe(false);
 });
 
+test("an open thread stays with the reader when the page gets narrow", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app } = await openConsole({ read: ({ repository_id }) => ok(page(repository_id!, { workers: [
+    thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
+  ] })) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }), 1000);
+  // The whole sidebar takes the room for both; the thin one gives it back.
+  const narrow = () => app.shows("id:project-threads-close") || !app.shows("id:project-threads-pane");
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:pm-chat");
+  if (narrow()) await app.press("id:nav-rail-toggle");
+  await app.waitFor("id:project-thread-t2");
+  await app.press("id:project-thread-t2");
+  await app.waitFor("text:Worker result A");
+  await app.press("id:nav-rail-toggle");
+  await app.waitFor("text:Worker result A");
+  expect(app.shows("id:project-threads-pane")).toBe(true);
+  expect(app.layout("id:pm-chat")!.width).toBeLessThan(760);
+});
+
 test("a project without a thread gives the whole page to the PM", async () => {
   const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [] } }), 1440);
   await app.press(`id:rail-project-${FIRST}-pm`);
