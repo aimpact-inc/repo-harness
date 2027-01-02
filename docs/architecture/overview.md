@@ -27,8 +27,9 @@ Layers"):
   retained `agent-context` targets (`assets/{AGENTS,CLAUDE}.md`,
   `scripts/{AGENTS,CLAUDE}.md`, `src/cli/hook/{AGENTS,CLAUDE}.md`).
 - Retained §3 notes: `docs/architecture/modules/<domain>/<capability>.md` keeps
-  only stripped non-generated §3 design invariants until they move into ADRs
-  or `.archcontext/model/`. Human architecture pages, generated regions,
+  only remaining non-generated §3 notes while they are reviewed against ADRs,
+  `.archcontext/model/` and current source. Retired notes are available in Git
+  history; do not recreate them as module pages. Human architecture pages, generated regions,
   `runtime-topology.md`, `diagrams/runtime-topology.mmd`, `history.md`, and
   `archimap.html` are retired.
 
@@ -42,14 +43,14 @@ Each datum has one authority. Every other representation is a projection.
 | Architecture model | `.archcontext/model/{nodes,relations,flows}/`, written through archctx ChangeSets | contract-assets (files); global-runtime-reconciliation runs ArchContext | `rh arch` commands, `rh arch docs anchors`, and the Operator/Desktop Architecture workspace read the committed HEAD snapshot (`src/effects/architecture/model-reader.ts`). |
 | Capability ownership | Policy-selected source: archcontext model or registry | contract-assets | Archcontext mode uses package-local `archctx resolve`; registry mode uses local longest-prefix matching. Components and parent chains participate in archcontext ownership. |
 | Product intent | GitHub issues/PRs and `docs/feature-tree.yaml` | repo-harness-product drafts; project PM splits work via `rh board` | Issue bodies carry requirement, scope, boundaries, dependencies and acceptance. |
-| Current task identity, claim, status and dependency | GitHub issue and PR | Human/agent decisions | Issue comments carry claim, status, handoff and decisions. No local task file holds these facts; CI carries proof. |
+| Current task identity, claim, status and dependency | GitHub issue and PR | Human/agent decisions | Issue comments carry claim, status, scope and decisions. No local task file holds these facts; CI carries proof. |
 | Historical coordination | Persisted Sprint rows, owner records and claim tokens | none | No reader parses Sprint rows, owner records or claim tokens. Retirement does not delete historical bytes. |
-| Current execution admission | Protected approval under the OS account gates root, current provider goal and exact session/claim selection | acceptance-review; task-agent-host binds execution | `effects/admission/` and `effects/sessions/` reobserve authority. A board or native host attribution record cannot grant it. |
+| Current execution admission | Protected approval under the OS account gates root, current provider goal and exact session/claim selection | acceptance-review; task-agent-host binds execution | `src/effects/admission/` reobserves authority and the exact execution binding. A board or native host attribution record cannot grant it. |
 | Publication | Provider PR state on GitHub. Stored bytes under `<git-common-dir>/repo-harness/publications/v1` have no reader or writer. | publication | No code reads publication receipts. Current PR readiness observes canonical provider identity, expected head/base, checks and reviews, then reobserves identity. |
 | Acceptance | `~/.repo-harness/gates/<sha256(worktree root realpath)>/acceptance.latest.json`, and immutable receipt records at `acceptance-receipts/<digest>.json` in the same directory | acceptance-review | Acceptance review validates exact subject and verification evidence. Each later review replaces `acceptance.latest.json`. A record keeps one receipt's exact bytes under its digest. Dependency authority and product acceptance read the record by digest. |
-| Harness evidence | `.ai/harness/evidence/events/log.jsonl` and `.ai/harness/evidence/blobs` | evidence-ledger | Handoff and resume recovery views. |
+| Harness evidence | `.ai/harness/evidence/events/log.jsonl` and `.ai/harness/evidence/blobs` | evidence-ledger | Evidence event fold, attested imports and verification ledger views. |
 | Task agent sessions | hc terminals on the herdr-core server; records under `.ai/harness/runs/task-agents` and task worktrees under `.ai/harness/runs/task-workspaces` | task-agent-host | Shared session discovery and current context revalidate exact bindings. Native host attribution grants no authority; runtime state does not set issue status. |
-| Repository registry | `~/.repo-harness/registered-repos.json` | execution-primitives | Provider fleet and operator observations use its exact repository scope. |
+| Repository registry | `~/.repo-harness/registered-repos.json` | execution-primitives | The registration CLI and operator observations use its exact local repository scope. |
 | Global configuration | `~/.repo-harness/config.json` | global-runtime-reconciliation | Projection policy (`src/effects/architecture/projection-config.ts`). |
 | Merge | GitHub PR state, required checks, and `publication.acceptance_merge` policy on the PR base | publication; human/owner approval outside policy rules | Authorized batches merge through `gh`/API or policy-gated merge paths when required checks are green and no local stop applies. |
 
