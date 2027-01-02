@@ -198,7 +198,12 @@ export interface SetupHookUsage {
   recent_denials: SetupHookDenial[];
 }
 
+export type SetupCargo =
+  | { status: 'missing' | 'other' | 'unavailable' }
+  | { status: 'present'; version: string; upgrade: boolean };
+
 export interface SetupSnapshotV4 {
+  huacnlee_cargo: SetupCargo | null;
   projection_version: typeof SETUP_PROJECTION;
   status: SetupSnapshotStatus;
   /** Null exactly when status is ready. */

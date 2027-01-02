@@ -10,7 +10,7 @@ export const liveColors = {active:c.blue, waits:c.amber, running:c.green, stuck:
 export function liveCampusLayout(rows:readonly FactoryLiveRow[]) {
   const loads = new Map<Station,number>();
   const observed = rows.flatMap((row,i)=>(row.facts?.workers ?? []).filter(worker=>worker.state === "observed" && worker.observed_at !== null).map(worker=>{
-    const station=agentOf(worker.agent)?.art ?? "other";
+    const station:Station=agentOf(worker.agent)?.art ?? "other";
     loads.set(station,(loads.get(station) ?? 0)+1);
     return {row,i,worker,station};
   }));

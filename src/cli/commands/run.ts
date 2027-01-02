@@ -39,6 +39,10 @@ export const RUN_HELP_GROUPS = [
       'check-skill-version',
     ],
   },
+  {
+    label: 'Host',
+    helpers: ['install-huacnlee-cargo'],
+  },
 ] as const;
 
 // Retired helper ids fail with their replacement command. They never run it.
