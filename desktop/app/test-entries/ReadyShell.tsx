@@ -11,7 +11,7 @@ mount(() => (
       statusOverride={{
         phase: "ready",
         origin: "http://127.0.0.1:43210",
-        version: "0.38.4",
+        version: "0.47.0",
       }}
     />
   </Window>

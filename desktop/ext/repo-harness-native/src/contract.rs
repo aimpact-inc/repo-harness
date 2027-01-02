@@ -10,8 +10,6 @@ use std::process::Command;
 pub const SUPPORTED_PROTOCOL: u32 = 4;
 pub const OPERATOR_SERVICE: &str = "repo-harness-operator";
 pub const DEEP_LINK_FRAGMENT_MAX_CHARS: usize = 2_048;
-#[cfg(test)]
-const DEV_ACTIVITY_PROJECTION: &str = "repo-harness.dev-activity.v2";
 
 pub const CLI_NOT_FOUND: &str = "cli_not_found";
 pub const CLI_NOT_FOUND_ACTION: &str = "Reinstall Repo Harness Desktop, then reopen the app.";
@@ -293,59 +291,6 @@ pub fn decode_cli_error_code(stderr: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionItem {
-    pub key: String,
-    pub summary: String,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttentionRead {
-    Count(Vec<AttentionItem>),
-    Unknown,
-    Invalid,
-}
-
-#[cfg(test)]
-pub fn decode_attention(body: &Value) -> AttentionRead {
-    let Some(obj) = body.as_object() else {
-        return AttentionRead::Invalid;
-    };
-    if obj.get("projection_version").and_then(Value::as_str) != Some(DEV_ACTIVITY_PROJECTION) {
-        return AttentionRead::Invalid;
-    }
-    let Some(rows) = obj.get("attention").and_then(Value::as_array) else {
-        return AttentionRead::Invalid;
-    };
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Some(row_obj) = row.as_object() else {
-            return AttentionRead::Invalid;
-        };
-        let Some(kind) = row_obj.get("kind").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let Some(subject_id) = row_obj.get("subject_id").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let Some(summary) = row_obj.get("summary").and_then(Value::as_str) else {
-            return AttentionRead::Invalid;
-        };
-        let key = serde_json::to_string(&(kind, subject_id)).unwrap_or_default();
-        items.push(AttentionItem {
-            key,
-            summary: summary.to_owned(),
-        });
-    }
-    match obj.get("status").and_then(Value::as_str) {
-        Some("ready") | Some("partial") => AttentionRead::Count(items),
-        Some("unavailable") => AttentionRead::Unknown,
-        _ => AttentionRead::Invalid,
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -453,27 +398,5 @@ mod tests {
             "path": "relative/wt-1"
         }).to_string();
         assert_eq!(decode_worktree_path_output(&rel_out, &req), None);
-    }
-
-    #[test]
-    fn attention_decoder_matches_dev_activity_v2() {
-        let ready = json!({
-            "projection_version": "repo-harness.dev-activity.v2",
-            "status": "ready",
-            "attention": [{"kind": "review", "subject_id": "pr-1", "summary": "Needs review"}]
-        });
-        assert_eq!(
-            decode_attention(&ready),
-            AttentionRead::Count(vec![AttentionItem {
-                key: r#"["review","pr-1"]"#.to_owned(),
-                summary: "Needs review".to_owned(),
-            }])
-        );
-        let unavail = json!({
-            "projection_version": "repo-harness.dev-activity.v2",
-            "status": "unavailable",
-            "attention": []
-        });
-        assert_eq!(decode_attention(&unavail), AttentionRead::Unknown);
     }
 }
