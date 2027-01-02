@@ -12,7 +12,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync as gitRunnerAccessSync, constants as gitRunnerFsConstants, statSync as gitRunnerStatSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   currentReadonlyObservation,
@@ -256,8 +256,8 @@ let cachedMacosRealGit: string | null | undefined;
 
 function executableFile(candidate: string): boolean {
   try {
-    if (!statSync(candidate).isFile()) return false;
-    accessSync(candidate, constants.X_OK);
+    if (!gitRunnerStatSync(candidate).isFile()) return false;
+    gitRunnerAccessSync(candidate, gitRunnerFsConstants.X_OK);
     return true;
   } catch { return false; }
 }

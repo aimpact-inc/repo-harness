@@ -106,6 +106,29 @@ registry repository, `capabilities.json`. It no longer generates the former
 `workflow-contract.json` marker. It leaves `package.json`
 and all root context files unchanged.
 
+### Repository write and recovery boundary
+
+Adoption previews and applies the same operation model. `planAdoption` reads
+without writing; `applyAdoptionPlan` preflights then rechecks expected absence
+or content identity under its target lock. Repository ledger writers share the
+runtime transaction lock. A recorded apply stops at the first failed operation
+and rolls back only effects it owns, preserving changed entries and unresolved
+backups rather than overwriting later user edits. Retirement of a tracked file
+requires matching index bytes and the exact committed-seed proof when the
+operation requires it; a staged edit keeps both the file and its index entry.
+Failure recovery restores the exact original index entry, not the current
+working-tree bytes. `rh config restore --repo` is the
+recorded recovery entrypoint, not a historical transaction-manifest reader.
+
+The policy reader decodes the tracked file without a persistent state mirror;
+`updatePolicy` uses the same hash-checked write boundary. Outside Git, adoption
+requires an explicit project target and may only create new entries (no ledger
+exists to undo edits). HOME, subdirectory writes within a worktree, and
+self-host apply remain refused at their existing boundaries. These contracts
+are implemented by `src/effects/fs-transaction.ts`,
+`src/effects/state/policy-update.ts` and the adoption CLI, not by a second
+workflow-state store.
+
 ### Migration
 
 Each slice moves one row group. The slice changes the writer and all readers

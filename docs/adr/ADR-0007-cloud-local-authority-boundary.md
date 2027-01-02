@@ -34,6 +34,17 @@ settled. A reconstructible BBS read projection is not a second collaboration
 authority. Neither it nor these receipts belongs to disposable scratch merely
 because it is local.
 
+The execution lock protects the local operation, not shared project authority.
+A PID alone is not proof that a recorded owner remains live or that a supervised
+process group has drained. Reclaim a proven dead directory-lock owner only
+with its exact identity and any required protocol-specific proof; an unverified
+owner retains its lock. Ownerless directory reclamation requires an explicit
+caller protocol. The expensive-run lock additionally requires a registered
+process group and confirmed absence; an unconfirmed group (including Windows,
+where this absence cannot be proved by a negative-PGID probe) keeps its lock.
+These portable path and identity checks reject detectable replacement but are
+not an OS sandbox against a hostile ancestor rename after the final check.
+
 ### 2. Core invariants
 
 1. **Local scratch admission test.** Deleting disposable local scratch loses only uncommitted drafts or local telemetry logs; GitHub collaboration state stays intact. Persistent local authorities (`config.json#seats`, `acceptance-receipts/`, admission grants) and linked worktrees with unpushed commits or unallowlisted ignored local data fail this test and never enter disposable scratch. The board itself (`src/core/board/board.ts:60-63`) is a read-only projection over GitHub and `hc` and never writes back.

@@ -115,9 +115,51 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Seat meter | `Progress`: instant value change | Identical |
 
-### Line motion inventory (`app/features/board/`: `FactoryLine`)
+### Software Factory: live observation and recorded day replay
 
-The Line is the second view of Progress: one repository, one day, one card for each pull request. Each motion comes from an event or from the time that moves.
+The Feature Tree owns the two user outcomes `software-factory-live` and
+`software-factory-replay`. The owner-approved direction is Whiteboard P49:
+[real-time observation #4992](https://github.com/aimpact-inc/repo-harness/pull/4992)
+and [whole live campus and Home replay #4994](https://github.com/aimpact-inc/repo-harness/pull/4994).
+The live Progress factory is a present-tense read of local BBS, admitted PM
+and observed Worker/Herdr facts. Its Campus map fits all registered projects
+without pagination; pan, zoom, reset and switch to a readable list or open a
+project's live Line. No day reads, extra GitHub polling, guessed worker motion,
+remote developers' private state, or write/approval controls belong to it.
+A missing observation is visibly unknown, not a zero/idle state; keep other
+known sources and their timestamps.
+
+Home's recorded day replay is a separate destination (`#board/replay`), not a
+mode of the live factory. It has one card per PR, a shared date/cursor for
+historical Line and Campus, and explicit local copy of the selected day's
+summary. Source IDs deduplicate events; merge is not release, a failed check
+or same-commit rerun is not rework, and issue-only startup does not prove an
+exact PR start. Unknown sources and stale results remain visible in text. Do
+not replace actual status with motion, or introduce an additional state store.
+
+Use the current app palette and pixel cast. Repository color is a redundant
+visual cue, not the only label; needs-you is orange with words, failed checks
+or returned review red with words, merged green with words. Do not display
+private sessions, paths, raw internal IDs, percentage completion or fictional
+busy characters. Keep text and actions usable with reduced motion, and use
+pixel-snapped canvas scaling. The motion inventory below applies to recorded
+replay, except the explicit map interaction. Live observation must not animate
+historical milestones.
+
+Historical verification: the [retired intake's measured results](https://github.com/aimpact-inc/repo-harness/blob/9f4de041d2fd6dbe87b77270a6c6f5d2ce71d28d/docs/prds/20270101-1420-software-factory.prd.md#measured-results)
+and [visual design](https://github.com/aimpact-inc/repo-harness/blob/9f4de041d2fd6dbe87b77270a6c6f5d2ce71d28d/docs/prds/DESIGN-software-factory.md)
+are retained in Git, not parallel current requirements. Historical Line's
+90% GitHub commit/check/merge evidence and historical Campus's 90% complete
+actual Worker-start evidence use the independent all-author merged-PR
+population over complete days. The reported 85/86 Line sample is historical
+and not a verified current integrated result; actual Campus worker-start
+coverage and real-device/performance acceptance remain unverified. The live
+map fixtures do not prove either historical metric.
+
+### Recorded Line motion inventory (`app/features/board/`: `FactoryLine`)
+
+One repository, one selected day, one card for each pull request. Motion comes
+only from an observed event or the playback cursor.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -222,18 +264,21 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 
 ### Seats motion inventory (`app/features/board/SeatsPage.tsx`, the seats area of the Environment page, #4110 batch b2b)
 
+The area answers three questions, each in one card: who writes (the four tiers, each with its workers in order), who reviews (the four review seats, each with one line about its use), and what happens when the quota ends. A row says what is set in words: the runtime tile, the model name and the effort. Ids, tools, launch commands and the advisor are not on the closed page. A press opens the controls of one row in place, and only one row is open. Every edit saves with `Save`, except a temporary route: it takes effect at once, marks its row and keeps the saved setting. `Add worker` in a tier takes a worker that exists or makes a new one from a runtime, a model of the catalog and an effort.
+
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Seat picker; runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Picking another seat | Instant swap of the seat card's content | Identical |
-| Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
-| Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
-| Route order (`↑` `↓` `✕`), add candidate, change and revoke override | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Save and override confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Row of a tier, a review seat, a worker or the worker list: hover, press, open and close | `Item` with `onPress`: `motion.color` wash; the chevron swaps and the controls appear in place | `motion-reduce:transition-none` |
+| Runtime, effort, advisor, guidance and credit-mode choices | `SegmentedControl` `transition-colors` | `motion-reduce:transition-none` |
+| Model menu and `Add worker` menu | `DropdownMenu` | As the kit's menu |
+| Tool and `Use this seat` switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Typed model id and quota threshold fields | `Input` field frame `motion.color` and the focus ring | No transition |
+| Worker order (`↑` `↓` `✕`), remove and keep a worker, temporary route and the way back | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Save and temporary route confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
 | Seats loading | `Spinner` with its label | The spinner stops turning |
-| Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
+| Temporary route and new worker dialogs open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
-| Override, limit, fleet and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
+| Temporary, removed, limit and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
 
 ### Home, project profile, documentation language and Bot access motion inventory (#4110 b7)
 

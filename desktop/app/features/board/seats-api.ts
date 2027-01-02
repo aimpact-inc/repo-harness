@@ -25,6 +25,7 @@ import {
   getSeatConfig,
   isAgyToolsValid,
   isWorkerSeat,
+  newWorkerSeat,
   withSeatConfig,
   withWorkerHarness,
   type OptionalSeatId,
@@ -42,6 +43,7 @@ import {
   type WorkerHarness,
   type WorkerSeatId,
 } from "@rh/core/board/seats-settings";
+import { workerSeatId } from "@rh/core/board/worker-seat-id";
 import { agySeatStarter } from "@rh/core/board/recommended-models";
 import { postDecodedWrite, type OperatorWriteAnswer } from "../../api/write-result";
 import {
@@ -470,6 +472,30 @@ export function setPriority(
         ? list.map((entry) => (entry.seat === seat ? { seat, priority } : entry))
         : [...list, { seat, priority }];
   return { ...draft, routing: { ...draft.routing, [task]: byPriority(next) } };
+}
+
+/** Take back the removal of a saved worker seat, with its places in the lists. */
+export function restoreWorker(
+  draft: CurrentSeatsConfigV1,
+  saved: CurrentSeatsConfigV1,
+  seat: WorkerSeatId,
+): CurrentSeatsConfigV1 {
+  return ROUTING_CLASSES.reduce((next, task) => {
+    const entry = saved.routing[task].find((item) => item.seat === seat);
+    return entry === undefined ? next : setPriority(next, task, seat, entry.priority);
+  }, withSeatConfig(draft, seat, getSeatConfig(saved, seat)));
+}
+
+/** Put a worker in a list. A worker with the same route keeps its settings; a new one starts with the default ones. */
+export function addWorker(
+  draft: CurrentSeatsConfigV1,
+  task: RoutingClass,
+  route: Pick<SeatConfigV1, "runtime" | "model" | "effort">,
+  priority: number,
+): CurrentSeatsConfigV1 {
+  const seat = workerSeatId(route);
+  const next = getSeatConfig(draft, seat) === null ? withSeatConfig(draft, seat, newWorkerSeat(route)) : draft;
+  return setPriority(next, task, seat, priority);
 }
 
 type RoutingValueField =
