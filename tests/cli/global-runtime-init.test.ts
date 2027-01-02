@@ -1838,7 +1838,8 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
     }
   }, 15_000);
 
-  test.each([false, true])('update moves a stale Bun archctx link to the bundled pin (Desktop: %s)', desktop => {
+  test.each(['cli', 'desktop-update', 'desktop-install'])('%s moves a stale Bun archctx link to the bundled pin', mode => {
+    const desktop = mode !== 'cli';
     const executable = process.execPath;
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-managed-update-nested-'));
@@ -1885,8 +1886,8 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
         sourceRoot: source,
         cwd: repo,
         plugins: ['architecture'],
-        installSpec: 'repo-harness@9.9.9',
-        updateMode: true,
+        installSpec: mode === 'desktop-install' ? undefined : 'repo-harness@9.9.9',
+        updateMode: mode !== 'desktop-install',
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,

@@ -124,6 +124,14 @@ function readArchctxBinTarget(bunRoot: string, link: string, platform: NodeJS.Pl
   }
 }
 
+/** Desktop already supplies archctx. Upgrade only an existing Bun-owned launcher. */
+export function hasGlobalArchctx(env: NodeJS.ProcessEnv): boolean {
+  const root = env.BUN_INSTALL ?? join(homeDir(env), '.bun');
+  const target = readArchctxBinTarget(root, join(root, 'bin', 'archctx'), process.platform);
+  const pkg = join(root, 'install', 'global', 'node_modules', 'archctx');
+  return !!target && existsSync(pkg) && target.startsWith(realpathSync(pkg) + sep);
+}
+
 export function reconcileManagedArchctx(
   globalPackageRoot: string,
   cwd: string,
@@ -195,16 +203,7 @@ export function reconcileManagedRuntime(
   const expectedHarnessVersion = requested && requested !== "latest" && requested !== "next" ? requested : null;
   const initial = safeReadManagedRuntime(globalPackageRoot, cwd, env, expectedHarnessVersion, plugins);
   if (initial.status === "ready") {
-    if (plugins.includes('architecture')) {
-      if (!linkArchctx) {
-        // Desktop already ships archctx. Only upgrade a previous Bun global installation.
-        const bunRoot = env.BUN_INSTALL ?? join(homeDir(env), '.bun');
-        const target = readArchctxBinTarget(bunRoot, join(bunRoot, 'bin', 'archctx'), process.platform);
-        const globalArchctx = join(bunRoot, 'install', 'global', 'node_modules', 'archctx');
-        if (!target || !existsSync(globalArchctx) || !target.startsWith(realpathSync(globalArchctx) + sep)) {
-          return { step: "verify managed runtime dependencies", status: "ok", detail: initial.detail };
-        }
-      }
+    if (linkArchctx && plugins.includes('architecture')) {
       return reconcileManagedArchctx(globalPackageRoot, cwd, bunExecutable, env, initial.detail);
     }
     return { step: "verify managed runtime dependencies", status: "ok", detail: initial.detail };

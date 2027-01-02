@@ -27,7 +27,7 @@ import { MIGRATE_SEATS_STEP, removeBrainRootConfiguration, removeDocsHostConfigu
 import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
-import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
+import { configureArchitectureProjection, hasGlobalArchctx, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep } from './global-runtime/retired-surfaces';
 import { commandEnv, finalizeRuntimeResult, homeDir, packageVersion, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
@@ -199,8 +199,12 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     }
     steps.push({ step: "install repo-harness CLI", status: "skipped",
       detail: desktop ? `Desktop supplies rh ${version}. The Desktop installer updates it: ${desktopInstallerCommand()}` : "disabled" });
-    if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, !desktop));
-    if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
+    const refreshArchctx = desktop && plugins.includes('architecture') && hasGlobalArchctx(env);
+    if ((updateMode && opts.installSpec) || refreshArchctx) {
+      const spec = opts.installSpec ?? `repo-harness@${version}`;
+      steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, spec, plugins, !desktop || refreshArchctx));
+      if (steps.some(step => step.status === "failed")) return finalizeRuntimeResult(steps);
+    }
   }
 
   if (updateMode && profile === 'local') {
