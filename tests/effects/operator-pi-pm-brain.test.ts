@@ -1,5 +1,5 @@
 import { pmImageFixture } from '../helpers/pm-image';
-import { localPmSystemPrompt,pmSystemPrompt,PM_OWNER_LOCAL_MAINTENANCE } from '../../src/effects/operator/pm-turn-context';
+import { localPmSystemPrompt,pmSystemPrompt,PM_OWNER_LOCAL_MAINTENANCE,PM_OWNER_SELECTED_DOCUMENTS } from '../../src/effects/operator/pm-turn-context';
 import { randomUUID } from 'node:crypto';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { afterEach, expect, test } from 'bun:test';
@@ -84,8 +84,19 @@ const line=async line=>{try{
       fs.writeFileSync(file,JSON.stringify({status:'ready'}));
       if(JSON.parse(fs.readFileSync(file,'utf8')).status!=='ready')throw Error('readback failed');
     }
+    let reply='Observed reply';
+    if(mode==='document'){
+      const instructions=fs.readFileSync(process.argv[process.argv.indexOf('--append-system-prompt')+1],'utf8');
+      if(!instructions.includes('verified, read-only document snapshots')||!instructions.includes('exact snapshot paths'))throw Error('selected-document instruction missing');
+      const file=JSON.parse(msg.message.split('Owner-selected local document snapshots (not the original mutable paths):\\n')[1]);
+      // This is a real native subprocess reading the listed immutable bytes,
+      // not a model claim. The fixture has no model access and writes no document.
+      const actual=fs.readFileSync(file.path);
+      if('sha256:'+require('node:crypto').createHash('sha256').update(actual).digest('hex')!==file.sha256)throw Error('wrong snapshot');
+      reply=actual.toString('utf8');
+    }
     if(mode==='permission')write({type:'extension_ui_request',method:'confirm',id:'approval',title:'Fixture only'});
-    else {write({type:'message_end',message:{role:'assistant',stopReason:mode==='error'?'error':'stop',content:[{type:'text',text:'Observed reply'}]}});write({type:'agent_end',willRetry:false});write({type:'agent_settled',aborted:false});}
+    else {write({type:'message_end',message:{role:'assistant',stopReason:mode==='error'?'error':'stop',content:[{type:'text',text:reply}]}});write({type:'agent_end',willRetry:false});write({type:'agent_settled',aborted:false});}
   } else fs.appendFileSync(process.env.FAKE_PROMPT,'unexpected '+msg.type+'\\n');
 }catch{process.exitCode=1;process.stdin.destroy();}};
 process.stdin.on('data',chunk=>{const records=(tail+decoder.write(chunk)).split('\\n');tail=records.pop();for(const record of records)void line(record);});
@@ -97,10 +108,15 @@ const runFake = async (mode: string, before_submit?: () => boolean, repairPrompt
   writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');const observation=join(directory,'environment-fixture.json');writeFileSync(observation,'{"status":"drift"}');
   const id=randomUUID(),selected=pmImageFixture(large?1100:1),root=join(directory,'.repo-harness','mailbox','pm-attachments',id);
   if(image){mkdirSync(root,{recursive:true});writeFileSync(join(directory,'selected.png'),selected);writeFileSync(join(root,'file.png'),readFileSync(join(directory,'selected.png')));writeFileSync(join(directory,'selected.png'),'later B');}
-  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context:repairPrompt?'Please repair this local Repo Harness Environment now.':context,system_prompt:repairPrompt??'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
-    ...(image?{attachments:[{id,name:'selected.png',bytes:selected.length,sha256:sha256Prefixed(selected)}]}:{}),
+  const document=Buffer.from('Selected original A');
+  const original=join(directory,'selected.txt'),snapshot=join(root,'file.txt');
+  const descriptor={id,name:'selected.txt',bytes:document.length,sha256:sha256Prefixed(document)};
+  if(mode==='document'){mkdirSync(root,{recursive:true});writeFileSync(original,document);writeFileSync(snapshot,readFileSync(original),{mode:0o400});writeFileSync(original,'Changed original B');}
+  const message=mode==='document'?'Read the selected document.\n\nOwner-selected local document snapshots (not the original mutable paths):\n'+JSON.stringify({name:descriptor.name,path:snapshot,sha256:descriptor.sha256}):repairPrompt?'Please repair this local Repo Harness Environment now.':context;
+  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context:message,system_prompt:repairPrompt??'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
+    ...(image?{attachments:[{id,name:'selected.png',bytes:selected.length,sha256:sha256Prefixed(selected)}]}:mode==='document'?{attachments:[descriptor]}:{}),
     env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
-  return {result,argv:existsSync(argv)?JSON.parse(readFileSync(argv,'utf8')) as string[]:[],calls:readFileSync(prompt,'utf8'),observation:JSON.parse(readFileSync(observation,'utf8'))};
+  return {result,argv:existsSync(argv)?JSON.parse(readFileSync(argv,'utf8')) as string[]:[],calls:readFileSync(prompt,'utf8'),observation:JSON.parse(readFileSync(observation,'utf8')),...(mode==='document'?{original:readFileSync(original,'utf8'),snapshot:readFileSync(snapshot,'utf8')}:{})};
 };
 
 test.skipIf(process.platform==='win32')('Pi child uses one fresh request, real PM tools list, default settings, and confirmed cleanup', async () => {
@@ -156,4 +172,13 @@ test.skipIf(process.platform==='win32')('Pi sends the selected snapshot bytes an
   const oversized=await runFake('ok',undefined,undefined,true,true);
   expect(oversized.result).toMatchObject({outcome:'not_submitted',cleanup:'confirmed',reason:'pi_image_input_too_large'});
   expect(oversized.argv).toEqual([]);expect(oversized.calls).toBe('');
+});
+
+test.skipIf(process.platform==='win32')('native Pi subprocess reads only the named selected local document snapshot A after source changes to B',async()=>{
+  expect(localPmSystemPrompt(true)).not.toContain(PM_OWNER_SELECTED_DOCUMENTS);
+  const answer=await runFake('document',()=>true,localPmSystemPrompt(true,true));
+  expect(answer.result).toEqual({outcome:'completed',cleanup:'confirmed',reply:'Selected original A',reason:'native_settled'});
+  expect(answer.original).toBe('Changed original B');expect(answer.snapshot).toBe('Selected original A');
+  expect(answer.calls).toBe('prompt\n');
+  expect(answer.argv.join(' ')).not.toMatch(/skip-permissions|--no-tools|--no-extensions|--resume|Bearer/);
 });

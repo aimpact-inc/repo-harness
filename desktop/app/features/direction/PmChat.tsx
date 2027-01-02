@@ -64,7 +64,14 @@ function Evidence(props: { readonly title: string; readonly references: readonly
   );
 }
 
-const readableReason=(reason:string)=>["pi_image_input_too_large","oar_image_input_unsupported","pm_attachment_unavailable"].includes(reason)?t(`pm.attachmentReason.${reason}`):reason;
+const readableReason=(reason:string):string=>{
+  switch(reason){
+    case "pi_image_input_too_large":return t("pm.attachmentReason.pi_image_input_too_large");
+    case "oar_image_input_unsupported":return t("pm.attachmentReason.oar_image_input_unsupported");
+    case "pm_attachment_unavailable":return t("pm.attachmentReason.pm_attachment_unavailable");
+    default:return reason;
+  }
+};
 
 const effectRefs = (effects: PmInputEffects) => effects.kind === "resolved" ? effects.references : [];
 const distillationRefs = (distillation: PmInputDistillation) => distillation.kind !== "no_change" ? distillation.references : [];
