@@ -248,7 +248,6 @@ describe("Repository conversation", () => {
     let open: readonly object[] = questions.questions;
     const { app, clock, bodies } = await openConversation({
       read: () => ok(CONVERSATION),
-      feedback: () => ok({ status: "sent" }),
       answer: () => {
         open = [];
         const { question } = answerQuestionFromCard(OWNER_QUESTION, { choice_id: "tell", answered_at: "2026-12-21T00:00:00.000Z" });
@@ -282,15 +281,9 @@ describe("Repository conversation", () => {
     await app.press(`id:conversation-worker-${threadId("1")}`);
     expect(app.shows("id:conversation-questions")).toBe(false);
 
-    await app.press("id:conversation-worker-thread >> id:conversation-quote-m14");
-    expect(app.shows("id:conversation-quote")).toBe(true);
-    await app.type("id:conversation-input", "Merge after the tests");
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-sent");
-    expect(bodies("feedback").map((body) => body.body)).toEqual([
-      "> #812 切换仓库后清空旧消息: 新用例通过，正在跑受影响的其余用例。\n\nMerge after the tests",
-    ]);
-    expect(app.shows("id:conversation-quote")).toBe(false);
+    expect(app.shows("id:conversation-worker-thread >> id:conversation-quote-m14")).toBe(false);
+    expect(app.shows("id:conversation-input")).toBe(false);
+    expect(bodies("feedback")).toEqual([]);
 
     await app.press("id:conversation-back");
     await app.press("id:conversation-page-release-plan");
@@ -350,135 +343,13 @@ describe("Repository conversation", () => {
     expect(app.shows(`id:conversation-plan >> text:${en("conversation.plan", { done: 2, total: 4 })}`)).toBe(true);
   });
 
-  test("sends one message for a double press and clears it only after the mailbox accepts it", async () => {
-    const { app, clock, bodies } = await openConversation({
-      read: () => ok(page(FIRST)),
-      feedback: () => ({ ...ok({ status: "sent" }), delayMs: 4_000 }),
-    });
+  test("historic conversation is read-only and provides no feedback composer or quote-to-old-session", async () => {
+    const { app, bodies } = await openConversation({ read: () => ok(page(FIRST)) });
     await app.waitFor("text:Plan the next wave.");
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    await app.type("id:conversation-input", "Check the small window too.");
-    await app.press("id:conversation-send");
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    await expect(app.press("id:conversation-send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
-    await clock.runFor(3_000);
-    expect(app.value("id:conversation-input")).toBe("Check the small window too.");
-    expect(app.shows("id:conversation-sent")).toBe(false);
-    expect(bodies("feedback")).toEqual([
-      {
-        repository_id: FIRST,
-        binding: binding("a"),
-        request_id: "00000000-0000-4000-8000-000000000001",
-        body: "Check the small window too.",
-      },
-    ]);
-    await app.waitFor("id:conversation-sent");
-    expect(app.value("id:conversation-input")).toBe("");
-    expect(bodies("feedback")).toHaveLength(1);
-  });
-
-  test("keeps a refused draft, and never sends a message with an unknown result again", async () => {
-    const answers = [refuse(409, "conversation_binding_stale"), refuse(502, "write_request_failed")];
-    const { app, clock, bodies, openLink } = await openConversation({
-      read: () => ok(page(FIRST)),
-      feedback: () => answers.shift() ?? ok({ status: "sent" }),
-    });
-    await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "One message");
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-send-refused");
-    expect(app.texts()).not.toContain("Plan the next wave.");
-    expect(app.value("id:conversation-input")).toBe("One message");
-    await app.waitFor("text:Plan the next wave.");
-
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-send-unknown");
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    await app.press("id:nav-item-board");
-    expect(app.shows("id:conversation-view")).toBe(false);
-    await openLink("chat");
-    await app.press("id:conversation-connect");
-    await clock.runFor(5_000);
-    expect(app.shows("id:conversation-send-unknown")).toBe(true);
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    expect(bodies("feedback")).toHaveLength(2);
-
-    await app.press("id:conversation-send-clear");
-    expect(app.value("id:conversation-input")).toBe("");
-    expect(bodies("feedback")).toHaveLength(2);
-  });
-
-  test("keeps an unsent feedback draft available after a pre-execution 503 refusal", async () => {
-    const answers = [
-      refuse(503, "busy", "Another write to this target is running."),
-      refuse(503, "audit_unavailable", "The operator audit log is unavailable."),
-      refuse(409, "reconcile_required"),
-    ];
-    const { app, clock, bodies } = await openConversation({
-      read: () => ok(page(FIRST)),
-      feedback: () => answers.shift() ?? ok({ status: "sent" }),
-    });
-    await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "Keep this draft for a deliberate retry");
-    for (const reason of [en("write.refused.busy"), en("write.refused.audit")]) {
-      await app.press("id:conversation-send");
-      await app.waitFor(`text:${reason}`);
-      expect(app.texts().join("\n")).not.toContain("Try later.");
-      expect(app.shows("id:conversation-send-unknown")).toBe(false);
-      expect(app.shows("id:conversation-send-refused")).toBe(true);
-      expect(app.value("id:conversation-input")).toBe("Keep this draft for a deliberate retry");
-      await app.waitFor("text:Plan the next wave.");
-      expect(app.enabled("id:conversation-send")).toBe(true);
-    }
-    expect(bodies("feedback")).toHaveLength(2);
-
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-send-unknown");
-    expect(app.shows("id:conversation-send-refused")).toBe(false);
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    await clock.runFor(5_000);
-    expect(bodies("feedback")).toHaveLength(3);
-  });
-
-  test("keeps feedback unsent after a relaunch refusal while the view refreshes", async () => {
-    const { app, clock, bodies } = await openConversation({
-      read: () => ok(page(FIRST)),
-      feedback: () => refuse(409, "mail_recipient_relaunching"),
-    });
-    await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "Keep this draft");
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-send-refused");
-    await clock.runFor(5_000);
-    expect(app.value("id:conversation-input")).toBe("Keep this draft");
-    expect(app.enabled("id:conversation-send")).toBe(true);
-    expect(bodies("feedback")).toHaveLength(1);
-    expect(bodies("read").length).toBeGreaterThan(1);
-    expect(bodies("read").slice(1).every((body) => body.mode === "refresh")).toBe(true);
-  });
-
-  test("holds a draft when the orchestrator session changes until the user keeps it", async () => {
-    let session = "a";
-    const { app, bodies } = await openConversation({
-      read: () =>
-        ok(
-          page(FIRST, {
-            orchestrator: thread("a", { binding: binding(session), messages: [text("m1", `Session ${session}`)] }),
-          }),
-        ),
-      feedback: () => ok({ status: "sent" }),
-    });
-    await app.waitFor("text:Session a");
-    await app.type("id:conversation-input", "For the first session");
-    session = "e";
-    await app.waitFor("id:conversation-draft-moved");
-    expect(app.texts()).not.toContain("Session a");
-    expect(app.enabled("id:conversation-send")).toBe(false);
-
-    await app.press("id:conversation-draft-keep");
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-sent");
-    expect(bodies("feedback").map((body) => body.binding)).toEqual([binding("e")]);
+    expect(app.shows("id:conversation-input")).toBe(false);
+    expect(app.shows("id:conversation-send")).toBe(false);
+    expect(app.shows("id:conversation-quote-m1")).toBe(false);
+    expect(bodies("feedback")).toEqual([]);
   });
 
   test("drops a late answer of the earlier repository and ends its lease once", async () => {
@@ -642,18 +513,16 @@ describe("Repository conversation", () => {
   test("ends the page when an action finds that the grant is gone", async () => {
     const { app, clock, bodies } = await openConversation({
       read: () => ok(page(FIRST)),
-      feedback: () => refuse(403, "conversation_access_ended"),
+      focus: () => refuse(403, "conversation_access_ended"),
     });
     await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "Too late");
-    await app.press("id:conversation-send");
+    await app.press("id:conversation-open-pane");
     await app.waitFor("id:conversation-problem-ended");
     expect(app.texts()).not.toContain("Plan the next wave.");
-    expect(app.value("id:conversation-input")).toBe("Too late");
     const reads = bodies("read").length;
     await clock.runFor(10_000);
     expect(bodies("read")).toHaveLength(reads);
-    expect(bodies("feedback")).toHaveLength(1);
+    expect(bodies("focus")).toHaveLength(1);
   });
 
   test("reports pre-execution 503 focus refusals without marking the pane opening as unknown", async () => {
@@ -683,26 +552,6 @@ describe("Repository conversation", () => {
     expect(bodies("focus")).toHaveLength(3);
   });
 
-  test("a late feedback refusal cannot replace the ended view or restart reads", async () => {
-    let ended = false;
-    const { app, clock, bodies } = await openConversation({
-      read: () => (ended ? refuse(403, "conversation_access_ended") : ok(page(FIRST))),
-      feedback: () => ({ ...refuse(409, "mail_recipient_relaunching"), delayMs: 4_000 }),
-    });
-    await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "Still unsent");
-    await app.press("id:conversation-send");
-    ended = true;
-    await app.waitFor("id:conversation-problem-ended");
-    const reads = bodies("read").length;
-    await clock.runFor(5_000);
-    expect(app.shows("id:conversation-send-refused")).toBe(true);
-    expect(app.shows("id:conversation-reconnect")).toBe(true);
-    expect(app.value("id:conversation-input")).toBe("Still unsent");
-    expect(bodies("feedback")).toHaveLength(1);
-    expect(bodies("read")).toHaveLength(reads);
-  });
-
   test("a stopped message service keeps its own cause on the page until the user connects again", async () => {
     // The service drops the grant with this refusal, and a timed read without a grant gets 403.
     let running = false;
@@ -722,12 +571,10 @@ describe("Repository conversation", () => {
     await app.waitFor("text:Plan the next wave.");
   });
 
-  test("takes the page away on every failed answer and keeps the draft unsent", async () => {
+  test("takes the page away on every failed answer and disables stale focus", async () => {
     let answer = ok(page(FIRST));
     const { app, clock, bodies } = await openConversation({ read: () => answer });
     await app.waitFor("text:Plan the next wave.");
-    await app.type("id:conversation-input", "Wait for the service");
-    expect(app.enabled("id:conversation-send")).toBe(true);
 
     for (const [problem, failed] of [
       ["unreachable", refuse(502, "write_request_failed")],
@@ -737,47 +584,22 @@ describe("Repository conversation", () => {
       answer = failed;
       await app.waitFor(`id:conversation-problem-${problem}`);
       expect(app.texts()).not.toContain("Plan the next wave.");
-      expect(app.enabled("id:conversation-send")).toBe(false);
       expect(app.enabled("id:conversation-open-pane")).toBe(false);
-      expect(app.value("id:conversation-input")).toBe("Wait for the service");
       answer = ok(page(FIRST));
       await app.waitFor("text:Plan the next wave.");
     }
-    expect(app.enabled("id:conversation-send")).toBe(true);
 
     // A read that still runs has not failed: the page stays, but nothing can be sent.
     answer = { ...refuse(502, "write_request_failed"), delayMs: 9_000 };
     await clock.runFor(8_000);
     expect(app.shows("id:conversation-stale")).toBe(true);
     expect(app.texts()).toContain("Plan the next wave.");
-    expect(app.enabled("id:conversation-send")).toBe(false);
     expect(app.enabled("id:conversation-open-pane")).toBe(false);
-    await expect(app.press("id:conversation-send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     await expect(app.press("id:conversation-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     await app.waitFor("id:conversation-problem-unreachable");
     expect(app.texts()).not.toContain("Plan the next wave.");
-    expect(app.value("id:conversation-input")).toBe("Wait for the service");
     expect(bodies("feedback")).toEqual([]);
     expect(bodies("focus")).toEqual([]);
-  });
-
-  test("asks for the recipient of a draft that was started while no orchestrator showed", async () => {
-    let online = false;
-    const { app, bodies } = await openConversation({
-      read: () => (online ? ok(page(FIRST)) : refuse(502, "write_request_failed")),
-      feedback: () => ok({ status: "sent" }),
-    });
-    await app.waitFor("id:conversation-problem-unreachable");
-    await app.type("id:conversation-input", "Started without a page");
-    online = true;
-    await app.waitFor("id:conversation-draft-moved");
-    expect(app.enabled("id:conversation-send")).toBe(false);
-    expect(bodies("read").at(-1)).toEqual({ repository_id: FIRST, mode: "refresh" });
-    await app.press("id:conversation-draft-keep");
-    expect(bodies("feedback")).toEqual([]);
-    await app.press("id:conversation-send");
-    await app.waitFor("id:conversation-sent");
-    expect(bodies("feedback").map((body) => body.binding)).toEqual([binding("a")]);
   });
 
   test("shows the repository of a Progress list address while another one is selected", async () => {
@@ -844,7 +666,7 @@ describe("Repository conversation", () => {
     expect(app.shows("id:conversation-worker-focus-note")).toBe(false);
   });
 
-  test("keeps the page and draft when a worker pane closed, and never retries an uncertain worker focus", async () => {
+  test("keeps the page when a worker pane closed, and never retries an uncertain worker focus", async () => {
     const answers = [
       refuse(409, "conversation_pane_unavailable", "This worker window cannot be confirmed. It may have closed or belong to another task."),
       refuse(503, "busy", "Another write to this target is running."),
@@ -856,7 +678,6 @@ describe("Repository conversation", () => {
       focus: () => answers.shift() ?? ok({ status: "focused" }),
     }, 900, () => THREAD_REPLIES);
     await app.waitFor(`id:conversation-worker-${threadId("1")}`);
-    await app.type("id:conversation-input", "Keep this draft untouched");
     await app.press(`id:conversation-worker-${threadId("1")}`);
     await app.waitFor("id:conversation-worker-open-pane");
 
@@ -868,14 +689,11 @@ describe("Repository conversation", () => {
     expect(app.shows("id:conversation-worker-thread")).toBe(true);
     expect(app.shows("id:conversation-orchestrator-thread")).toBe(true);
     expect(app.shows("id:conversation-problem-ended")).toBe(false);
-    expect(app.shows("id:conversation-draft-moved")).toBe(false);
-    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
 
     // Pre-execution 503 keeps the page and draft and lets the user press again.
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("write.refused.busy")}`);
     expect(app.shows("id:conversation-worker-thread")).toBe(true);
-    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
 
     // Uncertain focus keeps the page and never retries automatically.
@@ -883,14 +701,12 @@ describe("Repository conversation", () => {
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.unknown")}`);
     expect(app.texts().join("\n")).not.toContain(en("conversation.pane.refused"));
     expect(app.shows("id:conversation-worker-thread")).toBe(true);
-    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
     await clock.runFor(5_000);
     expect(bodies("focus")).toHaveLength(3);
 
     // A 403 ended grant still ends the page and stops reads while keeping the draft.
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor("id:conversation-problem-ended");
-    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
     const reads = bodies("read").length;
     await clock.runFor(5_000);
     expect(bodies("read")).toHaveLength(reads);
@@ -910,7 +726,6 @@ describe("Repository conversation", () => {
       focus: () => answers.shift() ?? ok({ status: "focused" }),
     }, 900, () => THREAD_REPLIES);
     await app.waitFor(`id:conversation-worker-${threadId("1")}`);
-    await app.type("id:conversation-input", "Draft stays across departure");
 
     // Order 1: focus refusal arrives before the refresh removes the worker thread.
     await app.press(`id:conversation-worker-${threadId("1")}`);
@@ -925,7 +740,6 @@ describe("Repository conversation", () => {
     expect(
       app.shows(`id:conversation-worker-focus-departed >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`),
     ).toBe(true);
-    expect(app.value("id:conversation-input")).toBe("Draft stays across departure");
     await app.press("id:conversation-worker-focus-dismiss");
     expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
 
@@ -1161,17 +975,15 @@ test("an unregistered project has no New terminal", async () => {
   expect(app.shows("id:code-new-terminal")).toBe(false);
 });
 
-test("a worker jump preserves the open conversation and its unsent message", async () => {
+test("a worker jump preserves the open observation lease", async () => {
   const { app, bodies } = await openConversation({ read: () => ok(CONVERSATION) });
   await app.waitFor(`id:conversation-worker-${threadId("2")}`);
-  await app.type("id:conversation-input", "Keep this draft");
   await app.press(`id:conversation-worker-${threadId("2")}`);
   await app.press("id:worker-to-code");
   await app.waitFor(`id:code-panel-${threadId("2")}`);
   expect(app.shows(`id:code-panel-${threadId("4")}`)).toBe(false);
   await app.press("id:code-back-to-bot");
   await app.waitFor("id:worker-to-code");
-  expect(app.value("id:conversation-input")).toBe("Keep this draft");
   expect(bodies("close")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
 });
@@ -1198,12 +1010,16 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   expect(app.shows("id:pm-chat")).toBe(true);
   expect(app.shows("id:conversation-orchestrator-thread")).toBe(false);
   expect(app.value("id:pm-input")).toBe("PM draft A");
+  await app.press("id:conversation-worker-thread >> id:conversation-quote-m1");
+  const quotedDraft = app.value("id:pm-input");
+  expect(quotedDraft).toContain("PM draft A");
+  expect(quotedDraft).toContain("Worker result A");
   await app.press("id:conversation-back");
   await app.waitFor("id:project-thread-t2");
   await app.waitUntil(() => bodies("close").length === 1);
   expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
   expect(app.shows("text:Worker result A")).toBe(false);
-  expect(app.value("id:pm-input")).toBe("PM draft A");
+  expect(app.value("id:pm-input")).toBe(quotedDraft);
   await app.press("id:project-thread-t2");
   await app.waitFor("id:conversation-worker-thread");
   await chooseRepository(SECOND);

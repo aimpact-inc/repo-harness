@@ -79,7 +79,7 @@ export { OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE };
 import { createOperatorQuestions } from './question-cards';
 import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
 import {
-  createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH, OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
+  createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH,
   OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_SHELL_END_ROUTE, OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
   OPERATOR_CONVERSATION_READ_PATH, OPERATOR_CONVERSATION_OBSERVE_PATH,
 } from './conversation-route';
@@ -113,7 +113,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false }),
   Object.freeze({ id: 'conversation_observe', method: 'POST', pattern: OPERATOR_CONVERSATION_OBSERVE_PATH, write: false }),
   Object.freeze({ id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false }),
-  Object.freeze({ id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true }),

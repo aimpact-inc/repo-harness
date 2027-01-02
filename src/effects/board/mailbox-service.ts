@@ -44,8 +44,6 @@ import {
   canTransitionMailboxWake,
   isMailboxMessageId,
   isMailboxNonSeatSender,
-  MAILBOX_FEEDBACK_MAX_BYTES,
-  MAILBOX_FEEDBACK_SENDER,
   MAILBOX_SUPERVISOR_SENDER,
   MESSAGE_STATES,
   nextMailboxActionState,
@@ -230,7 +228,7 @@ const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'una
 const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable'];
 const WAKE_SUBMISSION_OUTCOMES = ['submitted', 'failed', 'unknown'] as const;
 const WAKE_CHECK_OPS: ReadonlySet<string> = new Set([
-  'register_assignment', 'bind_session', 'send', 'send_pm', 'pm_question_answer', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
+  'register_assignment', 'bind_session', 'send', 'send_pm', 'pm_question_answer', 'acknowledge', 'supersede_message', 'process_message',
   'record_wake', 'transition_wake', 'acquire_slot', 'release_slot', 'report_wake_submission', 'report_wake_turn_end',
 ]);
 
@@ -1112,15 +1110,6 @@ function expectedOrchestrator(request: Record<string, unknown>, repository_id: s
   };
 }
 
-function feedbackFields(request: Record<string, unknown>, repository_id: string) {
-  assertExactFields(request, 'message_id', 'body', 'expected_assignment_id', 'expected_session_id');
-  const body = stringField(request, 'body');
-  if (!body.trim() || body.includes('\0') || Buffer.byteLength(body) > MAILBOX_FEEDBACK_MAX_BYTES) {
-    throw new MailboxServiceError('mail_request_invalid');
-  }
-  return { expected: expectedOrchestrator(request, repository_id), message_id: messageIdField(request), body };
-}
-
 async function conversationReports(
   store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>, signal: AbortSignal,
 ) {
@@ -1149,38 +1138,18 @@ async function conversationRequest(
     return { targets: readTargets.terminal(repository_id, address, pid, role) };
   }
   if (op === 'conversation_reports') return conversationReports(store, access, digest, repository_id, request, signal);
-  if (op !== 'conversation_feedback' && op !== 'conversation_roster' && op !== 'revoke_conversation') {
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  if (op !== 'conversation_feedback') assertExactFields(request);
+  if (op !== 'conversation_roster' && op !== 'revoke_conversation') throw new MailboxServiceError('mail_scope_denied');
+  assertExactFields(request);
   if (op === 'revoke_conversation') {
     access.revoke(digest);
     return null;
   }
-  const feedback = op === 'conversation_feedback' ? feedbackFields(request, repository_id) : null;
   if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
-  const targets = await readTargets(repository_id, feedback !== null, signal);
+  const targets = await readTargets(repository_id, signal);
   signal.throwIfAborted();
   if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
-  if (feedback && !targets.length) {
-    access.revoke(digest);
-    throw new MailboxServiceError('mail_assignment_not_current');
-  }
-  const binding = { kind: 'conversation', repository_id } as const;
-  if (!feedback) {
-    authorize(store, binding, { kind: 'conversation_roster', repository_id });
-    return { targets };
-  }
-  const recipient = targets.find(target => target.seat.role === 'orchestrator')?.seat;
-  if (!recipient) throw new MailboxServiceError('mail_assignment_not_current');
-  authorize(store, binding, { kind: 'conversation_feedback', recipient: feedback.expected }, recipient);
-  const { message_id, state } = queueExplicitMessage(store, {
-    message_id: feedback.message_id,
-    sender_assignment_id: MAILBOX_FEEDBACK_SENDER,
-    sender_session_id: MAILBOX_FEEDBACK_SENDER,
-    recipient, purpose: 'feedback', body: feedback.body, created_at: new Date().toISOString(),
-  });
-  return { message_id, state };
+  authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_roster', repository_id });
+  return { targets };
 }
 
 async function desktopRequest(
@@ -1444,7 +1413,6 @@ function executeRequest(
     case 'revoke_bbs_home':
     case 'conversation_observe':
     case 'conversation_roster':
-    case 'conversation_feedback':
     case 'conversation_reports':
     case 'revoke_conversation':
       throw new MailboxServiceError('mail_scope_denied');

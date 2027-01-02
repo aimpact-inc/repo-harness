@@ -32,7 +32,6 @@ import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
 import {
   OPERATOR_CONVERSATION_CLOSE_PATH,
   OPERATOR_CONVERSATION_OBSERVE_PATH,
-  OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
   OPERATOR_CONVERSATION_FOCUS_ROUTE,
   OPERATOR_CONVERSATION_SHELL_END_ROUTE,
   OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
@@ -66,7 +65,7 @@ describe('operator structural write boundary', () => {
   });
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
-      'conversation_feedback', 'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
+      'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
       'setup_repair', 'environment_chat_messages', 'environment_chat_abort',
       'pm_configuration_apply', 'pm_default_brain_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
       'question_answers', 'mcp_remove', 'settings_report_language_write',
@@ -74,8 +73,8 @@ describe('operator structural write boundary', () => {
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_docs_runs',
     ];
-    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 7), 'environment_chat_history',
-      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(7, 8), 'pm_default_brain_read', ...admittedWrites.slice(8)];
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 6), 'environment_chat_history',
+      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(6, 7), 'pm_default_brain_read', ...admittedWrites.slice(7)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
@@ -113,7 +112,6 @@ describe('operator structural write boundary', () => {
       'conversation_read',
       'conversation_observe',
       'conversation_close',
-      'conversation_feedback',
       'conversation_focus',
       'conversation_shell_open',
       'conversation_shell_end',
@@ -193,13 +191,12 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'home_bbs')).toEqual({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false });
     expect(OPERATOR_CONVERSATION_READ_PATH).toBe('/api/v1/conversation/read');
     expect(OPERATOR_CONVERSATION_CLOSE_PATH).toBe('/api/v1/conversation/close');
-    expect(OPERATOR_CONVERSATION_FEEDBACK_ROUTE).toEqual(/^\/api\/v1\/conversation\/feedback$/u);
+    expect(OPERATOR_ROUTES.some(route => new RegExp(route.pattern).test('/api/v1/conversation/feedback'))).toBe(false);
     expect(OPERATOR_CONVERSATION_FOCUS_ROUTE).toEqual(/^\/api\/v1\/conversation\/focus$/u);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('conversation_'))).toEqual([
       { id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false },
       { id: 'conversation_observe', method: 'POST', pattern: OPERATOR_CONVERSATION_OBSERVE_PATH, write: false },
       { id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false },
-      { id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true },
       { id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true },
       { id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true },
       { id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true },

@@ -48,7 +48,7 @@ export interface ThreadsPaneProps {
   readonly onPickWorker: (threadId: string | null) => void;
   readonly onOpenWorkerPane: () => void;
   readonly onDismissDepartedWorkerFocus: () => void;
-  readonly onQuote: (who: string, text: string) => void;
+  readonly onQuote?: (who: string, text: string) => void;
   readonly onOpenPage: (name: string | null) => void;
 }
 
@@ -282,7 +282,7 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
           workers={props.conversation?.workers ?? []}
           titles={props.facts.titles}
           onOpenThread={props.onPickWorker}
-          onQuote={(text) => props.onQuote(props.row.name, text)}
+          onQuote={props.onQuote ? text => props.onQuote?.(props.row.name, text) : undefined}
         />
       }>
         <WorkerTerminal

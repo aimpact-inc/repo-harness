@@ -28,8 +28,6 @@ const MAX_GRANT_MS = 5 * 60_000;
 const MAX_READ_MS = 20_000;
 const noAccess = () => new OperatorWriteRefusal(403, 'conversation_access_ended',
   'The conversation is no longer current.', 'Open the current conversation.');
-const feedbackNotAllowed = () => new OperatorWriteRefusal(403, 'conversation_feedback_not_allowed',
-  'Only the orchestrator accepts feedback.', 'Send feedback to the orchestrator.');
 const workerPaneUnavailable = () => new OperatorWriteRefusal(409, 'conversation_pane_unavailable',
   'This worker window cannot be confirmed. It may have closed or belong to another task.',
   'Check the current worker threads.');
@@ -596,18 +594,17 @@ export function createOperatorConversation(options: {
     })());
   }
 
-  function prepare(id: string, binding: string, body?: string): () => Promise<void> {
+  function prepare(id: string, binding: string): () => Promise<void> {
     const view = current;
     const grant = view?.grant;
     const target = view?.displayed?.get(binding);
     if (!view || view.id !== id || !grant || !target) throw noAccess();
     try { check(view); }
     catch { void retire(view); throw noAccess(); }
-    if (body !== undefined && target.seat.role !== 'orchestrator') throw feedbackNotAllowed();
-    return () => track(act(view, grant, { binding, target }, body));
+    return () => track(act(view, grant, { binding, target }));
   }
 
-  async function act(view: View, grant: Grant, displayed: DisplayedTarget, body?: string): Promise<void> {
+  async function act(view: View, grant: Grant, displayed: DisplayedTarget): Promise<void> {
     const { target, binding } = displayed;
     const worker = target.seat.role === 'worker';
     const targetGone = () => (worker ? workerPaneUnavailable() : noAccess());
@@ -636,36 +633,9 @@ export function createOperatorConversation(options: {
       throw noAccess();
     }
     // After submission a transport error is an unknown outcome. Leave the audit intent open.
-    if (body === undefined) {
-      const result = ports.app(['do', 'pane.focus', JSON.stringify({ terminal: address })], herdr(view));
-      if ('error' in result || result.ok === false || ('terminal' in result && result.terminal !== address)) {
-        throw new Error('focus_unconfirmed');
-      }
-      return;
-    }
-    const message_id = randomUUID();
-    const response = await ports.request(env, grant.key, {
-      op: 'conversation_feedback', expected_assignment_id: target.seat.assignment_id,
-      expected_session_id: target.seat.session_id, message_id, body,
-    });
-    if (!response.ok && response.error === 'mail_recipient_relaunching') {
-      throw new OperatorWriteRefusal(409, response.error,
-        'The orchestrator is restarting. Your feedback was not sent.', 'Check the current orchestrator after the restart.');
-    }
-    if (!response.ok && ['mail_scope_denied', 'mail_assignment_not_current', 'mail_caller_unbound'].includes(response.error)) {
-      void retire(view);
-      throw noAccess();
-    }
-    if (!response.ok || !isRecord(response.result) || response.result.message_id !== message_id
-      || (response.result.state !== 'queued' && response.result.state !== 'acknowledged' && response.result.state !== 'processed')) {
-      throw new Error('feedback_unconfirmed');
-    }
-    try {
-      check(view);
-      if (!isDisplayed()) throw noAccess();
-    } catch {
-      void retire(view);
-      throw new Error('feedback_unconfirmed');
+    const result = ports.app(['do', 'pane.focus', JSON.stringify({ terminal: address })], herdr(view));
+    if ('error' in result || result.ok === false || ('terminal' in result && result.terminal !== address)) {
+      throw new Error('focus_unconfirmed');
     }
   }
 
