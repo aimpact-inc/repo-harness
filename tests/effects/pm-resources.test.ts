@@ -31,14 +31,14 @@ test('private scheduling observations reuse only fresh profile-bound quota/captu
     const dir=join(home,'.repo-harness','quota');mkdirSync(dir,{recursive:true});
     const capture=join(dir,'claude.json'),cache=join(dir,'report.json');
     writeFileSync(capture,JSON.stringify({observed_at:date(now-1000),rate_limits:{seven_day:{used_percentage:30,resets_at:(now+86400000)/1000}}}));
-    const codex=decodeCodexRateLimitsResult({rateLimits:{primary:{usedPercent:42,windowDurationMins:10080,resetsAt:(now+86400000)/1000},secondary:null,credits:null,planType:null}},date(now-1000));
+    const codex=decodeCodexRateLimitsResult({rateLimits:{primary:{usedPercent:42,windowDurationMins:10080,resetsAt:(now+86400000)/1000},secondary:{usedPercent:105,windowDurationMins:300,resetsAt:(now+3600000)/1000},credits:null,planType:null}},date(now-1000));
     const report:QuotaReport={...buildQuotaReport([codex],now,98),cache:{chatgpt:{provider_key:quotaProviderKey('chatgpt',env),fetched_at:date(now-1000)}}};
     writeFileSync(cache,JSON.stringify(report));
     const initial=readFileSync(cache,'utf8');
     writeFileSync(join(dir,'google-ai-ultra.json'),JSON.stringify({marked_at:date(now-86400000),resets_at:date(now+86400000)}));
     const allowances=readPmAllowances(env,now);
     expect(allowances.find(a=>a.account==='claude')).toMatchObject({observation:'observed',source:'claude_capture_file',windows:[{window_minutes:10080,remaining_percent:70}]});
-    expect(allowances.find(a=>a.account==='chatgpt')).toMatchObject({observation:'observed',source:'codex_app_server',windows:[{window_minutes:10080,remaining_percent:58}]});
+    expect(allowances.find(a=>a.account==='chatgpt')).toMatchObject({observation:'observed',source:'codex_app_server',windows:[{window_minutes:10080,remaining_percent:58},{window_minutes:300,remaining_percent:0}]});
     expect(allowances.find(a=>a.account==='google_ai_ultra')).toMatchObject({observation:'operator_marked_exhausted',source:'operator_mark',windows:[{remaining_percent:null}]});
     expect(allowances.find(a=>a.account==='agy_gemini')).toMatchObject({observation:'unknown',windows:[]});
     expect(readPmAllowances({...env,CODEX_HOME:join(home,'different-profile')},now).find(a=>a.account==='chatgpt')).toMatchObject({observation:'unknown'});

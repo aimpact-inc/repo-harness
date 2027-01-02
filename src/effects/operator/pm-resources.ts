@@ -32,9 +32,9 @@ function allowance(account: QuotaAccount, report: QuotaAccountReport | null, now
   const windows = report.windows.slice(0, 8).flatMap(window => {
     const reset = window.resets_at === null ? null : Date.parse(window.resets_at);
     if (window.state === 'absent' || window.state === 'unknown' || window.used_percent === null
-      || window.used_percent < 0 || window.used_percent > 100 || window.window_minutes === null
+      || window.used_percent < 0 || window.window_minutes === null
       || window.window_minutes <= 0 || (reset !== null && (!Number.isFinite(reset) || reset <= now))) return [];
-    return [{ window_minutes: window.window_minutes, remaining_percent: marked ? null : 100 - window.used_percent,
+    return [{ window_minutes: window.window_minutes, remaining_percent: marked ? null : Math.max(0, 100 - window.used_percent),
       resets_at: instant(reset) }];
   });
   const providerLimit = account === 'chatgpt' && report.codex?.rate_limit_reached_type != null;

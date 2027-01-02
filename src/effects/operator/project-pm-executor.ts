@@ -1,3 +1,4 @@
+import { decodeMachinesReport } from '../../core/operator/machines';
 import { readLegacyPmHistoryEvidence } from './legacy-pm-history';
 import { verifyPmContinuation } from './pm-continuation';
 import { githubGet } from './github-read';
@@ -56,6 +57,7 @@ export interface ProjectPmExecutorOptions {
   readonly readPmBbs?: StartedMailboxService['readPmBbs'];
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
   readonly read_resources?: ReturnType<typeof createPmResourcesReader>;
+  readonly readMachineReport?: StartedMailboxService['readMachineReport'];
   readonly run_process?: DevActivityProcessRunner;
   readonly recheck_work?: typeof recheckPmWorkFact;
   readonly run_brain?: PmBrainAdapter;
@@ -102,7 +104,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
   const run = options.run_process ?? runDevActivityProcess;
   const brain = options.run_brain ?? runPmBrain;
   const workPorts = options.work_ports ?? pmWorkPorts;
-  const readResources = options.read_resources ?? createPmResourcesReader(env);
+  const readResources = options.read_resources ?? createPmResourcesReader(env, options.readMachineReport === undefined ? undefined : () => options.readMachineReport!().then(decodeMachinesReport));
   return async (row, signal, registrationId) => {
     if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
     let message: ReturnType<typeof decodePmChatMessage>;
