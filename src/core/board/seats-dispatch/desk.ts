@@ -1,7 +1,6 @@
-import { ROLE_SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from '../seats-settings';
+import { isWorkerSeat, type SeatId } from '../seats-settings';
 import { executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
 
-export const REVIEW_SEATS = new Set<string>(ROLE_SEAT_IDS.filter(isReviewSeat));
 
 const HC_STATUS_WORDS = ['working', 'blocked', 'error', 'done', 'idle'] as const;
 export type HcStatusClass = typeof HC_STATUS_WORDS[number] | 'unreported' | 'other';

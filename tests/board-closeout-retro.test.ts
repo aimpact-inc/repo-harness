@@ -1001,21 +1001,32 @@ function watchHc(env: Json = {}) {
   return { root, options, calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) };
 }
 
-test('board seats: the issue or pr label of a board item selects a seat with no parent label', async () => {
+test('board seats: actual issue, PR or parent labels select every seat without old coordinator privilege', async () => {
   const room = (labels: Json) => ({ labels: { 'repo-harness.repository': '1186405141', ...labels } });
   const hc = watchHc({
-    FAKE_LS: ['t1', 't2', 't3', 't4', 't5'].map(address => ({ address, state: 'live' })),
+    FAKE_LS: ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10'].map(address => ({ address, state: 'live' })),
     FAKE_TERMINALS: {
       t1: room({ 'repo-harness.seat': 'worker-opus-high', 'repo-harness.issue': '1477' }),
       t2: room({ 'repo-harness.seat': 'gatekeeper', 'repo-harness.pr': '1491' }),
       t3: room({ 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '1721', 'repo-harness.parent': '1474' }),
       t4: room({ 'repo-harness.seat': 'reviewer', 'repo-harness.pr': '1462' }),
       t5: room({ 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474' }),
+      t6: room({ 'repo-harness.seat': 'orchestrator', 'repo-harness.parent': '1721' }),
+      t7: room({ 'repo-harness.seat': 'orchestrator' }),
+      t8: room({ 'repo-harness.seat': 'orchestrator', 'repo-harness.issue': '1477' }),
+      t9: room({ 'repo-harness.seat': 'orchestrator', 'repo-harness.pr': '1491' }),
+      t10: room({ 'repo-harness.seat': 'orchestrator', 'repo-harness.parent': '1474' }),
     },
   });
-  const board = await replay({ host: boardHostPorts(hc.options) });
+  const host = boardHostPorts(hc.options);
+  // Repository-level observation still returns actual historical terminals.
+  const raw = host.seatTerminals('1186405141');
+  expect(raw.status === 'observed' && raw.terminals.map(terminal => terminal.address)).toEqual(['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10']);
+  const board = await replay({ host });
   expect(board.pull_requests.map(pr => pr.number)).not.toContain(1462);
-  expect(board.execution.status === 'observed' && board.execution.terminals.map(terminal => terminal.address)).toEqual(['t1', 't2', 't5']);
+  expect(board.execution.status === 'observed' && board.execution.terminals.map(terminal => terminal.address)).toEqual(['t1', 't2', 't5', 't8', 't9', 't10']);
+  expect(board.execution.status === 'observed' && board.execution.terminals.slice(-3).map(terminal => terminal.seat_status === 'observed' ? terminal.seat : null)).toEqual(['orchestrator', 'orchestrator', 'orchestrator']);
+  expect(hc.calls().every(call => !['kill', 'rm', 'run', 'send'].includes(call[0]!))).toBe(true);
   expect(supervisorObservationWindowMs(board)).toBe(15 * 60_000);
 });
 

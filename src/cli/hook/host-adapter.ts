@@ -9,7 +9,8 @@ import { HOST_RENDERERS, type HookOutcome, type HostOutput } from './hook-protoc
 import type { HookEvent, Route, RouteHost, RouteId } from './route-registry';
 
 interface HostCapabilities {
-  readonly handoff: 'clear' | 'relaunch' | false;
+  /** How the native host receives the informational WorkerMeter notice, not a session lifecycle action. */
+  readonly workerMeterDelivery: 'stop-output' | 'next-prompt' | false;
 }
 
 export interface HostAdapter {
@@ -188,13 +189,13 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
 }
 
 export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.freeze({
-  claude: standardAdapter('claude', { handoff: 'clear' }),
-  codex: standardAdapter('codex', { handoff: false }),
-  pi: standardAdapter('pi', { handoff: 'clear' }),
+  claude: standardAdapter('claude', { workerMeterDelivery: 'stop-output' }),
+  codex: standardAdapter('codex', { workerMeterDelivery: false }),
+  pi: standardAdapter('pi', { workerMeterDelivery: 'stop-output' }),
   antigravity: {
     decode: decodeAntigravity,
     render: renderAntigravity,
-    capabilities: { handoff: 'relaunch' },
+    capabilities: { workerMeterDelivery: 'next-prompt' },
   },
 });
 
