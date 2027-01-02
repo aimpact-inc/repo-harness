@@ -1,4 +1,4 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, open, test, type App } from "nsh/test";
 import {
   conversationSeatRef,
   decodeOperatorConversation,
@@ -74,16 +74,24 @@ const refuse = (status: number, code: string, message = "Refused for a test."): 
   body: JSON.stringify({ error: { code, message, next_action: "Try later." } }),
 });
 
+/** The other ways to open a thread stand in one menu. */
+const openMore = async (app: App) => {
+  await app.waitFor("id:conversation-worker-more");
+  await app.press("id:conversation-worker-more");
+  await app.waitFor("id:conversation-worker-open-pane");
+};
+
 async function openConsole(
   routes: Partial<Record<"read" | "feedback" | "focus" | "close" | "answer" | "shell-open" | "shell-end", (body: Record<string, string>) => FixtureReply>>,
   height = 900,
   documents: () => Readonly<Record<string, object>> = () => ({}),
+  width = 920,
 ) {
   const calls: { readonly route: string; readonly body: Record<string, string> }[] = [];
   const registry: { rows: readonly (typeof REPOSITORIES)[number][]; reads: number } = { rows: REPOSITORIES, reads: 0 };
   const app = await open("./Conversation.fixture.tsx", {
     platform: "macos",
-    width: 920,
+    width,
     height,
     colorScheme: "light",
     clock: { time: Date.UTC(2026, 11, 21) },
@@ -806,25 +814,26 @@ describe("Repository conversation", () => {
 
     // An unbound worker (#815) has no terminal to focus.
     await app.press(`id:conversation-worker-${threadId("4")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await openMore(app);
     expect(app.enabled("id:conversation-worker-observe")).toBe(false);
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
     await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await app.keyboard.press("escape");
 
     // A bound worker (#812) sends only its binding and shows its own focus states.
     await app.press("id:conversation-back");
     await app.press(`id:conversation-worker-${threadId("1")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await openMore(app);
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
     await app.press("id:conversation-worker-observe");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.ended")}`);
     expect(app.shows("id:conversation-worker-thread")).toBe(false);
     expect(bodies("focus")).toEqual([]);
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
-    expect(app.enabled("id:conversation-worker-observe")).toBe(true);
     expect(app.shows("id:conversation-worker-thread")).toBe(false);
-    expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
-    await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    // The button of the menu waits with the request, so a second one cannot start.
+    await expect(app.press("id:conversation-worker-more")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.pane.done")}`);
     expect(app.texts("id:conversation-worker-focus-note")).toEqual([en("conversation.worker.pane.done")]);
     expect(bodies("focus")).toEqual([
@@ -834,13 +843,13 @@ describe("Repository conversation", () => {
     expect(app.shows("id:conversation-focus-note")).toBe(false);
 
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.ended")}`);
-    await app.press("id:conversation-worker-observe");
+    await app.press("id:conversation-worker-messages");
     await app.waitFor("id:conversation-worker-thread");
 
     // Another worker thread does not inherit the first worker's focus note.
     await app.press("id:conversation-back");
     await app.press(`id:conversation-worker-${threadId("2")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await app.waitFor("id:conversation-worker-more");
     expect(app.shows("id:conversation-worker-focus-note")).toBe(false);
   });
 
@@ -858,9 +867,10 @@ describe("Repository conversation", () => {
     await app.waitFor(`id:conversation-worker-${threadId("1")}`);
     await app.type("id:conversation-input", "Keep this draft untouched");
     await app.press(`id:conversation-worker-${threadId("1")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await app.waitFor("id:conversation-worker-more");
 
     // 409 pane unavailable shows its reason while the conversation, worker thread and draft stay.
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
     expect(app.texts("id:conversation-worker-focus-note")).toEqual([`${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`]);
@@ -872,13 +882,15 @@ describe("Repository conversation", () => {
     expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
 
     // Pre-execution 503 keeps the page and draft and lets the user press again.
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("write.refused.busy")}`);
     expect(app.shows("id:conversation-worker-thread")).toBe(true);
     expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
-    expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+    expect(app.enabled("id:conversation-worker-more")).toBe(true);
 
     // Uncertain focus keeps the page and never retries automatically.
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.unknown")}`);
     expect(app.texts().join("\n")).not.toContain(en("conversation.pane.refused"));
@@ -888,6 +900,7 @@ describe("Repository conversation", () => {
     expect(bodies("focus")).toHaveLength(3);
 
     // A 403 ended grant still ends the page and stops reads while keeping the draft.
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor("id:conversation-problem-ended");
     expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
@@ -914,13 +927,13 @@ describe("Repository conversation", () => {
 
     // Order 1: focus refusal arrives before the refresh removes the worker thread.
     await app.press(`id:conversation-worker-${threadId("1")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
     workers = CONVERSATION.workers.filter((worker) => worker.issue !== 812);
     await app.waitFor("id:conversation-worker-focus-departed");
     expect(app.shows("id:conversation-worker-thread")).toBe(false);
-    expect(app.shows("id:conversation-worker-open-pane")).toBe(false);
+    expect(app.shows("id:conversation-worker-more")).toBe(false);
     expect(app.shows("id:conversation-worker-focus-departed >> text:#812 切换仓库后清空旧消息")).toBe(true);
     expect(
       app.shows(`id:conversation-worker-focus-departed >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`),
@@ -931,14 +944,14 @@ describe("Repository conversation", () => {
 
     // Order 2: refresh removes the worker thread before the focus answer arrives.
     await app.press(`id:conversation-worker-${threadId("2")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     workers = workers.filter((worker) => worker.issue !== 813);
     await clock.runFor(1_500);
     expect(app.shows("id:conversation-worker-thread")).toBe(false);
     expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
     await app.waitFor("id:conversation-worker-focus-departed");
-    expect(app.shows("id:conversation-worker-open-pane")).toBe(false);
+    expect(app.shows("id:conversation-worker-more")).toBe(false);
     expect(app.shows("id:conversation-worker-focus-departed >> text:#813 窄窗口布局")).toBe(true);
     expect(app.shows(`id:conversation-worker-focus-departed >> text:${en("conversation.pane.unknown")}`)).toBe(true);
 
@@ -949,7 +962,7 @@ describe("Repository conversation", () => {
 
     // Switching repository clears the departed worker notice.
     await app.press(`id:conversation-worker-${threadId("3")}`);
-    await app.waitFor("id:conversation-worker-open-pane");
+    await openMore(app);
     await app.press("id:conversation-worker-open-pane");
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
     workers = workers.filter((worker) => worker.issue !== 814);
@@ -975,7 +988,7 @@ test("Code opens the selected repository and returns to Bot without navigation",
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
   expect(bodies("read")[0]).toEqual({repository_id:FIRST, mode:"open"});
-  expect(app.shows("id:nav-item-chat")).toBe(false);
+  expect(app.shows("id:nav-item-home")).toBe(false);
   expect(app.shows("id:rail-tasks")).toBe(true);
   await app.waitFor("id:header-code-layout");
   expect(app.layout("id:code-tabs")!.y).toBe(app.layout("id:mode-code")!.y);
@@ -997,7 +1010,7 @@ test("Code opens the selected repository and returns to Bot without navigation",
   await app.press("id:mode-bot");
   await app.waitUntil(() => !app.shows("id:code-area"));
   expect(app.shows("id:header-code-layout")).toBe(false);
-  expect(app.shows("id:nav-item-chat")).toBe(true);
+  expect(app.shows("id:nav-item-home")).toBe(true);
   await app.press("id:mode-code");
   await app.waitFor("id:code-dock");
   await app.press("id:host-stop");
@@ -1182,9 +1195,15 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
     read: ({ repository_id }) => ok(page(repository_id!, { workers: [
       thread("b", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), messages: [text("m1", "Worker result A")] }),
     ] })),
-  }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
+  }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }), 1440);
   await chooseRepository(FIRST);
-  await app.press("id:nav-item-chat");
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-thread-t2");
+  // The conversation is the page, and the threads stand in a panel that folds.
+  expect(app.layout("id:pm-chat")!.width).toBeGreaterThan(app.layout("id:project-threads-pane")!.width);
+  await app.press("id:project-threads-toggle");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  await app.press("id:project-threads-toggle");
   await app.waitFor("id:project-thread-t2");
   expect(app.shows("id:project-pm-page")).toBe(true);
   expect(app.shows("id:pm-chat")).toBe(true);
@@ -1217,6 +1236,50 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
   expect(bodies("shell-end")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
+});
+
+test("a drag on the line beside the PM changes the panel within its limits, and the page keeps the width", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }), 1440);
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-thread-t2");
+  const panel = () => Math.round(app.layout("id:project-threads-pane")!.width);
+  const first = panel();
+  await app.drag("id:project-pm-resize-0", { x: -120, y: 0 });
+  expect(panel() - first).toBe(120);
+  await app.press("id:nav-item-home");
+  await app.waitUntil(() => !app.shows("id:project-pm-page"));
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitUntil(() => app.shows("id:project-threads-pane") && panel() === first + 120);
+  // The panel stays wide enough for a thread, and the conversation stays wide enough to read.
+  await app.drag("id:project-pm-resize-0", { x: 900, y: 0 });
+  expect(panel()).toBeGreaterThan(270);
+  await app.drag("id:project-pm-resize-0", { x: -900, y: 0 });
+  expect(Math.round(app.layout("id:pm-chat")!.width)).toBeGreaterThan(360);
+});
+
+test("in a narrow window the threads lie over the PM until they are closed", async () => {
+  const seat = { ...SEATS.seats[0]!, address: "t2", seat: "worker-opus-high", issue: 501 } as BoardParentsSeatV1;
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [seat] } }));
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:project-threads-toggle >> text:1");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  const width = app.layout("id:pm-chat")!.width;
+  await app.press("id:project-threads-toggle");
+  await app.waitFor("id:project-thread-t2");
+  expect(app.layout("id:pm-chat")!.width).toBe(width);
+  await app.press("id:project-threads-close");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+});
+
+test("a project without a thread gives the whole page to the PM", async () => {
+  const { app } = await openConsole({ read: () => ok(page(FIRST)) }, 900, () => ({ "board/seats": { ...SEATS, seats: [] } }), 1440);
+  await app.press(`id:rail-project-${FIRST}-pm`);
+  await app.waitFor("id:pm-chat");
+  expect(app.shows("id:project-threads-pane")).toBe(false);
+  await app.press("id:project-threads-toggle");
+  await app.waitFor("id:project-threads-pane");
+  await app.waitFor(`text:${en("conversation.workers.none")}`);
 });
 
 

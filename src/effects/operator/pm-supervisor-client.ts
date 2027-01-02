@@ -19,6 +19,7 @@ const refusal = (error: string): OperatorWriteRefusal | null => {
   // These are explicit service admission refusals, not transport failures or an unknown model outcome.
   switch (error) {
     case 'mail_request_invalid': return new OperatorWriteRefusal(400, error, 'The PM input is invalid.', 'Check the message and retry.');
+    case 'pm_attachment_unavailable': return new OperatorWriteRefusal(422,error,'The selected attachment snapshot is unavailable or changed.','Remove it and choose the intended file again.');
     case 'pm_input_private': return new OperatorWriteRefusal(422, error, 'The durable request contains a recognized credential.', 'Remove the credential and send the intended request.');
     case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
     case 'pm_approval_refused': return new OperatorWriteRefusal(409,error,'This exact native approval is no longer pending.','Read the current approval receipt before making a new decision.');
@@ -84,7 +85,7 @@ export function createPmSupervisorClient(options: {
     return {
       operation: 'pm_chat_message', target: `pm_chat:${registration}`, input: message as unknown as JsonValue,
       async execute(id) {
-        const result = await request({ op: 'pm_input_accept', registration_id: registration, request_id: id, text: message.text, quotes: message.quotes });
+        const result = await request({ op: 'pm_input_accept', registration_id: registration, request_id: id, ...message });
         if (!result.ok) {
           const denied = refusal(result.error);
           if (denied !== null) throw denied;

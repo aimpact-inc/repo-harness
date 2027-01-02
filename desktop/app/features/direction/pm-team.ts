@@ -5,6 +5,7 @@ import {
 } from "@rh/core/board/seats-settings";
 import { workerSeatId } from "@rh/core/board/worker-seat-id";
 import type { PmBrainChoice } from "@rh/core/operator/pm-configuration";
+import type { PmAgentBrainInventory } from "@rh/core/operator/pm-default-brain";
 import { addWorker, byPriority, setSeatModel, setSeatRuntime } from "../board/seats-api";
 
 /** A place in the team: a tier of work, or a reviewer seat. */
@@ -88,3 +89,7 @@ export function routeOf(seats: CurrentSeatsConfigV1, slot: TeamSlot): TeamRoute 
   const seat = seatOf(seats, slot);
   return seat === null || seat.model === null ? null : { runtime: seat.runtime, model: seat.model };
 }
+
+/** What each installed agent can run in a seat. */
+export const seatChoices = (found: PmAgentBrainInventory | null): readonly PmBrainChoice[] =>
+  (found?.runtimes ?? []).flatMap((row) => row.seat_runtime === null ? [] : row.seat_models.map((model) => ({ harness: row.seat_runtime!, model, preferred: false })));

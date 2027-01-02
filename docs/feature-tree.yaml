@@ -127,6 +127,28 @@ needs:
             given: "PM 尚未配置，或者上一轮修复结果尚不可核实"
             when: "用户重新进入应用处理故障"
             then: "使用原有环境修复入口；未知效果先复查而不盲目重复命令，当前项目 PM 不可接受时保留修复内容"
+        evidence:
+          - scenario: deterministic-repair
+            revision: sha256:3053f2c7656930d6e06a53763086bde15653b7b83533acfaf64e3563e4fde6e4
+            tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
+            tested_commit: 8317248df18ac4d8225f7119fb4d10190c405268
+            record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: complex-pm-repair
+            revision: sha256:3053f2c7656930d6e06a53763086bde15653b7b83533acfaf64e3563e4fde6e4
+            tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
+            tested_commit: 8317248df18ac4d8225f7119fb4d10190c405268
+            record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: bootstrap-or-unknown
+            revision: sha256:3053f2c7656930d6e06a53763086bde15653b7b83533acfaf64e3563e4fde6e4
+            tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
+            tested_commit: 8317248df18ac4d8225f7119fb4d10190c405268
+            record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
         excludes:
           - "自动改写用户未知配置、强制新增账号权限或远程派工来修复本机"
       - id: clean-uninstall
@@ -789,6 +811,21 @@ needs:
             given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
             when: "用户切到 Code 模式"
             then: "页面区分本机终端服务不可用与访问权限结束，说明恢复方式，不把旧画面或不可读状态当作回收证明；Bot 已有 Thread 仍能看"
+        evidence:
+          - scenario: scenario-1
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
+            tested_commit: 53b2301ef917411fbbc2d787fde36d168c96b0b5
+            record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
+          - scenario: scenario-5
+            revision: sha256:72b5973b8d0f454b7ed7d335e5a9913984acc8cc903885f5a56d9dd8cd59c434
+            tree_commit: 3c0cd7288d15bbc685fcde3f033c132814ba609e
+            tested_commit: 53b2301ef917411fbbc2d787fde36d168c96b0b5
+            record_commit: bbe8cf2824e7a35c1f4461f65da7ac2b9aa730d3
+            record_path: docs/evidence/20270102-environment-code.md
+            kind: automated-test
         excludes:
           - "另写一套管理终端的后台，终端仍由 herdr-core 管"
           - "代码编辑器"

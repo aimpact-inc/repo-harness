@@ -316,6 +316,21 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(true);
   });
 
+  test("adds native snapshot descriptors, removes one and sends the other without exposing source paths", async () => {
+    const a={id:"00000000-0000-4000-8000-000000000010",name:"a.png",bytes:10,sha256:"sha256:"+"a".repeat(64)};
+    const b={id:"00000000-0000-4000-8000-000000000011",name:"plan v2.pdf",bytes:20,sha256:"sha256:"+"b".repeat(64)};
+    const app=await open("./Direction.fixture.tsx",{...OPEN,modules:{"repo-harness-native":{"OperatorHost.chooseAttachments":()=>({ok:true,cancelled:false,value:JSON.stringify([a,b])})}}});
+    await app.waitFor("id:pm-attach");await app.press("id:pm-attach");
+    await app.waitFor(`id:pm-remove-attachment-${b.id}`);
+    await app.press(`id:pm-remove-attachment-${a.id}`);
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${a.id}`));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${b.id}`));
+    expect(app.texts().join(" ")).toContain("plan v2.pdf");
+    expect(app.texts().join(" ")).not.toContain("a.png");
+    expect(app.shows(`id:pm-remove-attachment-${b.id}`)).toBe(false);
+  });
+
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
     const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");
@@ -342,7 +357,10 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitUntil(() => app.texts().join("\n").includes("now says that the PM asks first"));
     expect(app.shows("id:pm-quote-P8")).toBe(false);
-    expect(app.texts().join("\n")).toContain("Verified effects");
+    // The answer leads to what it changed, and a finished request says nothing of its own run.
+    expect(app.texts("id:pm-result-41").join("\n")).toBe("Whiteboard");
+    expect(app.texts("id:pm-turn-1").join("\n")).toContain("P8 PM asks first");
+    expect(app.texts().join("\n")).not.toMatch(/Completed|Request #1|cleanup|https:\/\/github/u);
     await app.waitFor("id:direction-mark-P2");
     // The closed branch keeps its mark; reopen the current graph rather than old turn change cards.
     await app.press("id:direction-canvas-node-P2");
@@ -377,7 +395,9 @@ describe("Desktop direction board", () => {
     expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
     await app.press("id:pm-older");
     await app.waitFor("id:pm-turn-1");
-    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
+    // The running request stands in the list now, so nothing names it a second time.
+    expect(app.shows("id:pm-first-unresolved")).toBe(false);
+    await app.waitFor("id:pm-turn-1 >> id:pm-stop");
     await app.press("id:pm-latest");
     await app.waitFor("id:pm-turn-3");
     await app.press("id:pm-stop");
@@ -387,17 +407,15 @@ describe("Desktop direction board", () => {
     expect(app.texts().join("\n")).toContain("Queued");
   });
 
-  test("shows only current logical mailbox route and exact identity mismatch", async () => {
+  test("names the mailbox only when it belongs to another repository", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:pm-mailbox-route");
-    expect(app.texts("id:pm-mailbox-route").join("\n")).toContain("Logical PM mailbox active.");
+    await app.waitFor("id:pm-input");
+    expect(app.shows("id:pm-mailbox-route")).toBe(false);
     await app.press("id:fixture-identity-mismatch");
-    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox belongs to a different repository binding."));
-    const old=app.texts("id:pm-mailbox-route").join("\n");
-    expect(old).not.toContain("Old records:");
+    await app.waitFor("id:pm-mailbox-route");
+    expect(app.texts("id:pm-mailbox-route").join("\n")).toBe("Logical PM mailbox belongs to a different repository binding.");
     await app.press("id:fixture-new-mail");
-    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox not activated yet."));
-    expect(app.texts("id:pm-mailbox-route").join("\n")).not.toContain("Old records:");
+    await app.waitUntil(()=>!app.shows("id:pm-mailbox-route"));
   });
 
   test("shows retained verified evidence without an invented reply after conversation retirement", async () => {
@@ -408,7 +426,7 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-retired-conversation");
     const texts = app.texts("id:pm-turn-1").join("\n");
     expect(texts).toContain("Conversation text retired; verified evidence retained.");
-    expect(texts).toContain("Canonical evidence");
+    expect(app.texts("id:pm-turn-1 >> id:pm-result-41").join("\n")).toBe("Whiteboard");
     expect(texts).not.toContain("retired fixture");
   });
 
@@ -445,7 +463,6 @@ describe("Desktop direction board", () => {
     await app.type("id:pm-input", "permission");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-native-decision-allow_once");
-    expect(app.texts().join("\n")).toContain("Checked ");
     await app.type("id:pm-input", "unsent draft");
     await app.press("id:fixture-pm-offline");
     await app.press("id:pm-refresh");
@@ -606,9 +623,11 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitUntil(() => app.texts().join("\n").includes("An agent works on the pinned notes."));
     const shown = app.texts().join("\n");
-    expect(shown).toContain("Verified effects");
-    expect(shown).toContain("https://github.com/owner/repo/issues/7");
-    expect(shown).toContain("https://github.com/owner/repo/pull/12");
+    expect(app.texts("id:pm-result-7")).toEqual(["Issue#7"]);
+    expect(app.texts("id:pm-result-12")).toEqual(["Pull request#12"]);
+    await app.press("id:pm-result-12");
+    expect(app.openedUrls()).toEqual(["https://github.com/owner/repo/pull/12"]);
+    expect(shown).not.toContain("https://github.com");
     expect(app.shows("id:pm-brain-fallback")).toBe(true);
     expect(shown).toContain("Preferred Brain claude/haiku unavailable; used pi/fixture/model.");
   });

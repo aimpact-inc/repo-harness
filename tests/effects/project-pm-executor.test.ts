@@ -1,4 +1,4 @@
-import { PM_OWNER_LOCAL_MAINTENANCE } from '../../src/effects/operator/pm-turn-context';
+import { PM_OWNER_LOCAL_MAINTENANCE, PM_OWNER_SELECTED_DOCUMENTS } from '../../src/effects/operator/pm-turn-context';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
@@ -20,6 +20,7 @@ import { LEGACY_PM_RECOVERY_PROMPT, pmNoteRequestId, pmWorkRequestId, type PmNot
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { pmCheckEvidence } from '../../src/core/board/pm-work-observation';
 import type { PmWorkRecheck } from '../../src/effects/operator/pm-work-recheck';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
@@ -653,6 +654,7 @@ test.skipIf(process.platform === 'win32')('actual executor handles note provenan
       expect(brain.context).not.toContain('# The owner says');
       expect(brain.context).toContain('Ask two users.');
       expect(brain.system_prompt).not.toContain(PM_OWNER_LOCAL_MAINTENANCE);
+      expect(brain.system_prompt).not.toContain(PM_OWNER_SELECTED_DOCUMENTS);
       expect(brain.tools.some(each => each.name === 'dispatch_issue')).toBe(false);
       expect(brain.tools.some(each => each.name === 'merge_pull_request')).toBe(false);
       expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
@@ -1036,7 +1038,7 @@ test.skipIf(process.platform==='win32')('old exact recovery request settles with
   }finally{f.close();}
 });
 
-test.each([{committed:false,repair:false},{committed:true,repair:false},{committed:false,repair:true}])('local-only PM runs real persistent conversation without origin (%j)', async ({committed,repair}) => {
+test.each([{committed:false,repair:false,document:false},{committed:true,repair:false,document:false},{committed:false,repair:true,document:false},{committed:false,repair:false,document:true}])('local-only PM runs real persistent conversation without origin (%j)', async ({committed,repair,document}) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(),'rh-local-pm-turn-')));
   const env: NodeJS.ProcessEnv = {...process.env, HOME:home, USERPROFILE:home,
     GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
@@ -1073,10 +1075,19 @@ test.each([{committed:false,repair:false},{committed:true,repair:false},{committ
     const earlier=db.claimPmInput(scope,randomUUID())!;
     db.settlePmInput(scope,prior,earlier.attempt_id!,{state:'completed',reply:'Earlier local answer',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
     const request=randomUUID();
-    const text=repair?'Please diagnose and repair this local Repo Harness Environment check on the current machine.':'Discuss this local project';
+    const text=repair?'Please diagnose and repair this local Repo Harness Environment check on the current machine.':document?'Read the attached document and discuss its contents.':'Discuss this local project';
     const repairFile=join(home,'environment-fixture.json');
     if(repair)writeFileSync(repairFile,'{"status":"drift"}');
-    db.acceptPmInput(scope,request,canonicalize({text,quotes:[]}),at);
+    const selected=Buffer.from('Selected document A, not the later original.');
+    const attachmentId=randomUUID(),snapshotDir=join(repoHarnessHome(env),'mailbox','pm-attachments',attachmentId);
+    const original=join(home,'private-original.txt'),snapshot=join(snapshotDir,'file.txt');
+    const attachment={id:attachmentId,name:'selected.txt',bytes:selected.length,sha256:sha256Prefixed(selected)};
+    if(document){
+      mkdirSync(snapshotDir,{recursive:true});writeFileSync(original,selected);
+      writeFileSync(snapshot,readFileSync(original),{mode:0o400});
+      writeFileSync(original,'Changed source B');
+    }
+    db.acceptPmInput(scope,request,canonicalize({text,quotes:[],...(document?{attachments:[attachment]}:{})}),at);
     const row=db.claimPmInput(scope,randomUUID())!;
     let externalCalls=0, nativeCompletion=0, guideCalls=0;
     const unavailable=()=>{externalCalls++;throw new Error('external action unexpectedly called');};
@@ -1097,12 +1108,24 @@ test.each([{committed:false,repair:false},{committed:true,repair:false},{committ
         expect(brain.system_prompt).toContain(PM_OWNER_LOCAL_MAINTENANCE);
         expect(brain.tools.map(tool=>tool.name)).toEqual(['list_documents','read_document','read_guide','read_architecture','record_distillation']);
         expect(brain.before_submit?.()).toBe(true);
+        if(document){
+          expect(brain.system_prompt).toContain(PM_OWNER_SELECTED_DOCUMENTS);
+          expect(brain.context).toContain('Owner-selected local document snapshots');
+          const declared=JSON.parse(brain.context.split('Owner-selected local document snapshots (not the original mutable paths):\n')[1]!);
+          expect(declared).toEqual({name:attachment.name,path:snapshot,sha256:attachment.sha256});
+          expect(brain.context).not.toContain(original);
+          // The scripted native adapter reads the real exact snapshot named by the
+          // composed input, not the mutable source. The RH document tool stays committed-only.
+          expect(readFileSync(declared.path)).toEqual(selected);
+          expect(readFileSync(original,'utf8')).toBe('Changed source B');
+          expect(await call(brain,'read_document',{path:declared.path})).toMatchObject({isError:true});
+        }else expect(brain.system_prompt).not.toContain(PM_OWNER_SELECTED_DOCUMENTS);
         if(repair){expect(brain.env?.HOME).toBe(home);expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('drift');writeFileSync(repairFile,'{"status":"ready"}');expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('ready');}
         expect(await call(brain,'read_guide',{id:'feature-tree'})).toBe('Existing packaged guide');
         expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toMatchObject({isError:true});
-        const document=await call(brain,'read_document',{path:'docs/intent.md'});
-        if(committed)expect(document).toBe('# committed local intent\n');
-        else expect(document).toMatchObject({isError:true});
+        const committedDocument=await call(brain,'read_document',{path:'docs/intent.md'});
+        if(committed)expect(committedDocument).toBe('# committed local intent\n');
+        else expect(committedDocument).toMatchObject({isError:true});
         expect(await call(brain,'read_document',{path:'../outside.txt'})).toMatchObject({isError:true});
         expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
         return nativeDone;

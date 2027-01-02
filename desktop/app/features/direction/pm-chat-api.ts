@@ -1,3 +1,4 @@
+import { decodePmAttachments, type PmAttachment } from "@rh/core/board/pm-attachment";
 import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalDecision, type PmApprovalReceipt, type PmApprovalTarget } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
@@ -26,7 +27,7 @@ export interface PmChatPorts {
   readonly unknownStatus:(operationId:string,target:PmUnknownDispositionTarget)=>Promise<PmInputReceipt|null>;
   readonly decideApproval: (operationId: string, target: PmApprovalTarget) => Promise<OperatorWriteAnswer<PmApprovalReceipt>>;
   readonly requestId: () => string;
-  readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
+  readonly send: (requestId: string, text: string, quotes: readonly string[], attachments?: readonly PmAttachment[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
   readonly stop: (operationId: string, target: PmStopTarget) => Promise<OperatorWriteAnswer<PmInputReceipt>>;
   readonly changeGoal: (before: string, goal: string) => Promise<OperatorWriteAnswer<WhiteboardGoalV1>>;
 }
@@ -37,7 +38,7 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
     read: async (before, abort, pending) => {
       // The native token stays in Rust. This read is not a write admission and carries no request UUID.
       if (abort.aborted) return null;
-      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({include_approvals:true,...(before===null?{}:{before_seq:before}),...(pending?{pending:{request_id:pending.id,text:pending.text,quotes:pending.quotes}}:{})}));
+      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({include_approvals:true,...(before===null?{}:{before_seq:before}),...(pending?{pending:{request_id:pending.id,text:pending.text,quotes:pending.quotes,...(pending.attachments?{attachments:pending.attachments}:{})}}:{})}));
       if(reply.status!==200||abort.aborted)return null;
       const raw=JSON.parse(reply.body);
       if(typeof raw!=='object'||raw===null||Object.keys(raw).sort().join()!==(pending?'approvals,pending_receipt,thread':'approvals,thread'))return null;
@@ -66,7 +67,7 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
       return receipt;
     },operationId),
     requestId: () => OperatorHost.randomUuid(),
-    send: (requestId, text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted, requestId),
+    send: (requestId, text, quotes, attachments) => postDecodedWrite(`${path}/messages`, { text, quotes, ...(attachments?.length?{attachments}:{}) }, decodePmChatAccepted, requestId),
     stop: (operationId, target) => postDecodedWrite(`${path}/abort`, { ...target }, raw => {
       const receipt = decodePmInputReceipt(raw);
       if (!receipt || !matchesPmStopTarget(receipt, target) || receipt.stop_requested_at === null) throw new Error('pm_stop_unverified');
@@ -95,12 +96,13 @@ export interface GoalDraft {
 
 export interface PmChat {
   readonly repositoryId: string | null;
+  /** The local service that this conversation belongs to. */
+  readonly origin: string | null;
   /** The last conversation that was read. */
   readonly view: Accessor<PmThreadView | null>;
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
   readonly approvalsUnread: Accessor<boolean>;
   /** Time the most recent fresh display observation arrived; null when unavailable. */
-  readonly observedAt: Accessor<number | null>;
   readonly refresh: () => void;
   readonly pendingApproval: Accessor<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>;
   readonly decideApproval: (receipt:PmApprovalReceipt,decision:PmApprovalDecision)=>Promise<boolean>;
@@ -108,6 +110,9 @@ export interface PmChat {
   readonly pending: Accessor<PendingAdmission | null>;
   readonly unread: Accessor<boolean>;
   readonly draft: Accessor<string>;
+  readonly attachments: Accessor<readonly PmAttachment[]>;
+  readonly setAttachments: (files:readonly PmAttachment[])=>boolean;
+  readonly message: ()=>string;
   /** The entries that the next message points at. */
   readonly quotes: Accessor<readonly string[]>;
   /** A local HTTP request or goal write is on its way, not a running PM attempt. */
@@ -141,7 +146,7 @@ export interface PmChat {
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
-const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null; readonly disposition:PendingDisposition|null }>();
+const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly attachments: readonly PmAttachment[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null; readonly disposition:PendingDisposition|null }>();
 
 const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => {
   const result = receipt.settlement;
@@ -150,7 +155,7 @@ const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => 
   return [];
 });
 
-export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null): PmChat {
+export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void, repositoryId: string | null = null, origin: string | null = null): PmChat {
   const kept = drafts.get(key);
   const view = signal<PmThreadView | null>(null);
   const before = signal<number | null>(null);
@@ -159,12 +164,13 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const unread = signal(false);
   const approvals = signal<readonly PmApprovalReceipt[]>([]);
   const approvalsUnread = signal(true);
-  const observedAt = signal<number | null>(null);
   let poll: PmDisplayPoll | null = null;
   let hasObservation = false;
   const pendingApproval=signal<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>({});
   const clearApproval=(relayId:string)=>{const next={...untracked(()=>pendingApproval())};delete next[relayId];pendingApproval.set(next);};
   const draft = signal(kept?.draft ?? "");
+  const attachments=signal<readonly PmAttachment[]>(kept?.attachments??[]);
+  const message=()=>pmChatText(draft())+(attachments().length?`${draft().trim()?"\n\n":""}Attachments: ${attachments().map(file=>JSON.stringify(file.name)).join(", ")}`:"");
   const quotes = signal<readonly string[]>(kept?.quotes ?? []);
   const goalDraft = signal<GoalDraft | null>(kept?.goal ?? null);
   const goalFollowUp = signal<boolean | null>(kept?.goalFollowUp ?? null);
@@ -176,11 +182,11 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const stopIds = new Map<string, string>();
   let failedStop: PmStopTarget | null = null;
 
-  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
+  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), attachments: attachments(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
   const acknowledge = () => {
     const preserve=pending()?.preserveDraft===true;
     pending.set(null);
-    if(!preserve){draft.set("");quotes.set([]);}
+    if(!preserve){draft.set("");quotes.set([]);attachments.set([]);}
     failure.set(null);
   };
 
@@ -205,7 +211,6 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
         for(const receipt of requests)if(receipt.state!=='pending')clearApproval(receipt.relay_id);
       } else approvals.set([]);
       if (next === null || JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
-      observedAt.set(next === null ? null : Date.now());
       const stop = failedStop;
       if (stop !== null && next !== null) {
         const receipts = [...next.entries.map(row => row.receipt), ...(next.first_unresolved === null ? [] : [next.first_unresolved])];
@@ -272,15 +277,15 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       if(repair!==undefined && request!==null)return false;
       if (request === null) {
         if (untracked(() => unread() || view() === null)) return false;
-        const text = pmChatText(repair??untracked(() => draft()));
+        const text = repair===undefined?untracked(message):pmChatText(repair);
         if (text === "" || pmChatTooLong(text)) return false;
-        try { request = { id: ports.requestId(), text, quotes: repair===undefined?[...untracked(() => quotes())]:[], ...(repair===undefined?{}:{preserveDraft:true as const}) }; }
+        try { request = { id: ports.requestId(), text, quotes: repair===undefined?[...untracked(() => quotes())]:[], ...(repair!==undefined?{preserveDraft:true as const}:untracked(()=>attachments().length)?{attachments:[...untracked(attachments)]}:{}) }; }
         catch { failure.set({ state: "unreachable" }); return false; }
         set(() => pending.set(request));
       }
       const own = request;
       return write(async () => {
-        const answer = await ports.send(own.id, own.text, own.quotes);
+        const answer = await ports.send(own.id, own.text, own.quotes, own.attachments);
         return answer.state === "ok" && answer.value.turn_id !== own.id ? { state: "unreadable" } as const : answer;
       }, () => {
         if (untracked(() => pending()?.id) === own.id) acknowledge();
@@ -293,10 +298,14 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    repositoryId, view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    repositoryId, origin, view, approvals, approvalsUnread, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, attachments, message, busy, failure, goalDraft, goalFollowUp,
+    setAttachments: files=>{
+      if(ended||untracked(()=>pending()||busy()))return false;
+      try{const validated=decodePmAttachments(files);set(()=>attachments.set(validated));return true;}catch{return false;}
+    },
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     offerDraft: (text) => {
-      if (ended || !text.trim() || untracked(() => pending() || busy() || draft().trim() || quotes().length || goalDraft() || pendingDisposition())) return false;
+      if (ended || !text.trim() || untracked(() => pending() || busy() || draft().trim() || quotes().length || attachments().length || goalDraft() || pendingDisposition())) return false;
       set(() => draft.set(text));
       return true;
     },

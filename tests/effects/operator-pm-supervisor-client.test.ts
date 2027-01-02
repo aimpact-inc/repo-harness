@@ -26,7 +26,7 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
         calls.push({ ...request });
         if (request.registration_id !== 'repo_abc') return { ok: false, error: 'pm_project_unverified' };
         if (request.op === 'pm_input_accept') {
-          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z');
+          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[], ...(request.attachments===undefined?{}:{attachments:request.attachments}) }), '2027-01-01T00:00:00Z');
           return { ok: false, error: 'mailbox_client_timeout' }; // actual store committed; transport lost the receipt
         }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string | undefined) };
@@ -39,13 +39,14 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
       get store(): never { throw new Error('old direct board path must not run'); },
     });
     const route = routes.find(each => each.id === 'pm_chat_messages')!;
-    const message = { text: 'owner request', quotes: [] };
+    const message = { text: 'owner request', quotes: [], attachments:[{id:randomUUID(),name:'selected.pdf',bytes:10,sha256:'sha256:'+'d'.repeat(64)}] };
     const operation = route.decode(message, ['repo_abc']);
     const id = randomUUID();
     const first = await runOperatorWrite(id, operation, env);
     expect(first.status).toBe(409);
     expect((await runOperatorWrite(id, route.decode({ text: 'different', quotes: [] }, ['repo_abc']), env)).status).toBe(409);
     expect(calls.map(x => x.op)).toEqual(['pm_input_accept']);
+    expect(calls[0]!.attachments).toEqual(message.attachments);
     const resolved = await runOperatorWrite(id, operation, env);
     expect(resolved).toMatchObject({ status: 202, body: { turn_id: id } });
     expect(await runOperatorWrite(id, operation, env)).toEqual(resolved);
