@@ -118,6 +118,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_SKIP_INSTALL: '1' # The same job already completed the pinned install.
         run: bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"
       # A dependency upgrade must prove the actually published package once, not rewrite a historical receipt.
       - name: Published ArchContext integration evidence
@@ -143,6 +144,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_SKIP_INSTALL: '1' # The same job already completed the pinned install.
         run: bash scripts/check-ci.sh contracts --base "$BASE_SHA"
 
   # Platform jobs run in the daily run only. For one PR head, dispatch probe.yml.
