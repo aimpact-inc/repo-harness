@@ -15,7 +15,6 @@ const LIFECYCLE_COMMANDS: readonly {
 }[] = [
   { name: 'start', helper: 'contract-worktree', leading: ['start'], environment: 'both', description: 'Start an isolated worktree for an open issue' },
   { name: 'cleanup', helper: 'contract-worktree', leading: ['cleanup'], environment: 'both', description: 'Remove a merged contract worktree, its branch and its metadata' },
-  { name: 'notify-merged', helper: 'contract-worktree', leading: ['notify-merged'], environment: 'local', description: 'Tell the owner terminal that its worktree branch merged' },
   { name: 'sweep', helper: 'contract-worktree', leading: ['sweep'], environment: 'both', description: 'Remove the merged, clean and unowned managed worktrees' },
   { name: 'status', helper: 'contract-worktree', leading: ['status'], environment: 'both', description: 'Print whether this checkout is a linked worktree, with its branch and root' },
   { name: 'runtime', helper: 'contract-worktree-runtime', leading: [], environment: 'local', description: 'Bind task worktrees to Herdr and close recorded runtime before checkout cleanup' },

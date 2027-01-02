@@ -1,9 +1,9 @@
 import { Scroll, Text, View, type JSX } from "nsh";
 import { seatRuntimeForAgent } from "@rh/core/operator/pm-default-brain";
-import type { SeatRuntime } from "@rh/core/board/seats-settings";
 import type { FactoryArtName } from "../../theme/factory-art";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { TYPE } from "../../theme/tokens";
+import { LOOK } from "../../components/WorkerTile";
 import { t } from "../../i18n";
 import { agentOf } from "../board/factory-agents";
 import { PixelArt } from "../board/PixelArt";
@@ -41,12 +41,10 @@ export function PmWelcome(props: {
   );
 }
 
-const ART: Readonly<Record<SeatRuntime, FactoryArtName>> = { claude: "claude", codex: "codex", pi: "pi", agy: "cat" };
-
 /** The picture of an agent, or null for one that the cast does not have. */
 export const agentArt = (harness: string): FactoryArtName | null => {
   const seat = seatRuntimeForAgent(harness);
-  return seat === null ? agentOf(harness)?.art ?? null : ART[seat];
+  return seat === null ? agentOf(harness)?.art ?? null : LOOK[seat].art;
 };
 
 export const agentName = (harness: string): string => {

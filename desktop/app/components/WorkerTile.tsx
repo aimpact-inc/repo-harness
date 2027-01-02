@@ -1,41 +1,33 @@
-import { Text, View } from "nsh";
+import { View } from "nsh";
+import { PixelArt, type ArtCrop } from "../features/board/PixelArt";
 import type { WorkerFamily } from "../features/home/home-view";
+import type { FactoryArtName } from "../theme/factory-art";
 
-const LETTER: Readonly<Record<WorkerFamily, string>> = { claude: "C", codex: "Cx", pi: "Pi", agy: "ag" };
-
-// Family colour marks identity, never state, so no family takes the red of an error.
-const TINT: Readonly<Record<WorkerFamily, string>> = {
-  claude: "bg-warning-tint",
-  codex: "bg-info-tint",
-  pi: "bg-secondary",
-  agy: "bg-recessed",
+/** The character of each agent, and its face for a small tile. */
+export const LOOK: Readonly<Record<WorkerFamily, { readonly art: FactoryArtName; readonly face: ArtCrop }>> = {
+  claude: { art: "claude", face: [0, 2, 24, 24] },
+  codex: { art: "codex", face: [1, 0, 24, 24] },
+  pi: { art: "pi", face: [2, 1, 24, 24] },
+  agy: { art: "cat", face: [2, 1, 24, 24] },
 };
 
-const INK: Readonly<Record<WorkerFamily, string>> = {
-  claude: "text-warning-text",
-  codex: "text-info-text",
-  pi: "text-secondary-foreground",
-  agy: "text-muted-foreground",
-};
-
-const BOX = { xs: "size-5 rounded-sm", sm: "size-7 rounded-md", md: "size-9 rounded-lg" } as const;
-
-/** A worker's letter tile. A running worker gets a green ring. */
+/** A worker as its character of the factory. A running worker gets a green ring. Each cell is 1pt, so nothing is blurred. */
 export function WorkerTile(props: {
   readonly family: WorkerFamily;
   readonly label: string;
   readonly running?: boolean;
-  readonly size?: "xs" | "sm" | "md";
+  /** `xs`: the face alone, for a row of one line. */
+  readonly size?: "xs" | "sm";
 }) {
-  const box = () => BOX[props.size ?? "sm"];
+  const small = () => props.size === "xs";
   const ring = () => (props.running ? "border-2 border-success" : "border border-hairline");
   return (
     <View
       accessible
       accessibilityLabel={props.label}
-      class={`items-center justify-center ${box()} ${ring()} ${TINT[props.family]}`}
+      class={`shrink-0 items-center justify-center overflow-hidden ${small() ? "size-6" : `size-9 rounded-lg bg-recessed ${ring()}`}`}
     >
-      <Text class={`text-xs font-semibold font-mono ${INK[props.family]}`}>{LETTER[props.family]}</Text>
+      <PixelArt name={LOOK[props.family].art} crop={small() ? LOOK[props.family].face : undefined} />
     </View>
   );
 }
