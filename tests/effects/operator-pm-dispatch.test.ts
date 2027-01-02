@@ -232,6 +232,7 @@ test('PM reads the actual committed model index and one capability through the e
   expect(detail.text).not.toContain(own); expect(detail.text).not.toContain(foreign);
   expect((await direct.call('read_architecture',{capability_id:'capability.other.private'})).isError).toBe(true);
   expect((await direct.call('read_architecture',{capability_id:'../other'})).text).toContain('invalid_input');
+  expect((await direct.call('read_architecture_drift',{finding_id:'not-a-finding',packet_digest:'sha256:bad',repository_id:repoHarnessRepoIdFor(foreign)})).text).toContain('invalid_input');
   expect(direct.actions).toEqual([]);
 });
 

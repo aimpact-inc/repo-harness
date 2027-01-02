@@ -173,35 +173,6 @@ export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   AGY_HELIUM_ENTRY,
 ]);
 
-const OPENAI_CODEX_TARGET_LABELS = Object.freeze({
-  astra: 'GPT-6.3 Astra',
-});
-
-export interface AgentTargetOverride {
-  readonly model: string;
-  readonly effort: string;
-  readonly targetDescription: string;
-}
-
-function codexTargetOverride(id: keyof typeof OPENAI_CODEX_TARGET_LABELS, effort: string): AgentTargetOverride {
-  const native = resolveCatalogRoute(id, 'native');
-  if (native === null || native.runtime !== 'codex') throw new Error(`Missing native codex route for ${id}`);
-  return Object.freeze({
-    model: native.model,
-    effort,
-    targetDescription: `${OPENAI_CODEX_TARGET_LABELS[id]} at ${effort} reasoning`,
-  });
-}
-
-// Per-agent Codex target overrides — the only model/effort remaps in the fleet.
-// Every role carries an explicit target so Codex model/effort never drift with
-// the Claude-side family default.
-export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTargetOverride>> = Object.freeze({
-  explorer: codexTargetOverride('astra', 'medium'),
-  'deep-reasoner': codexTargetOverride('astra', 'high'),
-  'harness-evaluator': codexTargetOverride('astra', 'medium'),
-});
-
 /** Each runtime and model id that the catalog can launch. */
 export function catalogRoutes(): readonly SeatModelEntryV1[] {
   return Object.values(MODEL_CATALOG).flatMap(entry => [entry.native, entry['google-ai-ultra'], entry.magpie])

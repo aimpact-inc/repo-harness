@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan. scaffold: stack = rh run init-project runs the official create command of the stack; structure = it writes the harness structure only and does not install the stack.",
+  "$comment": "Canonical stack-family mapping for repo-harness. A-F, L and M are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan. scaffold: stack = rh run init-project runs the official create command of the stack; structure = it writes the harness structure only and does not install the stack.",
   "planTiers": {
-    "core": ["A", "B", "C", "D", "E", "F"],
+    "core": ["A", "B", "C", "D", "E", "M", "F", "L"],
     "presets": ["G", "H", "I", "J"],
     "custom": ["K"]
   },
@@ -147,9 +147,41 @@
         "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono 5 APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` 2 + Worker assets + `cf deploy` |\n| CLI | Cloudflare CLI `cf` (`cf init`, `cf dev`, `cf deploy`, `cloudflare.config.ts`); `cf migrate` for Wrangler projects |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
       }
     },
+    "M": {
+      "name": "NSGo personal multi-platform app",
+      "stack": "Go + NSGo UI; Go or Hono API when needed",
+      "tier": "core",
+      "scaffold": "stack",
+      "cloudflareNative": false,
+      "webappRenderingDefaults": {
+        "defaultModel": "none",
+        "recommendedModels": [
+          "none"
+        ]
+      },
+      "aiNativeOverlayDefaults": {
+        "defaultProfile": "none",
+        "recommendedProfiles": [
+          "chat-agent",
+          "voice-agent"
+        ]
+      },
+      "defaultHarnessProfiles": {
+        "orchestration": "shared-long-running-harness",
+        "evaluation": "command-qa",
+        "handoff": "artifact-aware",
+        "recovery": "hybrid",
+        "state": "file-backed"
+      },
+      "defaultLsp": "gopls-lsp",
+      "defaultTemplateVariables": {
+        "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsgo-app.txt",
+        "TECH_STACK_TABLE": "| App | NSGo + Go for personal cross-platform products |\\n| Targets | Desktop, mobile and web; HarmonyOS and mini-program targets experimental, verify the actual target |\\n| Backend | Local/standalone Go service or Hono for cloud/serverless API when needed, not mandatory both |\\n| Toolchain | nsgo.yaml, go.mod, project-pinned Go tool; nsgo doctor/build and go tool nsgo check/test |\\n| Fit | Prefer when a single maintainer needs multiple app targets or mini-program exploration; no real-device guarantee |"
+      }
+    },
     "F": {
-      "name": "NSH native app",
-      "stack": "NSH (Rust core + TSX UI) for desktop and mobile",
+      "name": "NSH + TSX native app",
+      "stack": "NSH (Rust core + TSX UI) for flexible native interfaces (mixed or TSX-only)",
       "tier": "core",
       "scaffold": "stack",
       "cloudflareNative": false,
@@ -171,7 +203,39 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-app.txt",
-        "TECH_STACK_TABLE": "| Native app | NSH 0.12 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+        "TECH_STACK_TABLE": "| Native app | NSH 0.12 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` and compatible shared crates (nsh-design/fin-ui/gen-ui) |\\n| OTA | Signed static TSX bundles only against the matching installed native shell; native changes require rebuilt binary |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | Prefer Plan M for multi-target personal products; mini-program targets are experimental |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+      }
+    },
+    "L": {
+      "name": "NSH pure Rust native app",
+      "stack": "NSH + Rust UI for a performance-focused, narrow runtime",
+      "tier": "core",
+      "scaffold": "stack",
+      "cloudflareNative": false,
+      "webappRenderingDefaults": {
+        "defaultModel": "none",
+        "recommendedModels": [
+          "none"
+        ]
+      },
+      "aiNativeOverlayDefaults": {
+        "defaultProfile": "none",
+        "recommendedProfiles": [
+          "chat-agent",
+          "voice-agent"
+        ]
+      },
+      "defaultHarnessProfiles": {
+        "orchestration": "shared-long-running-harness",
+        "evaluation": "nsh-test",
+        "handoff": "artifact-aware",
+        "recovery": "hybrid",
+        "state": "file-backed"
+      },
+      "defaultLsp": "rust-analyzer-lsp",
+      "defaultTemplateVariables": {
+        "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-rust-app.txt",
+        "TECH_STACK_TABLE": "| Native app | NSH 0.12, Rust root and native controls; no QuickJS when no TSX is linked |\\n| Toolchain | `nsh init --template rust`, `nsh run`, `nsh test`, `nsh package --target <platform>`; pin NSH and Cargo toolchain |\\n| Native UI | Rust components registered with `native_module`; reuse compatible nsh-design/fin-ui/gen-ui crates selectively |\\n| Delivery | Rebuild the binary for native code changes; binary delta only with an explicit compatible updater |\\n| Fit | Stable, narrow native tools; measure latency, memory and package size on actual targets |"
       }
     },
     "G": {
@@ -301,7 +365,7 @@
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Stack | Custom composition of A-J families |\\n| Constraints | Defined during guided Q&A |"
+        "TECH_STACK_TABLE": "| Stack | Custom composition of catalog families |\\n| Constraints | Defined during guided Q&A |"
       }
     }
   }

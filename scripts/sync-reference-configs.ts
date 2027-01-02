@@ -94,21 +94,21 @@ function quoted(values: readonly string[]): string {
 
 function hazardTable(list: ReviewHazardsV1): string {
   return [
-    "The board rule R3 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.",
+    "Path-visible hazard evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.",
     "",
-    "| Hazard | Paths that R3 reads |",
+    "| Hazard | Path evidence |",
     "| --- | --- |",
     ...list.hazards.map((hazard) => `| ${hazard.text} | ${pathCell(hazard)} |`),
     "",
-    `R3 and the tier skip a \`${list.allowed_edits.hazard}\` hit on a modified file that matches ${quoted(list.allowed_edits.paths)} when every YAML key that the diff changes is on or under ${quoted(list.allowed_edits.keys)} (\`*\` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.`,
+    `Risk classification skips a \`${list.allowed_edits.hazard}\` hit on a modified file that matches ${quoted(list.allowed_edits.paths)} when every YAML key that the diff changes is on or under ${quoted(list.allowed_edits.keys)} (\`*\` matches one key or list index). The board reads the file at the merge base and the head commit. A cleared edit is at least Medium. An added, removed or renamed file, another changed key, and a failed read or parse stay High.`,
   ].join("\n");
 }
 
 function highListTable(list: ReviewHighListV1): string {
   return [
-    "The board rule R5 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.",
+    "Path-visible High evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.",
     "",
-    "| High signal | Paths that R5 reads |",
+    "| High signal | Path evidence |",
     "| --- | --- |",
     ...list.signals.map((signal) => `| ${signal.text} | ${pathCell(signal)} |`),
   ].join("\n");

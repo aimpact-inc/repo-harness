@@ -59,7 +59,7 @@ function jsonl(...rows: unknown[]): string {
 /** The program that the seat launcher runs after its env prefix. */
 function launchedProgram(runtime: 'claude' | 'codex' | 'pi' | 'agy'): string {
   const { argv } = buildSeatLaunch('worker-astra-medium', { runtime, model: runtime === 'agy' ? 'gemini-4-neon-high' : null, advisor_model: null,
-    effort: null, tools: ['edit', 'gh', 'net', 'read', 'shell'], fleet: [] }, 'seats', [],
+    effort: null, tools: ['edit', 'gh', 'net', 'read', 'shell'] }, 'seats',
   { repositoryId: '42', agy: { executable: '/usr/local/bin/agy', cwd: '/' } });
   let index = 1;
   while (argv[index] === '-u') index += 2;

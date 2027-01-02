@@ -4,7 +4,7 @@ import { Window } from "nsh/desktop";
 import type { ToolTab, WorkspaceLocation } from "../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
-import type { SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupSnapshotV4 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, currentSeatsConfig, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
@@ -35,8 +35,8 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   },
 ];
 
-const SAMPLE_SETUP: SetupSnapshotV3 = {
-  projection_version: "repo-harness.setup.v3",
+const SAMPLE_SETUP: SetupSnapshotV4 = {
+  projection_version: "repo-harness.setup.v4",
   status: "ready",
   reason: null,
   collected_at: "2026-12-04T10:00:00.000Z",
@@ -141,15 +141,7 @@ const SAMPLE_SETUP: SetupSnapshotV3 = {
     },
   ],
   hook_usage: null,
-  fleet: [
-    {
-      name: "explorer",
-      description: "Read-only codebase survey",
-      model: "haiku",
-      effort: "high",
-      hosts: { claude: "installed", codex: "installed", pi: "installed", antigravity: null },
-    },
-  ],
+
 };
 
 const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
@@ -186,7 +178,6 @@ const ALL_SEAT_RANGES = Object.fromEntries(
     id,
     {
       models: [{ runtime: "claude" as const, model: "opus" }],
-      fleet: ["explorer"],
       tools: ["read" as const, "edit" as const, "shell" as const],
     },
   ]),
@@ -195,7 +186,7 @@ const ALL_SEAT_RANGES = Object.fromEntries(
 const SAMPLE_SEATS: SeatsConfigV1 = {
   ...DEFAULT_SEATS_CONFIG,
   // Historic hidden control used a now-disabled host; only the current worker should block save.
-  orchestrator: { runtime: "agy", model: "gemini-4-neon-high", effort: null, advisor_model: null, fleet: [], tools: ["gh", "mcp", "net", "read", "shell", "tasks"] },
+  orchestrator: { runtime: "agy", model: "gemini-4-neon-high", effort: null, advisor_model: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] },
   workers: {
     "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
     "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
@@ -216,18 +207,16 @@ const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
   defaults: currentSeatsConfig(DEFAULT_SEATS_CONFIG),
   ranges: {
     runtimes: [
-      { id: "claude", enabled: true, effort: true, fleet: true },
-      { id: "codex", enabled: true, effort: true, fleet: true },
-      { id: "pi", enabled: false, effort: false, fleet: true },
-      { id: "agy", enabled: false, effort: false, fleet: false },
+      { id: "claude", enabled: true, effort: true },
+      { id: "codex", enabled: true, effort: true },
+      { id: "pi", enabled: false, effort: false },
+      { id: "agy", enabled: false, effort: false },
     ],
     efforts: ["low", "medium", "high"],
     agy_models: null,
-    roles: [{ name: "explorer", writable: false }],
     seats: ALL_SEAT_RANGES,
     worker: {
       models: [{ runtime: "claude" as const, model: "opus" }],
-      fleet: ["explorer"],
       tools: ["read", "edit", "shell"],
     },
   },

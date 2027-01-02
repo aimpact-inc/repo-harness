@@ -36,6 +36,11 @@ impl OperatorHost {
         server::start_host().await
     }
 
+    /// Repairs the recognized old RH installation with the bundled CLI and reconnects.
+    pub async fn repair_installation() -> HostStatus {
+        server::repair_installation().await
+    }
+
     /// Gracefully stops the managed `rh operator serve` process.
     pub fn stop() {
         server::stop_host();

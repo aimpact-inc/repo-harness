@@ -1,7 +1,6 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { dlopen, ptr } from 'bun:ffi';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
-import type { CapacityHerdrObservationInput } from '../../core/board/seats-dispatch/capacity';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {
   HERDR_APP_LABEL,
@@ -15,7 +14,6 @@ import {
   hcList,
   hcListTerminals,
   hcRead,
-  hcReadCapacityObservation,
   hcReadLiveChildParents,
   hcRm,
   hcTimeoutMs,
@@ -23,7 +21,6 @@ import {
   type HcTerminal,
   type HerdrCoreOptions,
 } from './herdr-core';
-import { herdrAppList } from './herdr-app';
 
 const SHELL_NAMES: ReadonlySet<string> = new Set([
   'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
@@ -74,34 +71,6 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
     throw error;
   }
-}
-
-/**
- * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
- * Reads only machine connection state and live repo-harness worker seat labels/status words;
- * never reads terminal text (`hc read`), `status.msg`, `cwd`, `argv`, or `space.folder`.
- * Returns `null` when `hc` is unavailable.
- */
-export function readCapacityHerdrObservation(
-  options: HerdrCoreOptions = {},
-  allowedMachineAliases: readonly string[] = [],
-): CapacityHerdrObservationInput | null {
-  const allowedMachines = new Set(allowedMachineAliases);
-  return hcReadCapacityObservation(options, allowedMachineAliases, () => {
-    const spaceNamesById = new Map<string, string>();
-    try {
-      for (const space of herdrAppList(options).spaces) {
-        if (space.machine === null) {
-          spaceNamesById.set(`/${space.id}`, space.name);
-        } else if (allowedMachines.has(space.machine) && space.id.startsWith(`${space.machine}/`)) {
-          spaceNamesById.set(space.id, space.name);
-        }
-      }
-    } catch (error) {
-      if (!(error instanceof HerdrCoreError)) throw error;
-    }
-    return spaceNamesById;
-  });
 }
 
 interface ProcessParent { readonly pid: number; readonly ppid: number }

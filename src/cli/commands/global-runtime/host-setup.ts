@@ -8,8 +8,8 @@ import type { InstallTargetSpec } from "../install";
 import { gitChildEnv } from "../../../effects/git/runner";
 import type { InstallProfile } from "../../../effects/host-config/install-state";
 import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
-import { discoverWindowsProtectedHelperContract, resolvePlatformBashBin, resolveProtectedHelperPlatform, writeWindowsProtectedHelperContract } from "../../../effects/runtime/protected-helper-platform";
-import { runProcess, withStepName } from './shared';
+import { discoverWindowsProtectedHelperContract, resolveProtectedHelperPlatform, writeWindowsProtectedHelperContract } from "../../../effects/runtime/protected-helper-platform";
+import { runProcess } from './shared';
 import type { GlobalRuntimeStep } from './types';
 
 export function syncRuntimeSkill(
@@ -37,7 +37,6 @@ export function syncRuntimeSkill(
   } catch (error) { return { step: 'sync repo-harness skill runtime', status: 'failed', detail: (error as Error).message }; }
 }
 
-const AGENT_FLEET_STEP = 'install agent fleet';
 export const GLOBAL_RULES_REFRESH_STEP = 'refresh global working rules';
 
 export const RUNTIME_IGNORE_RULES_STEP = 'write runtime ignore rules';
@@ -53,28 +52,6 @@ export function writeRuntimeIgnoreRules(env: NodeJS.ProcessEnv, updateMode: bool
   return updateMode ? [step, { step: RETIRE_USER_EXCLUDES_STEP, ...retireUserExcludesBlock(env, repositories) }] : [step];
 }
 
-export function installAgentFleet(sourceRoot: string, bunExecutable: string, env: NodeJS.ProcessEnv, transaction?: string): GlobalRuntimeStep {
-  const script = join(sourceRoot, 'scripts', 'install-agent-fleet.sh');
-  if (!existsSync(script)) {
-    return { step: AGENT_FLEET_STEP, status: 'failed', detail: `script not found: ${script}` };
-  }
-  let bashBin: string;
-  try {
-    bashBin = resolvePlatformBashBin();
-  } catch (error) {
-    return { step: AGENT_FLEET_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
-  }
-  const run = runProcess(bashBin, [script], sourceRoot, { ...env, REPO_HARNESS_BUN_BIN: bunExecutable, REPO_HARNESS_RUNTIME_TRANSACTION: transaction });
-  if (run.status === 'failed') {
-    const stderrLines = (run.stderr ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
-    const fleetLines = stderrLines.filter((line) => line.startsWith('[fleet] ')).map((line) => line.slice('[fleet] '.length));
-    const otherStderr = stderrLines.filter((line) => !line.startsWith('[fleet] ')).join('\n');
-    if (fleetLines.length > 0) {
-      return withStepName({ ...run, stderr: otherStderr || undefined }, AGENT_FLEET_STEP, fleetLines.join('; '));
-    }
-  }
-  return withStepName(run, AGENT_FLEET_STEP);
-}
 export function configureProtectedHelperPlatform(
   cwd: string,
   bunExecutable: string,

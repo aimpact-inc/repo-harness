@@ -3,4 +3,4 @@ id: relation.board.attention-inbox.effects-core
 kind: calls
 source: component.board.attention-inbox-effects
 target: component.board.attention-inbox-core
-intent: Plan attention notices, owner decisions and watcher actions from observed state.
+intent: Store and recover owner questions and their answer evidence from observed state.

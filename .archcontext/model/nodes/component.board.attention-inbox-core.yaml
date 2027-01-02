@@ -1,7 +1,7 @@
 schemaVersion: archcontext.node/v2
 id: component.board.attention-inbox-core
 kind: component
-name: Attention and Inbox (core)
+name: Owner Questions (core)
 status: active
 parent: capability.organization.board
 layer: core

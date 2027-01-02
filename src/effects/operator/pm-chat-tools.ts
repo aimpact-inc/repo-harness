@@ -25,6 +25,8 @@ import { runOperatorWrite } from './write-run';
 import { pmToolReference, pmToolTarget } from './pm-tool-audit';
 import { ARCHITECTURE_CAPABILITY_ID, ARCHITECTURE_FAILURES, decodeArchitectureModuleDetail, decodeArchitectureModuleIndex, type ArchitectureRequest } from '../../core/operator/architecture';
 import { readOperatorTaskProcess } from './supervised-read-process';
+import { decodeContractDriftPacket } from 'archctx-contracts';
+import { observedArchitectureFinding, projectPublicContractDrift } from '../../core/operator/architecture-steward';
 
 /**
  * The tools of one PM chat session. The PM reads the issues, the pull requests
@@ -406,9 +408,30 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
+  const readArchitectureDrift: HostTool = {
+    name: 'read_architecture_drift',
+    description: 'Read the current project architecture drift finding identified by its exact observed packet digest. A changed, missing or unevaluated finding is not authority to dispatch. No path or command input.',
+    inputSchema: toolInput({ finding_id: { type: 'string' }, packet_digest: { type: 'string' } }, ['finding_id', 'packet_digest']),
+    handler: async ({ finding_id, packet_digest }, { signal }) => {
+      if (typeof finding_id !== 'string' || !/^drift_[a-f0-9]{16}$/u.test(finding_id) ||
+          typeof packet_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(packet_digest)) return refuse('invalid_input');
+      const initialGithub = github();
+      if (initialGithub === null) return refuse('github_unknown');
+      const request: ArchitectureRequest = { kind:'architecture_drift', repository_id:context.repository_id, verify_green:false, expected_snapshot:null };
+      try {
+        const current = await readOperatorTaskProcess({ env:context.env, kind:'architecture', request, failures:ARCHITECTURE_FAILURES,
+          signal:AbortSignal.any([signal,AbortSignal.timeout(60_000)]), decode:value => projectPublicContractDrift(context.repository_id, decodeContractDriftPacket(value)) });
+        if (signal.aborted || github() !== initialGithub) return refuse('github_unknown');
+        const finding = observedArchitectureFinding(current, context.repository_id, finding_id, packet_digest);
+        if (!finding) return refuse('architecture_drift_changed', 'The observed finding is no longer present.');
+        return readable(answer({ source:'current_architecture_drift', repository_id:context.repository_id, packet_digest:current.packet_digest, base_sha:current.base_sha, head_sha:current.head_sha, provenance:current.provenance, finding }));
+      } catch { return refuse('architecture_unavailable', 'The current architecture drift could not be verified.'); }
+    },
+  };
+
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
     { ...readBoard, name: 'read_board' }, { ...readBbs, name: 'read_bbs' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
-    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' },
+    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' }, { ...readArchitectureDrift, name: 'read_architecture_drift' },
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
       acted: action => { reference(action.url); context.acted(action); },

@@ -1,8 +1,8 @@
 // Strict decoders for the two path lists of Review by risk: the change hazard
 // list (assets/review-hazards.v1.json) and the High list
 // (assets/review-high-list.v1.json). scripts/sync-reference-configs.ts renders
-// both lists in agentic-development-flow.md; the board rule R3 reads the
-// path-visible hazards and R5 the path-visible High signals. The package ships
+// both lists in agentic-development-flow.md; risk classification reads the
+// path-visible hazards and High signals. The package ships
 // both files, so downstream boards read the same lists. Exact keys; an entry
 // that a path cannot show has no paths. The hazard list also holds the one
 // workflow edit allowlist (#3187): a hit that the board proves on it does not count.

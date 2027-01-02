@@ -7,7 +7,7 @@ import { join, relative } from 'node:path';
 import { ROUTES } from '../../src/cli/hook/route-registry';
 import { projectSetupSnapshot, type SetupRawSkillRoot } from '../../src/core/setup/projection';
 import { decodeSetupSnapshot } from '../../src/core/setup/decode';
-import { groupOtherSkills, type SetupHost, type SetupSnapshotV3 } from '../../src/core/setup/types';
+import { groupOtherSkills, type SetupHost, type SetupSnapshotV4 } from '../../src/core/setup/types';
 import type { AgentRuntimeProbeV1 } from '../../src/core/board/seats-dispatch/agents-settings';
 import {
   AGENT_RUNTIME_PROBE_ARGV,
@@ -19,7 +19,7 @@ import {
   type SetupProcessResult,
   type SetupProcessRunner,
 } from '../../src/effects/setup/collector';
-import { SETUP_FLEET_SOURCE_DIR, readFleetRoles, readHostSkillRoots } from '../../src/cli/commands/setup-snapshot';
+import { readHostSkillRoots } from '../../src/cli/commands/setup-snapshot';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../src/cli/hook/event-telemetry';
 import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import { readHookUsage, readTailLines } from '../../src/effects/setup/hook-usage';
@@ -30,12 +30,12 @@ import { agyProbeEnvOverlay } from '../../src/effects/board/seats-catalog';
 import { agyCatalogScript } from '../helpers/agy-cli-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
 
-function snapshot(collectedAt: string, roots: readonly SetupRawSkillRoot[] = []): SetupSnapshotV3 {
+function snapshot(collectedAt: string, roots: readonly SetupRawSkillRoot[] = []): SetupSnapshotV4 {
   return projectSetupSnapshot({
     collected_at: collectedAt, setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
     checks: [{ id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' }],
     check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: roots.length ? new Map() : null, skill_roots: roots, native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
-    routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
+    routes: ROUTES, hook_usage: null,
   });
 }
 
@@ -396,25 +396,18 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
     }
   });
 
-  test('reads every packaged fleet role through the shared frontmatter parser', () => {
-    const roles = readFleetRoles(SETUP_FLEET_SOURCE_DIR);
-    expect(roles.map(role => role.name)).toEqual(['deep-reasoner', 'explorer', 'harness-evaluator']);
-    expect(roles.every(role => role.model !== undefined && role.effort !== undefined && role.description !== undefined)).toBe(true);
-  });
-
-  test('every real catalog summary and fleet frontmatter value survives projection and decode verbatim', () => {
+  test('every real catalog summary survives projection and decode verbatim', () => {
     const manifest = readFileSync(join(import.meta.dir, '../../assets/skill-commands/manifest.json'), 'utf8');
     const catalog = parseSkillSurfaceCatalog(manifest, { declared: true });
     if (catalog.status !== 'valid') throw new Error('packaged catalog invalid');
     const packages = catalog.catalog.packages;
-    const roles = readFleetRoles(SETUP_FLEET_SOURCE_DIR);
     const projected = decodeSetupSnapshot(projectSetupSnapshot({
       collected_at: '2026-10-10T00:00:00.000Z', setup_status: 'ok', summary: { ok: 0, warn: 0, fail: 0, na: 0, needs_agent: 0 },
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {},
       skill_rows: packages.map(pkg => ({ host: 'claude' as const, name: pkg.name, state: 'ok link' as const, ok: true })),
       skill_catalog: new Map(packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }])),
       skill_roots: [], native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
-      routes: ROUTES, fleet_roles: roles, fleet_hosts: null, hook_usage: null,
+      routes: ROUTES, hook_usage: null,
     }));
     expect(packages.length).toBeGreaterThan(0);
     const claudeOnly = new Set(["repo-harness-cloud-bridge", "repo-harness-herdr-portal", "repo-harness-orchestrator"]);
@@ -425,8 +418,6 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       return [pkg.name, pkg.summary, hosts];
     });
     expect(projected.skills.map(skill => [skill.name, skill.summary, skill.catalog_hosts])).toEqual(expectedSkills);
-    const expectedRoles: (string | null)[][] = roles.map(role => [role.name ?? null, role.description ?? null, role.model ?? null, role.effort ?? null]);
-    expect(projected.fleet.map(role => [role.name, role.description, role.model, role.effort])).toEqual(expectedRoles);
     expect(JSON.stringify(projected)).not.toContain('[configured]');
   });
 
@@ -499,7 +490,6 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       expect(outcome.snapshot.status).toBe('ready');
       expect(outcome.snapshot.hosts.map(host => [host.host, host.reported])).toEqual([['claude', true], ['codex', true], ['pi', true], ['antigravity', true]]);
       expect(outcome.snapshot.hosts.find(host => host.host === 'antigravity')).toMatchObject({ adapter_check: 'na', detected: false, cli_version: null });
-      expect(outcome.snapshot.fleet.map(role => role.name)).toEqual(['deep-reasoner', 'explorer', 'harness-evaluator']);
       expect(outcome.snapshot.hooks.flatMap(event => event.routes)).toHaveLength(ROUTES.length);
       expect(outcome.snapshot.skills.length).toBeGreaterThan(0);
       expect(outcome.snapshot.skill_roots).toEqual([
