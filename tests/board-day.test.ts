@@ -200,7 +200,7 @@ describe('rh board day', () => {
       commits: connection([commit(A, at(10), [run(117, 'SUCCESS', at(10), at(11))])]),
     });
     const mergedQueries: (readonly string[])[] = [];
-    expect((await read([pullWithFacts], { mergedPages: valid, onMergedQuery: args => mergedQueries.push(args) })).coverage).toEqual({
+    expect((await read([pullWithFacts], { launches: [], mergedPages: valid, onMergedQuery: args => mergedQueries.push(args) })).coverage).toEqual({
       status: 'measured', merged: 117, github_facts: 1, work_start: 0, complete: 0,
     });
     expect(mergedQueries.length).toBe(2);
@@ -218,6 +218,24 @@ describe('rh board day', () => {
     ]) {
       expect((await read([pullWithFacts], { mergedPages: invalid })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });
     }
+  });
+
+  test('an absent worker index has unknown coverage, not an observed empty index', async () => {
+    const done = pull(1, {
+      mergedAt: at(13), closedAt: at(13),
+      commits: connection([commit(A, at(10), [run(1, 'SUCCESS', at(10), at(11))])]),
+    });
+    const absent = await read([done], { merged: [1, [1]] });
+    expect(absent.coverage).toEqual({ status: 'measured', merged: 1, github_facts: 1, work_start: null, complete: null });
+    expect(absent.missing).toContainEqual({ source: 'writers', pull_request: null, reason: 'no_record' });
+    expect(absent.events.some(event => event.kind === 'merged')).toBe(true);
+    expect(absent.events.some(event => event.kind === 'work_started')).toBe(false);
+    const { decodeBoardDay } = await import('../src/core/operator/board-day');
+    expect(decodeBoardDay(JSON.parse(JSON.stringify(absent)))).toEqual(absent);
+
+    const empty = await read([done], { merged: [1, [1]], lifecycleText: '' });
+    expect(empty.coverage).toEqual({ status: 'measured', merged: 1, github_facts: 1, work_start: 0, complete: 0 });
+    expect(empty.missing).toContainEqual({ source: 'writers', pull_request: null, reason: 'no_record' });
   });
 
   test('an unreadable worker source preserves the independent GitHub facts and does not measure missing worker evidence as zero', async () => {

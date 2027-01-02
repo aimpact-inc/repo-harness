@@ -247,8 +247,8 @@ export interface BoardDayV1 {
 export function projectBoardDay(input: {
   readonly repository: string; readonly from: string; readonly to: string; readonly observed_at: string;
   readonly pulls: readonly DayPullRequestV1[]; readonly pulls_truncated: boolean; readonly launches: readonly DayLaunchV1[];
-  /** A failed local receipt read does not invalidate independent GitHub facts. */
-  readonly writers_unavailable?: boolean;
+  /** An absent or unreadable lifecycle index cannot measure writer coverage. Independent GitHub facts remain valid. */
+  readonly writer_source: 'observed' | 'missing' | 'unreadable';
   /** The pull requests of the separate search, or null when it was cut. */
   readonly merged: readonly number[] | null;
   readonly day_finished: boolean;
@@ -278,8 +278,8 @@ export function projectBoardDay(input: {
     if (input.merged.some(pr => !facts(pr) && (input.pulls_truncated || cut.has(pr)))) return { status: 'unmeasurable', reason: 'truncated' };
     return {
       status: 'measured', merged: input.merged.length, github_facts: input.merged.filter(facts).length,
-      work_start: input.writers_unavailable ? null : input.merged.filter(pr => has(pr, 'work_started')).length,
-      complete: input.writers_unavailable ? null : input.merged.filter(pr => facts(pr) && has(pr, 'work_started')).length,
+      work_start: input.writer_source !== 'observed' ? null : input.merged.filter(pr => has(pr, 'work_started')).length,
+      complete: input.writer_source !== 'observed' ? null : input.merged.filter(pr => facts(pr) && has(pr, 'work_started')).length,
     };
   };
   return {
@@ -289,7 +289,7 @@ export function projectBoardDay(input: {
     coverage: coverage(),
     missing: [
       { source: 'owner_waits', pull_request: null, reason: 'not_read' }, 
-      ...(input.writers_unavailable ? [{ source: 'writers', pull_request: null, reason: 'not_read' } as const]
+      ...(input.writer_source === 'unreadable' ? [{ source: 'writers', pull_request: null, reason: 'not_read' } as const]
         : events.some(event => event.kind === 'work_started') ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
       ...(input.pulls_truncated ? [{ source: 'pull_requests', pull_request: null, reason: 'truncated' } as const] : []),
       ...pulls.flatMap(pr => pr.truncated.map(source => ({ source, pull_request: pr.number, reason: 'truncated' } as const))),

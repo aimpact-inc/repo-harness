@@ -177,11 +177,15 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   // denominator that the coverage contract cannot use.
   const merged = finished ? await mergedNumbers(input, repository, from, to) : null;
   const launches: DayLaunchV1[] = [];
-  let events: IndexedEvent[] = [], writersUnavailable = false;
-  try { events = readLifecycleIndex(repositoryId, input.env ?? process.env) ?? []; }
+  let events: IndexedEvent[] = [], writerSource: 'observed' | 'missing' | 'unreadable' = 'observed';
+  try {
+    const recorded = readLifecycleIndex(repositoryId, input.env ?? process.env);
+    if (recorded === null) writerSource = 'missing';
+    else events = recorded;
+  }
   catch (error) {
     if (!(error instanceof BoardCollectError)) throw error;
-    writersUnavailable = true;
+    writerSource = 'unreadable';
   }
   for (const event of events) {
     if (event.kind === 'seat.lifecycle' && event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
@@ -210,5 +214,5 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   const changedTruncated = await readSearch(search);
   // Open work does not disappear simply because it had no updates this day.
   const openTruncated = await readSearch(`repo:${repository} is:pr is:open created:<=${to.toISOString()}`);
-  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, writers_unavailable: writersUnavailable, merged, day_finished: finished });
+  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, writer_source: writerSource, merged, day_finished: finished });
 }
