@@ -28,5 +28,8 @@ owner before a run on the owner's computer.
 2. Record the step and the reason.
 3. Nobody gives a hint, and nobody adds a rule during the run.
 4. Correct the design or the code, then start again with new sessions.
-5. Write the result by stable step and feature ID, exact scenario/behavior revision and tested build (when real application) in its own file or in the
-   issue: passed, failed, not reached or not defined. Never write it in the tree.
+5. Record the result in the issue or an immutable evidence artifact: passed,
+   failed, not reached or not defined. Cite actual step/feature IDs and behavior
+   revision when available, and the tested build for real application. A new
+   outcome can be tested from the Issue Brief. PM links the actual record after
+   the canonical definition has landed; never write a PASS state into the tree.

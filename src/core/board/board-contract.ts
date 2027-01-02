@@ -355,10 +355,6 @@ export interface BoardToolingV1 {
   readonly herdr_app: { readonly status: 'not_pinned' };
 }
 
-export type BoardIssueBodyStateV1 =
-  | { readonly status: 'observed'; readonly body: string; readonly labels?: readonly string[] }
-  | { readonly status: 'unavailable'; readonly reason: string };
-
 export interface BoardV1 {
   readonly protocol: typeof BOARD_PROTOCOL;
   readonly kind: typeof BOARD_KIND;
@@ -388,8 +384,6 @@ export interface BoardV1 {
   readonly review_i3_paths?: readonly string[] | null;
   /** Declared `publication.generated_artifacts.paths` globs excluded from product-line counts. */
   readonly generated_artifact_paths?: readonly string[];
-  /** Linked-issue bodies read on demand for open non-Low PRs without current-head acceptance. */
-  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 
 export type BoardDailyRunInputV1 =
@@ -427,7 +421,6 @@ export interface BoardInputV1 {
   readonly hold_comments?: ReadonlyMap<number, BoardCommentPageV1>;
   readonly review_i3_paths?: readonly string[] | null;
   readonly generated_artifact_paths?: readonly string[];
-  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 /** Whether a bare `#n` link of a board pull request names the parent: never when the parent is in another repository. */
 export function isParentLink(parent: { readonly number: number; readonly repository?: string | undefined }, number: number): boolean {

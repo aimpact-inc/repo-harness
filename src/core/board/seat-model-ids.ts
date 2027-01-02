@@ -9,8 +9,7 @@ export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
 /** The Codex models that rh no longer launches, each with the current model in its place. */
 const RETIRED_CODEX_MODELS = { 'gpt-6.1-terra': ASTRA_MODEL, 'gpt-6.2-sol': ASTRA_MODEL } as const;
 /**
- * Each retired seat model with its replacement, on the native and the Pi route. A read of a stored seat refuses the retired
- * model, and `rh update` writes the replacement. Historical claims can still show the retired ids.
+ * Retired seat models, on native Codex and Pi. Current routes refuse these ids; explicit clean reinstall resets obsolete selections without mapping them to a replacement. Historical claims can still show them.
  */
 export const RETIRED_SEAT_MODELS: ReadonlyMap<string, string> = new Map(Object.entries(RETIRED_CODEX_MODELS)
   .flatMap(([model, current]) => [[model, current], [`${PI_CODEX_MODEL_PREFIX}${model}`, `${PI_CODEX_MODEL_PREFIX}${current}`]] as const));

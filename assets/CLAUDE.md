@@ -22,21 +22,20 @@ Owns the package workflow contract, repo opt-in marker, templates, capability no
 
 ## Refresh Hints
 
-- `bun run test:files tests/install-agent-fleet.test.ts --timeout 60000 --max-concurrency 1`
-- `bun test tests/workflow-contract.test.ts`
+- `bun test tests/workflow-contract.test.ts tests/unit/gitignore-plan.test.ts`
 - `bun scripts/capability-resolver.ts validate --format text`
 - `bun run check:helpers`
 <!-- END CAPABILITY CONTEXT -->
 
-<!-- BEGIN ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.contract-assets" rendererVersion="archcontext.agent-context-renderer/v2" outputDigest="sha256:32f89fd9075a66aa2934dd3e761ec64f0278a803032e8107c3de42ad9ab45198" -->
+<!-- BEGIN ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.contract-assets" rendererVersion="archcontext.agent-context-renderer/v2" outputDigest="sha256:a7d8cca05c3fca8b4d46689c15293a24f17325a162c675a5cef077c0e30fbab4" -->
 # Agent Context: Contract Assets
 
 - id: `capability.workflow-engine.contract-assets`
 - kind: `capability`
 - summary: Owns the package workflow contract, repo opt-in marker, templates, capability nodes, and the standalone resolver helper file.
-- source.include: `agents/fleet/**`, `.codex/agents/**`, `scripts/install-agent-fleet.sh`, `assets/workflow-contract.v1.json`, `assets/released-managed-values.v1.json`, `.archcontext/model/nodes/**`, `scripts/capability-resolver.ts`, `scripts/contract-worktree.sh`, `scripts/merge-gate.ts`, `scripts/ship-worktrees.sh`, `assets/templates/**`, `docs/reference-configs/**`, `assets/AGENTS.md`, `assets/CLAUDE.md`, `.archcontext/**`, `docs/adr/**`, `src/core/capabilities/**`, `assets/project-structures/**`, `assets/plan-map.json`, `assets/versions.json`, `scripts/workflow-contract.ts`, `scripts/check-context-files.sh`, `scripts/sync-reference-configs.ts`, `scripts/contract-worktree-runtime.ts`, `scripts/summarize-failures.sh`, `scripts/check-deploy-sql-order.sh`
-- source.exclude: `docs/reference-configs/external-tooling.md`, `docs/reference-configs/install-profiles.md`, `docs/reference-configs/chatgpt-coding-mcp.md`, `docs/architecture/**`, `docs/researches/**`, `.ai/harness/**`, `docs/design/**`
+- source.include: `assets/workflow-contract.v1.json`, `assets/released-managed-values.v1.json`, `.archcontext/model/nodes/**`, `scripts/capability-resolver.ts`, `scripts/contract-worktree.sh`, `scripts/merge-gate.ts`, `scripts/ship-worktrees.sh`, `assets/templates/**`, `docs/reference-configs/**`, `assets/AGENTS.md`, `assets/CLAUDE.md`, `.archcontext/**`, `docs/adr/**`, `src/core/capabilities/**`, `assets/project-structures/**`, `assets/plan-map.json`, `assets/versions.json`, `scripts/workflow-contract.ts`, `scripts/check-context-files.sh`, `scripts/sync-reference-configs.ts`, `scripts/contract-worktree-runtime.ts`, `scripts/check-deploy-sql-order.sh`
+- source.exclude: `docs/reference-configs/external-tooling.md`, `docs/reference-configs/install-profiles.md`, `docs/architecture/**`, `docs/researches/**`, `.ai/harness/**`, `docs/design/**`
 - extensions.lspProfile: `typescript-lsp`
-- extensions.verification: `bun run test:files tests/install-agent-fleet.test.ts tests/released-managed-values.test.ts --timeout 60000 --max-concurrency 1`, `bun test tests/workflow-contract.test.ts tests/scaffold-parity.test.ts`, `bun scripts/capability-resolver.ts validate --format text`, `bun run check:helpers`
-- extensions digest: sha256:7c75dcb9e05a39fa03aee9b5ff7c52f4011273bd277471604be23ac6743c1668
+- extensions.verification: `bun run test:files tests/released-managed-values.test.ts --timeout 60000 --max-concurrency 1`, `bun test tests/workflow-contract.test.ts tests/unit/gitignore-plan.test.ts`, `bun scripts/capability-resolver.ts validate --format text`, `bun run check:helpers`
+- extensions digest: sha256:9f5e29fb158c5a0264cfcddd7b4a7d5f419e0ad4da366c4ab32cdc53d339c693
 <!-- END ARCHCONTEXT AGENT CONTEXT id="capability.workflow-engine.contract-assets" -->

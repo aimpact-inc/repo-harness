@@ -47,7 +47,7 @@ Before non-trivial design or edits, complete P1/P2/P3:
 
 - By default, you own the repo's shape and maintenance, unless repo rules or the user say otherwise (e.g., an upstream contribution).
 - Refactor when it makes the code better: remove duplication, replace a structure that blocks the change, and rewrite older model-written code instead of adding to it. Do not copy a duplicate or add a layer on top of messy code.
-- A refactor keeps behavior unless the task changes it, and the PR states what it refactored. In multi-seat work, a refactor that reaches files that another seat owns goes through the project coordinator first (one writer per file).
+- The current Work Intent owns scope and observable behavior. Internal optimization preserves the active public contract; an authorized rebuild replaces the old chain. In multi-seat work, a refactor that reaches files that another seat owns goes through the project coordinator first (one writer per file).
 
 ## No Compatibility Fallbacks in Product Code
 
@@ -56,7 +56,7 @@ Before non-trivial design or edits, complete P1/P2/P3:
 - When an LLM, provider, external authority, or user-input contract owns a value, do not re-derive the same semantic data with local rules, regexes, or heuristics. Missing, malformed, unauthenticated, or unavailable authority must fail closed with a clear error.
 
 - Do not add defensive or best-effort paths that invent output. Retain validation, security, data-safety checks, and error handling; reject invalid states without changing semantics.
-- A human-approved migration/release contract may require a one-shot migration: operator-invoked, fail closed, tested, and removing the old path or authority in the same work-package. Do not ship a long-lived compatibility shim.
+- Only a current, owner-approved consumer or release contract may require a one-shot migration. Otherwise retire the old path and use a supported clean reset when needed. No implicit migration during ordinary operation; test the authorized path.
 
 - Runtime availability degradation may select another runner only on the same task contract and must remain observable; it cannot change product semantics or synthesize authority.
 
@@ -66,8 +66,8 @@ Before non-trivial design or edits, complete P1/P2/P3:
 - Add a test only for changed observable behavior or a reproduced bug. Do not test a guarantee of a type, schema, constructor or boundary validator, or log text, formatting, source text or document wording.
 - Take each expected value from the issue or requirement, not from the code's output. If neither gives it, state the assumption in the PR.
 - Extend the test of the same boundary before you add a test file.
-- A refactor changes no expected value. For each changed or removed assertion, the PR gives the old value, the new value and the requirement. Never modify or delete assertions just to make a test pass.
-- Remove a redundant test only when the PR names the retained test for that behavior. For retired behavior, follow `agentic-development-flow.md#review-by-risk`.
+- Keep assertions for the active contract. Change or retire assertions only when the current Work Intent changes or removes that behavior; record the requirement and evidence, not a manufactured green result.
+- Remove redundant coverage without losing active behavior. For retired behavior, remove the old tests with the old contract.
 
 ## Reporting
 

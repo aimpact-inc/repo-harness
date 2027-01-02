@@ -22,7 +22,7 @@ RH provides only state, tools and facts. Help users and agents track project sta
 
 ## Testing
 - Run `bun run check:type`, `check:state-boundaries`, `check:cli-manifest` and `bun run test:files <affected tests> --timeout 60000 --max-concurrency 1`.
-- Extend boundary tests. Keep assertions. Run offered repairs until checks pass. If you remove what a release installed or saved on a host, test that update path.
+- Verify the current Work Intent at affected boundaries. Keep assertions for active behavior; retire obsolete assertions with the changed requirement and evidence. Test the supported update or explicit clean reset when part of the current contract.
 
 ## Writing
 - ASD-STE100. Evidence first.

@@ -25,7 +25,7 @@ import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import {
-  collectBoard, collectBoardThrough,
+  collectBoard, collectBoardThrough, collectBoardForReview,
   seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../src/effects/board/collect';
 import {
@@ -760,7 +760,7 @@ test('board read: the readiness reads of one board share one answer for the repo
   const count = (calls: readonly string[], prefix: string) => calls.filter(call => call.startsWith(prefix)).length;
   const { board, calls, readiness } = await run(() => false);
   const linkedIssueReads = calls.filter(call => /\/issues\/(1475|1476|1479)$/u.test(call));
-  expect(linkedIssueReads).toHaveLength(3);
+  expect(linkedIssueReads).toHaveLength(0);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness/branches/main/protection ')).toBe(0);
   expect(count(calls, 'api --hostname github.com repos/Ancienttwo/repo-harness/branches/main/protection')).toBe(1);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(1);
@@ -778,6 +778,30 @@ test('board read: the readiness reads of one board share one answer for the repo
   const failed = await run(() => repositoryReads++ === 0);
   expect(failed.board.pull_requests[0]!.merge_readiness).toMatchObject({ ready: false, blockers: [{ code: 'provider_unavailable' }] });
   expect(count(failed.calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(2);
+});
+
+test('review retains already-read parent and sibling scope comments without another provider read', async () => {
+  const change=(issue:number,id:number,body:string)=>({
+    url:`https://github.com/Ancienttwo/repo-harness/issues/${issue}#issuecomment-${id}`,
+    createdAt:'2026-11-02T21:00:00Z',authorAssociation:'OWNER',body,
+  });
+  const parentChange=change(1474,89421,'repo-harness scope change\nRe: coordinator decision\nChanged: target change\nWhy: user clarification\nAffects: #1475\nWork intent: refactor');
+  const siblingChange=change(1476,89422,'repo-harness scope change\nRe: coordinator decision\nChanged: sibling target change\nWhy: evidence\nAffects: #1475');
+  const run=async(forReview:boolean)=>{
+    const input=replayInput({parent:data=>{
+      data.repository.issue.comments.nodes.push(parentChange);
+      issueNode(data,1476).comments.nodes.push(siblingChange);
+    }});
+    const calls:string[]=[];
+    const gh=input.gh_runner!;
+    const wrapped={...input,gh_runner:(args:readonly string[])=>{calls.push(args.join(' '));return gh(args);}};
+    return {read:forReview?await collectBoardForReview(wrapped):{board:await collectBoard(wrapped),parent:null},calls};
+  };
+  const standard=await run(false), review=await run(true);
+  expect(review.calls.sort()).toEqual(standard.calls.sort());
+  expect(review.read.board).toEqual(standard.read.board);
+  expect(review.read.parent?.parent.comments.comments.some(comment=>comment.url===parentChange.url && comment.body===parentChange.body)).toBe(true);
+  expect(review.read.parent?.sub_issues.find(issue=>issue.number===1476)?.comments.comments.some(comment=>comment.url===siblingChange.url && comment.body===siblingChange.body)).toBe(true);
 });
 
 test('keyed sources: an unchanged REST board runs readiness once; a new review, thread reply, check conclusion or max age reads that pull request again', async () => {
@@ -4472,7 +4496,7 @@ else {
   });
 });
 
-test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PRs and fails closed on high-risk paths when unavailable', async () => {
+test('collectBoard defers linked issue body reads until reviewer starts, including high-risk paths', async () => {
   const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const issueCalls: number[] = [];
@@ -4525,9 +4549,8 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
     ...input,
     gh_runner: trackingGh(num => ({ status: 0, stdout: JSON.stringify({ number: num, body: `## Do\nUpdate \`${highRiskPath}\`.\n## Acceptance\n- Must pass.`, labels: [] }) })),
   });
-  // Only #1476 (closed by open non-Low unaccepted #1499) is read; accepted #1491 (#1475), Low #1494 (#1479), and merged #1462 (#1460) are skipped.
-  expect(issueCalls).toEqual([1476]);
-  expect(boardOk.issue_bodies?.['1476']).toMatchObject({ status: 'observed', body: `## Do\nUpdate \`${highRiskPath}\`.\n## Acceptance\n- Must pass.` });
+  // The review packet alone reads actual linked issue bodies on start.
+  expect(issueCalls).toEqual([]);
   const commentsMap = new Map([[1499, { truncated: false, comments: [] }]]);
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   // Missing ## Acceptance check does not block review when the high-risk path is named in the issue body.
@@ -4538,13 +4561,12 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
     ...input,
     gh_runner: trackingGh(() => ({ status: 1, stdout: '', stderr: 'gh: HTTP 500' })),
   });
-  expect(boardUnavailable.issue_bodies?.['1476']).toMatchObject({ status: 'unavailable' });
-  // Unavailable linked issue body fails closed with evidence_unavailable when the PR touches a high-risk path.
+  // A missing old scope observation cannot prevent independent review.
   expect(planReview({ board: boardUnavailable, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start', tier: 'medium' });
 });
 
-test('101-file PR paginates files + additions in both manual and auto-pilot modes, allows ordinary cross-module edits, and fails closed on page-2 high-risk paths, page-2 read failure, or invalid review.i3_paths', async () => {
+test('101-file PR paginates files + additions in both manual and auto-pilot modes, allows ordinary cross-module edits, and keeps high-risk or incomplete evidence reviewable', async () => {
   const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const filler = Array.from({ length: 100 }, (_, i) => `src/core/board/filler-${i}.ts`);
@@ -4616,7 +4638,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
       }).find(entry => entry.pr === 1491)!;
       expect(decision).toMatchObject(
         tailPath === highRiskPage2File
-          ? { action: 'skip', reason: 'scope_growth' }
+          ? { action: 'start', tier: 'high' }
           : { action: 'skip', reason: 'accepted' },
       );
     }
@@ -4642,7 +4664,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
       comments: new Map([[1491, { truncated: false, comments: [] }]]),
       gatekeeper: gkRoute,
       reviewer: DEFAULT_SEATS_CONFIG.reviewer,
-    }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+    }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'start', tier: 'high' });
   }
 
   const invalidI3Policy: GhAnswer = {
@@ -4669,7 +4691,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
     comments: new Map([[1491, { truncated: false, comments: [] }]]),
     gatekeeper: gkRoute,
     reviewer: DEFAULT_SEATS_CONFIG.reviewer,
-  }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+  }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'start', tier: 'high' });
 });
 
 test('collectBoard uses REST rename sources in manual mode, preserves null on file read failure, and collects Refs-only slot scope (#3863/#3864 P1-03/P1-04)', async () => {
@@ -4712,14 +4734,14 @@ test('collectBoard uses REST rename sources in manual mode, preserves null on fi
   expect(observedBoard.pull_requests.find(entry => entry.number === 1491)?.rename_sources).toEqual([source]);
   expect(observedBoard.path_owners.status === 'observed' && observedBoard.path_owners.owners.some(entry => entry.path === source)).toBe(true);
   expect(planReview({ board: observedBoard, comments: new Map([[1491, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'start', tier: 'medium' });
 
   const failedRenameBoard = await renameInput({ status: 1, stdout: '', stderr: 'gh: HTTP 500' });
   expect(failedRenameBoard.pull_requests.find(entry => entry.number === 1491)?.rename_sources).toBeNull();
   expect(planReview({ board: failedRenameBoard, comments: new Map([[1491, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'start', tier: 'high' });
 
-  // P1-04: non-final `Refs #1476`-only PR collects `#1476` body without `#1474` parent, skipping checklist while enforcing scope.
+  // P1-04: non-final Refs-only PR retains high-risk review classification even with an unlisted path.
   const refsInput = (issueBody: string, filePath = source, additions = 5) => replayInput({
     parent: (data) => {
       data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
@@ -4741,13 +4763,11 @@ test('collectBoard uses REST rename sources in manual mode, preserves null on fi
     issue_bodies: { '1476': { status: 0, stdout: JSON.stringify({ number: 1476, body: issueBody, labels: [] }) } },
   });
   const allowedRefsBoard = await collectBoard(refsInput('## Do\nModify `deploy/sql/.gitkeep`.\n## Acceptance\n- Finish in final PR.'));
-  expect(allowedRefsBoard.issue_bodies?.['1476']?.status).toBe('observed');
-  expect(allowedRefsBoard.issue_bodies?.['1474']).toBeUndefined();
   expect(planReview({ board: allowedRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
     .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start' });
   const unlistedHighRiskRefsBoard = await collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', source, 5));
   expect(planReview({ board: unlistedHighRiskRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start', tier: 'medium' });
   const largeOrdinaryRefsBoard = await collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', 'src/core/board/review.ts', 1501));
   expect(planReview({ board: largeOrdinaryRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
     .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'accepted' });
