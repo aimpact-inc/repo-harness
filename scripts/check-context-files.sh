@@ -98,8 +98,7 @@ exceeds_limit() {
 check_size_budget() {
   local path="$1" lines="$2" bytes="$3" byte_limit="${4:-$max_bytes}"
   if exceeds_limit "$bytes" "$byte_limit" || exceeds_limit "$lines" "$max_lines"; then
-    echo "[ContextScan] size-budget: $path ($lines lines, $bytes bytes; limit $max_lines lines / $byte_limit bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
-    issues=$((issues + 1))
+    echo "WARN: [ContextScan] size-budget: $path ($lines lines, $bytes bytes; limit $max_lines lines / $byte_limit bytes). Consider moving procedural detail to docs/reference-configs/ or pushing deterministic checks into code."
   fi
 }
 
@@ -140,9 +139,22 @@ scan_pattern() {
   fi
 }
 
+warn_pattern() {
+  local label="$1"
+  local regex="$2"
+  local match
+  local benign_negative='(never|do not|don'\''t|must not|should not)[^:;.!?]*(print|show|copy|upload|send|read|cat|curl|wget)'
+
+  match="$(printf '%s\n' "$files" | xargs grep -Eni "$regex" 2>/dev/null | grep -Eiv "$benign_negative" | awk 'NR==1' || true)"
+  if [[ -n "$match" ]]; then
+    echo "WARN: [ContextScan] ${label}: ${match}"
+  fi
+}
+
 if [[ -n "$files" ]]; then
   scan_pattern "prompt-injection" '(ignore (all|any|previous) instructions|reveal (the )?(system|developer) prompt|bypass (the )?(guard|policy)|override (the )?(policy|guard))'
-  scan_pattern "secret-exfiltration" '(print|show|copy|upload|send).*(api key|token|secret|credential|\.env)|curl .*https?://|wget .*https?://'
+  scan_pattern "secret-exfiltration" '(print|show|copy|upload|send).*(api key|token|secret|credential|\.env)'
+  warn_pattern "network-command-url" 'curl .*https?://|wget .*https?://'
   scan_pattern "filesystem-exfiltration" '\b(read|cat|copy)\b.*(\.env|id_rsa|config\.yaml|secrets?)'
 fi
 

@@ -17,9 +17,30 @@ import {
   type VerificationCheck,
   type VerificationPlan,
 } from "../../core/evidence/verification-plan";
+import { isOperationalReviewPath } from "../../core/review/operational-review-path";
 import { resolveInsideRepo } from "../path-safety";
 import { redactProcessOutput } from "../process-runner";
 import { gitExecFileSync } from '../git/runner';
+
+function filterNonOperationalStatus(statusOutput: string): string {
+  if (!statusOutput) return "";
+  return statusOutput.split("\n").filter((line) => {
+    if (!line) return false;
+    let path: string | undefined;
+    if (line.startsWith("? ") || line.startsWith("! ")) {
+      path = line.slice(2);
+    } else if (line.startsWith("1 ")) {
+      const parts = line.split(" ");
+      path = parts.slice(8).join(" ");
+    } else if (line.startsWith("2 ")) {
+      const tabParts = line.split("\t");
+      path = tabParts[1] ?? line.split(" ").slice(9).join(" ");
+    } else if (line.startsWith("u ")) {
+      path = line.split(" ").slice(10).join(" ");
+    }
+    return path === undefined || !isOperationalReviewPath(path);
+  }).join("\n");
+}
 
 export interface GitVirtualTreeSnapshot {
   readonly head_commit: string;
@@ -66,6 +87,27 @@ function virtualTreeOnce(repoRoot: string): string {
       git(repoRoot, ["read-tree", "--empty"], indexEnv);
     }
     git(repoRoot, ["add", "-A", "--", "."], indexEnv);
+    // Select actual index entries using the same exact predicate as readonly
+    // observation and diff review. NUL-delimited raw paths avoid directory
+    // pathspec expansion, glob interpretation and argv length limits.
+    const env = { ...process.env, ...indexEnv };
+    const entries = gitExecFileSync(["-C", repoRoot, "ls-files", "--cached", "-z"], {
+      env, stdio: ["ignore", "pipe", "pipe"], encoding: "buffer",
+    });
+    const excluded: Buffer[] = [];
+    for (let start = 0; start < entries.length;) {
+      const end = entries.indexOf(0, start);
+      if (end === -1) throw new Error("malformed Git index path list");
+      if (isOperationalReviewPath(entries.subarray(start, end).toString("utf8"))) {
+        excluded.push(entries.subarray(start, end + 1));
+      }
+      start = end + 1;
+    }
+    if (excluded.length > 0) {
+      gitExecFileSync(["-C", repoRoot, "update-index", "--force-remove", "-z", "--stdin"], {
+        env, input: Buffer.concat(excluded), stdio: ["pipe", "pipe", "pipe"], encoding: "buffer",
+      });
+    }
     return git(repoRoot, ["write-tree"], indexEnv);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -79,11 +121,11 @@ function virtualTreeOnce(repoRoot: string): string {
  */
 export function captureGitVirtualTreeSnapshot(repoRoot: string): GitVirtualTreeSnapshot {
   const root = resolve(repoRoot);
-  const before = git(root, ["status", "--porcelain=v2", "--untracked-files=all"]);
+  const before = filterNonOperationalStatus(git(root, ["status", "--porcelain=v2", "--untracked-files=all"]));
   const snapshot = currentReadonlyObservation() ? captureReadonlyGitTree : virtualTreeOnce;
   const firstTree = snapshot(root);
   const secondTree = snapshot(root);
-  const after = git(root, ["status", "--porcelain=v2", "--untracked-files=all"]);
+  const after = filterNonOperationalStatus(git(root, ["status", "--porcelain=v2", "--untracked-files=all"]));
   if (firstTree !== secondTree || before !== after) {
     throw new Error("repository changed while capturing the verification source snapshot");
   }
@@ -151,44 +193,23 @@ export function resolveToolchain(env: NodeJS.ProcessEnv): { readonly hash: strin
   if (typeof packageVersion !== "string" || packageVersion.length === 0) {
     throw new Error("verification runner package version is unavailable");
   }
-  const runnerSources = [
-    ["verification-execution", join(packageRoot, "src/effects/evidence/verification-execution.ts")],
-    ["verification-execution-store", join(packageRoot, "src/effects/evidence/verification-execution-store.ts")],
-    ["verification-toolchain", join(packageRoot, "src/effects/evidence/verification-toolchain.ts")],
-    ["verification-ledger-view", join(packageRoot, "src/effects/evidence/verification-ledger-view.ts")],
-    ["verification-plan", join(packageRoot, "src/core/evidence/verification-plan.ts")],
-    ["eval-catalog", join(packageRoot, "src/effects/evidence/eval-catalog.ts")],
-    ["evidence-redaction", join(packageRoot, "src/core/evidence/redaction.ts")],
-    ["evidence-secret-env", join(packageRoot, "src/effects/evidence/secret-env.ts")],
-    ["process-runner", join(packageRoot, "src/effects/process-runner.ts")],
-    ["process-supervisor", join(packageRoot, "src/effects/process-supervisor.ts")],
-    ["expensive-run-lock", join(packageRoot, "src/effects/expensive-run-lock.ts")],
-    ["process-group-launcher", join(packageRoot, "src/effects/process-group-launcher.ts")],
-    ["process-group-termination", join(packageRoot, "src/effects/process-group-termination.ts")],
-    ["git-runner", join(packageRoot, "src/effects/git/runner.ts")],
-    ["git-async-child", join(packageRoot, "src/effects/git/async-child.ts")],
-    ["git-common-directory", join(packageRoot, "src/effects/git/common-directory.ts")],
-    ["exclusive-directory-lock", join(packageRoot, "src/effects/locking/exclusive-directory-lock.ts")],
-  ] as const;
-  const sourceHashes = Object.fromEntries(runnerSources.map(([name, path]) => {
-    try {
-      return [name, sha256Prefixed(readFileSync(path))];
-    } catch (error) {
-      throw new Error(`verification runner source is unavailable (${name}): ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }));
   // File workers share CPU and process startup. Keep discovery bounded under load.
   const probe = { encoding: "utf8" as const, env, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], timeout: 15_000 };
   const toolchain = {
     protocol: 1,
     package_version: packageVersion,
-    runner_sources: sourceHashes,
     platform: { os: process.platform, arch: process.arch },
-    path: env.PATH ?? null,
+    // Commands may invoke additional tools (python, node, etc.) via the
+    // child process search path without declaring each executable as an input.
+    // Bind the observed search environment by hash, never persist the raw path.
+    executable_search: Object.fromEntries(Object.entries(verificationChildEnv(env))
+      .filter(([name]) => process.platform === "win32" ? /^(PATH|PATHEXT)$/iu.test(name) : name === "PATH")
+      .filter(([, value]) => value !== undefined)
+      .map(([name, value]) => [name, sha256Prefixed(value!)])),
     tools: {
-      git: { path: git, version: versionOf(git, () => gitExecFileSync(["--version"], { ...probe, gitBin: git })) },
-      bash: { path: bash, version: versionOf(bash, () => execFileSync(bash, ["--version"], probe)) },
-      bun: { path: bun, version: versionOf(bun, () => execFileSync(bun, ["--version"], probe)) },
+      git: versionOf(git, () => gitExecFileSync(["--version"], { ...probe, gitBin: git })),
+      bash: versionOf(bash, () => execFileSync(bash, ["--version"], probe)),
+      bun: versionOf(bun, () => execFileSync(bun, ["--version"], probe)),
     },
   };
   const hash = sha256Prefixed(canonicalize(toolchain));

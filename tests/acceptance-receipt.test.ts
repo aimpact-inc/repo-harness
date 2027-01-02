@@ -576,7 +576,8 @@ describe('AcceptanceReceipt', () => {
     expect(projection).not.toContain('> **Disposition**: unavailable');
     expect(projection).toContain('> **Model Relation**: unknown');
     expect(projection).toContain('## Summary\n\n- pending');
-    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('verification evidence is stale');
+    // Operational review paths (tasks/reviews/*) are excluded from the verification snapshot.
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).resolves.toBeDefined();
 
     writeFileSync(join(root, 'feature.txt'), 'semantic change\n');
     await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('semantic subject is stale');

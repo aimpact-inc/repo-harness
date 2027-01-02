@@ -6,20 +6,15 @@ import { checkConsistency } from "../scripts/check-skill-version";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 
-/** A repo-harness checkout whose README body holds `line` as its release line. */
-function scratchRepo(line: string): string {
+/** A repo-harness checkout holding package.json and assets/skill-version.json. */
+function scratchRepo(): string {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8"));
   const sv = JSON.parse(readFileSync(join(REPO_ROOT, "assets", "skill-version.json"), "utf-8"));
-  const root = mkdtempSync(join(tmpdir(), "skill-version-readme-"));
+  const root = mkdtempSync(join(tmpdir(), "skill-version-check-"));
   mkdirSync(join(root, "assets"));
   writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
   writeFileSync(join(root, "assets", "skill-version.json"), JSON.stringify(sv));
-  writeFileSync(join(root, "README.md"), `# repo-harness\n\n${line}\n`);
   return root;
-}
-/** The complete README release line of a version. */
-function releaseLine(version: string): string {
-  return `- npm: \`repo-harness@${version}\` · workflow stamp \`repo-harness@${version}+template@${version}\``;
 }
 
 describe("Skill Version Consistency", () => {
@@ -47,56 +42,18 @@ describe("Skill Version Consistency", () => {
     expect(result.errors).toEqual([]);
   });
 
-  test("checkConsistency reports package, skill-version and README sources", () => {
+  test("checkConsistency reports package and skill-version sources", () => {
     const result = checkConsistency();
     expect(result.packageJsonVersion).toBeDefined();
     expect(result.skillVersionJsonVersion).toBeDefined();
     expect(result.templateVersionJsonVersion).toBeDefined();
-    expect(result.readmeVersionPin).toEqual({
-      npm: result.skillVersionJsonVersion,
-      skill: result.skillVersionJsonVersion,
-      template: result.templateVersionJsonVersion,
-    });
+    expect("readmeVersionPin" in result).toBe(false);
     expect("skillMdVersion" in result).toBe(false);
-  });
-
-  test("checkConsistency reports a README release line that names another version", () => {
-    const root = scratchRepo(releaseLine("0.1.2"));
-    try {
-      const result = checkConsistency(root);
-      expect(result.consistent).toBe(false);
-      expect(result.errors).toContainEqual(
-        `README.md npm pin (0.1.2) must match package.json.version (${result.packageJsonVersion})`,
-      );
-      expect(result.errors.filter((error) => error.startsWith("README.md"))).toHaveLength(3);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("checkConsistency needs the complete release line, not its versions alone", () => {
-    const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).version;
-    // Each line carries both release versions, but not in the complete release form.
-    const candidates = [
-      releaseLine(version).replace("- npm: ", ""),
-      `<!-- ${releaseLine(version)} -->`,
-    ];
-    for (const candidate of candidates) {
-      const root = scratchRepo(candidate);
-      try {
-        const result = checkConsistency(root);
-        expect(result.readmeVersionPin).toBeNull();
-        expect(result.consistent).toBe(false);
-        expect(result.errors.some((error) => error.startsWith("README.md has no release line"))).toBe(true);
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    }
   });
 
   test("checkConsistency reports a Desktop version that differs from the CLI version", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).version;
-    const root = scratchRepo(releaseLine(version));
+    const root = scratchRepo();
     try {
       // The CLI inside Desktop has desktop/cli.ts, but no manifests and no tsconfig.json.
       mkdirSync(join(root, "desktop"));
@@ -108,20 +65,6 @@ describe("Skill Version Consistency", () => {
       expect(checkConsistency(root).errors).toEqual([
         `desktop/package.json version (0.1.2) must match package.json.version (${version})`,
       ]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("checkConsistency reports a README with two release lines", () => {
-    const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).version;
-    // The line that names the current version sits above a line that names another version.
-    const root = scratchRepo(`${releaseLine(version)}\n${releaseLine("0.1.2")}`);
-    try {
-      const result = checkConsistency(root);
-      expect(result.readmeVersionPin).toBeNull();
-      expect(result.consistent).toBe(false);
-      expect(result.errors).toContainEqual("README.md must have exactly one release line (found 2)");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
