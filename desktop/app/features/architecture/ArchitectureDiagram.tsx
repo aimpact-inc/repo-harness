@@ -19,9 +19,11 @@ export interface SceneMark {
 
 /** How one box of a scene looks. `selectable` boxes take a press and sit above the routes. */
 export interface SceneBoxVisual {
-  readonly role: "card" | "group" | "member" | "label" | "process" | "lifeline" | "fragment" | "terminal";
+  readonly role: "card" | "group" | "member" | "label" | "process" | "lifeline" | "fragment" | "terminal" | "sequence-frame" | "sequence-fragment" | "sequence-terminal";
   readonly selectable?: boolean;
   readonly title: string;
+  /** Explicit text lines from the shared sequence layout. */
+  readonly lines?: readonly string[];
   readonly detail?: string | null;
   readonly mark?: SceneMark | null;
   /** The working tree's mark, beside the mark of the active layer. */
@@ -88,6 +90,19 @@ function MarkChip(props: { readonly mark: SceneMark }) {
 }
 
 function SceneBoxView(props: { readonly visual: SceneBoxVisual; readonly selected: boolean }) {
+  if (props.visual.role === "sequence-frame") return <View class="flex-1 rounded-sm border border-muted-foreground" />;
+  if (props.visual.role === "sequence-fragment" || props.visual.role === "sequence-terminal") {
+    const band = props.visual.role === "sequence-fragment";
+    return (
+      <View class={cn("flex-1 justify-center px-2.5", band ? "border-b border-dashed" : "rounded-sm border bg-card",
+        props.visual.tone === "success" ? "border-success" : "border-destructive",
+        band && (props.visual.tone === "success" ? "bg-success-tint" : "bg-danger-tint"))}>
+        <Each of={(props.visual.lines ?? [props.visual.title]).map((line, index) => ({ line, index }))} key={row => String(row.index)}>
+          {(row) => <Text class="text-xs font-semibold text-strong line-clamp-1">{row().line}</Text>}
+        </Each>
+      </View>
+    );
+  }
   const plain = () => props.visual.role === "label" || props.visual.role === "lifeline";
   return (
     <If

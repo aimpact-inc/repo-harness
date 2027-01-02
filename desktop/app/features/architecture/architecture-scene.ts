@@ -314,6 +314,10 @@ const escape = (value: string) => value.replace(/[&<>"]/gu, char => ({ '&': '&am
 
 /** The text lines of a box in the file: the first line is its title. A box lower than two lines holds one centred line. */
 function boxText(box: SceneBox, lines: readonly string[]): string {
+  if (box.kind.startsWith('sequence-fragment ') || box.kind.startsWith('sequence-terminal ')) {
+    const baseline = box.y + (box.height - lines.length * 16) / 2 + 12;
+    return lines.map((line, index) => `<text class="title" x="${box.x + 12}" y="${baseline + index * 16}">${escape(line)}</text>`).join('');
+  }
   if (box.height < 32) return lines.length === 0 ? '' : `<text class="title" x="${box.x + 8}" y="${box.y + box.height / 2 + 4}">${escape(lines[0]!)}</text>`;
   return lines.map((line, index) => `<text class="${index === 0 ? 'title' : 'detail'}" x="${box.x + 12}" y="${box.y + 20 + index * 16}">${escape(line)}</text>`).join('');
 }
@@ -326,9 +330,10 @@ export function sceneSvg(scene: PlacedScene, lines: (box: SceneBox) => readonly 
   const { width, height } = scene.extent;
   const parts: string[] = [];
   for (const [index, box] of scene.boxes.entries()) {
+    const radius = box.kind.startsWith('sequence-fragment ') ? 0 : box.kind.startsWith('sequence-terminal ') || box.kind === 'sequence-frame' ? 3 : 10;
     parts.push(
-      `<clipPath id="clip-${index}"><rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="10"/></clipPath>`,
-      `<rect class="${box.kind}" x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="10"/>`,
+      `<clipPath id="clip-${index}"><rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="${radius}"/></clipPath>`,
+      `<rect class="${box.kind}" x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="${radius}"/>`,
       `<g clip-path="url(#clip-${index})">${boxText(box, lines(box))}</g>`,
     );
   }
