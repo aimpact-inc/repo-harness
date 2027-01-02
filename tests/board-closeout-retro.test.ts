@@ -13,7 +13,6 @@ import { createBoardSupervisor, supervisorObservationCollector } from '../src/ef
 import { openBbsCache } from '../src/effects/board/bbs-cache';
 import { askQuestionStorePath } from '../src/effects/board/attention-inbox/ask-question';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { decodeBoard, projectBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
 import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';

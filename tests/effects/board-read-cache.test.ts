@@ -124,7 +124,7 @@ test('Supervisor composition publishes scoped questions and service counts, then
       return inner(scope, svc, scopedEnv, signal, slots, observe);
     };
     const scopeContains = (id: string) => activeScope(cache.readScope([id])).repositories.has(id);
-    const initial = { parent: 11, repo_root: repo, deliver: false, review: false };
+    const initial = { parent: 11, repo_root: repo };
     supervisor = await startSupervisor(env, supervisorOptions, { compose, initial });
     const file = join(supervisor.paths.directory, 'bbs.json');
     const limit = Date.now() + 5_000;

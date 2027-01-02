@@ -198,7 +198,7 @@ which can read that user's files.
 | Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
 | Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to its logical project PM; read its own verified project BBS context and match. Void or inspect messages it sent. |
 | Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list live Worker bindings of that repository. The persistent project PM has its separate input channel. Neither grant has the rights of the other. |
-| Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
+| Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue exact current PM-to-Worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client (retired) | Historically used the Supervisor key only for validated registered-repository and parent watcher registration. It had no seat binding and was removed with the legacy attention engine. |
 
 Native seat processing of an acknowledged message is retired. Current Workers
@@ -213,10 +213,7 @@ of its own repository. The service refuses a worker and a request for another
 repository. The response carries lease metadata only, with no message body or
 key, and cannot release a slot. Release requires confirmed turn-end evidence for
 a delivered wake.
-Board notices for orchestrator and worker assignments use the in-process
-`send_notice` operation. No socket request maps to it. A notice to a verified
-advisor uses its existing advisor control path after a fresh seat read confirms
-the advisor at that address.
+Current PM-to-Worker notices use the verified task claim and logical Worker thread. There is no generic pane-address program notice operation.
 
 ### Cosign requests (retired — historical)
 

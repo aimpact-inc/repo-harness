@@ -20,7 +20,7 @@ import { gatesDirectoryName } from '../../src/effects/git/repository-identity';
 import * as accountHome from '../../src/effects/runtime/os-account-home';
 import * as herdrBoardPorts from '../../src/effects/terminal/herdr-board-ports';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
-import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { publishSeatReceipt, publishSeatReceiptAsync, readSeatReceipt } from '../../src/effects/review/review-collect';
 import { hashVerificationPlan } from '../../src/core/evidence/verification-plan';
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
@@ -1918,7 +1918,7 @@ test('publish ignores a stale legacy attention watcher for current Pi and native
   const watcher: herdrCore.HcTerminal = {
     address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
     argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', '--review'],
-    labels: { ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
+    labels: { [RH_LABEL.service]: 'attention', [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
   };
   let activeSeat = seatTerminal();
   const listSpy = spyOn(herdrCore, 'hcList').mockImplementation((labels) => {

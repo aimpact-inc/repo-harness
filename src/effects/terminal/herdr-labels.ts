@@ -37,8 +37,6 @@ export const RH_ROLE = {
 /** Terminals that carry this pair send blocked and done notices through the relay. */
 export const RH_NOTIFY_LABELS: HcLabels = { [RH_LABEL.notify]: 'on' };
 export const RH_NOTIFY_RELAY = { name: 'rh-notify-relay', labels: { [RH_LABEL.role]: RH_ROLE.notifyRelay } } as const;
-/** The terminals of the attention watcher (#1509) carry this pair, with the repository and parent labels of their board. */
-export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'attention' };
 
 /** The shells that a person opens in Code for one registered checkout. No seat, board or mailbox read selects them. */
 export const codeShellLabels = (checkout: string): HcLabels => ({ [RH_LABEL.service]: 'shell', [RH_LABEL.checkout]: checkout });

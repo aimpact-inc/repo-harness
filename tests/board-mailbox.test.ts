@@ -135,16 +135,8 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, { kind: 'inspect_message', sender: worker })).toBeNull();
   });
 
-  test('reserves notices for the Supervisor and one current orchestrator or worker of the named repository', () => {
+  test('a Supervisor cannot impersonate a direct seat sender', () => {
     const supervisor: MailboxAuthority = { binding: { kind: 'supervisor' }, currentRecipientAssignment: worker };
-    const notice = { kind: 'send_notice', repository_id: '100', recipient: worker } as const;
-    expect(authorizeMailboxOperation(supervisor, notice)).toBeNull();
-    expect(authorizeMailboxOperation({ ...seatAuthority(orchestrator), currentRecipientAssignment: worker }, notice)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(supervisor, { ...notice, repository_id: '101' })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ ...supervisor, currentRecipientAssignment: { ...worker, assignment_id: 'dispatch-4' } }, notice))
-      .toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ ...supervisor, currentRecipientAssignment: gatekeeper }, { ...notice, recipient: gatekeeper }))
-      .toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(supervisor, { kind: 'send', purpose: 'report', recipient: worker })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(supervisor, { kind: 'supersede_message', sender: null })).toBeNull();
     expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'supersede_message', sender: null })).toBe('mail_scope_denied');
