@@ -3,21 +3,20 @@ import { assertProcessProof, assertSessionDirectory, assertCreated, classicRecor
   type CreatedTerminal, type HerdrCoreEndpoint, type HerdrTaskBinding, type StartIntent, type TaskPaneBinding, type TaskWorkspaceBinding } from './task-session-record';
 import { taskBindingSha256 } from './task-session-admission';
 import { ensureSessionDirectory, readSessionArtifact, sessionOutboxDirectory, writeSessionArtifact, type SessionProcessPorts } from './task-session-io';
-import { constants, closeSync, existsSync, fsyncSync, openSync, readdirSync, realpathSync, renameSync } from 'fs';
+import { constants, closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import { isAbsolute, join } from 'path';
 import { validateTaskClaimReference } from '../../core/review/authority-context';
 import type { ProcessProof, TaskCleanupResult, TaskRequest, TaskResult } from '../../core/review/runner-port';
-import { gitExecFileSync } from '../git/runner';
 import { configuredGitBinary } from '../git/common-directory';
 import { taskSessionKey } from '../git/repository-identity';
 import { readWorktreeRecord, endWorktreeRecord } from '../git/worktree-record';
 import { taskRepository, type TaskRepository } from '../git/task-repository';
 import { withCallerLock } from '../locking/exclusive-directory-lock';
-import { HerdrCoreError, hcGet, hcKill, hcList, hcRm, hcSend,
+import { HerdrCoreError, hcGet, hcKill, hcList, hcRm,
   type HcTerminal, type HerdrCoreOptions } from './herdr-core';
-import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE, isHcAddress, type HcLabels } from './herdr-labels';
+import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE, type HcLabels } from './herdr-labels';
 
 /** The socket names the core. A caller terminal lends its identity only to its own core. */
 export function validateHerdrCoreEndpoint(endpoint: HerdrCoreEndpoint): string {
@@ -283,73 +282,7 @@ export function readTaskRequestResult(root: string, dir: string, request: TaskRe
   return validateTaskResult(request, value);
 }
 
-export interface WorktreeMergeNotice {
-  pr: number;
-  merge_sha: string;
-  worktree: string;
-  branch: string;
-}
-export interface WorktreeMergeNotification {
-  status: 'notified' | 'already_notified' | 'owner_gone' | 'retained';
-  reason?: string;
-}
-/** The caller owns merge readback. A notice carries no publication or deletion grant. */
-export async function notifyTaskWorktreeMerged(repoRoot: string, owner: string,
-  notice: WorktreeMergeNotice): Promise<WorktreeMergeNotification> {
-  // The owner is an hc terminal address (t7, t1b). A classic pane id is refused here.
-  if (!isHcAddress(owner) || !Number.isSafeInteger(notice.pr) || notice.pr < 1
-    || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(notice.merge_sha)) {
-    throw new Error('worktree_merge_notice_invalid');
-  }
-  const repository = taskRepository(repoRoot), execution = taskRepository(notice.worktree);
-  if (repository.repository_id !== execution.repository_id || notice.worktree !== execution.execution_root
-    || execution.execution_root === repository.primary_root
-    || gitExecFileSync(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: notice.worktree, encoding: 'utf8' }).trim() !== notice.branch) {
-    throw new Error('worktree_merge_notice_owner_mismatch');
-  }
-  const dir = workspaceDirectory(execution);
-  assertSessionDirectory(repository.primary_root, dir);
-  return withCallerLock(repository.primary_root, dir, async () => {
-    const receipt = join(dir, `merge-notice-${notice.pr}-${notice.merge_sha}.json`);
-    if (existsSync(receipt)) {
-      const previous = readSessionArtifact<{ notice: WorktreeMergeNotice; owner: string; state: string }>(receipt);
-      if (!sameSessionData(previous.notice, notice) || previous.owner !== owner) throw new Error('worktree_merge_notice_changed');
-      return previous.state === 'accepted' ? { status: 'already_notified' }
-        : { status: 'retained', reason: 'delivery_unknown; inspect the same terminal before further action; never replay' };
-    }
-    if (existsSync(join(dir, 'closed.json'))) return { status: 'owner_gone', reason: 'workspace_closed' };
-    const binding = readWorkspaceBinding(join(dir, 'binding.json'));
-    if (!sameSessionData(binding.repository, execution)) throw new Error('worktree_merge_notice_owner_mismatch');
-    const options = coreOptions(binding.endpoint);
-    try {
-      let terminal: HcTerminal;
-      try { terminal = hcGet(owner, options); }
-      catch (error) {
-        if (notFound(error)) return { status: 'owner_gone', reason: 'agent_exited' };
-        // Only repo-harness terminals are addressable; an unlabeled owner gets the notice by hand.
-        if (error instanceof HerdrCoreError && error.reason === 'unowned') return { status: 'retained', reason: 'owner_unowned' };
-        throw error;
-      }
-      if (terminal.state !== 'live' || !terminal.foreground) return { status: 'owner_gone', reason: 'agent_exited' };
-      if (realpathSync(terminal.foreground.cwd) !== execution.execution_root) throw new Error('task_agent_terminal_identity_lost');
-    } catch (error) { return { status: 'retained', reason: String(error) }; }
-    const message = [
-      'Post-merge worktree closeout. Confirmed merge readback:', JSON.stringify(notice),
-      'Inspect tracked changes, untracked files and commits not in the merged PR. Gitignored files do not count as content.',
-      'Keep and report remaining content, locks or unknown state. Do not auto-commit or push.',
-      'For a merged, clean, unlocked worktree, hand closeout to the orchestrator in the primary checkout.',
-      'Acknowledge that inspection is complete, then exit the agent. The orchestrator must confirm agent exit and remove its dispatch-owned terminal under existing authority.',
-      'The orchestrator must use existing runtime cleanup and exact branch/path removal to release the binding and active-worktree marker and remove the worktree and branch. Keep and report attached or unknown runtime state.',
-      'This notice grants no new merge, push or deletion authority. Report the closeout result.',
-    ].join('\n');
-    // A timeout can follow accepted input. Record the attempt before transport and never replay it.
-    writeSessionArtifact(receipt, { notice, owner, state: 'submitting' });
-    try { hcSend(owner, message, options); }
-    catch (error) { return { status: 'retained', reason: `delivery_unknown; inspect the same terminal; never replay: ${String(error)}` }; }
-    writeSessionArtifact(receipt, { notice, owner, state: 'accepted' }, false);
-    return { status: 'notified' };
-  });
-}
+
 
 /** A process in the provider's group. `key` (pid, pgid, start time) survives exec; the command name does not. */
 interface GroupProcess { pid: number; key: string; exited: boolean }

@@ -44,7 +44,6 @@ Add these 21 `Bash(rh ... *)` entries under `permissions.allow` and the two depl
 +      "Bash(rh worktrees list *)",
 +      "Bash(rh worktrees path *)",
 +      "Bash(rh worktrees runtime *)",
-+      "Bash(rh worktrees notify-merged *)",
 +      "Bash(rh worktrees cleanup *)",
 +      "Bash(rh worktrees sweep *)",
 +      "Bash(rh worktrees clean *)"
@@ -155,7 +154,6 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 +            "list",
 +            "path",
 +            "runtime",
-+            "notify-merged",
 +            "cleanup",
 +            "sweep",
 +            "clean",
@@ -170,7 +168,6 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 +        "rh worktrees list --json",
 +        "rh worktrees path --repository repo_0123456789abcdef --worktree wt_0000",
 +        "rh worktrees runtime bind --worktree /tmp/repo-wt-x",
-+        "rh worktrees notify-merged --worktree /tmp/repo-wt-x --branch feat/x --owner t1 --pr 3978 --merge deadbeef",
 +        "rh worktrees cleanup --slug 3978-slug",
 +        "rh worktrees sweep",
 +        "rh worktrees clean --ids wt_1 --expected-digest deadbeef",
@@ -313,7 +310,7 @@ Claude Code and Codex allow the exact same 21 subcommands.
 | `rh board` (execute & merge) | `dispatch`, `review`, `merge`, `closeout` | Rule 2 / rule 5 batch lifecycle. `rh board merge` calls `executePublicationMerge` in-process (`src/effects/board/acceptance-gate/merge.ts`) only after checking `publication.acceptance_merge`, PASS records, `Required / CI`, readiness, plan order, and holds/parks. `closeout` verifies merged-to-`main`, exact-head merge proof, clean/pushed checkout, zero active processes, and ignored-local-data inventory before closing panes or removing a worktree. |
 | `rh review` | `collect`, `publish` | Publishes a review receipt under an already-admitted grant. |
 | `rh publication` | `readiness` | Read-only fenced merge-readiness verdict. |
-| `rh worktrees` | `start`, `status`, `list`, `path`, `runtime`, `notify-merged`, `cleanup`, `sweep`, `clean` | Local isolated worktree lifecycle under `/tmp/<repo>-wt-<slug>`. `cleanup`, `sweep`, and `clean` require exact-head merge proof or a matching green selection digest, clean/unlocked state, and ignored-local-data inventory (`docs/reference-configs/host-invariants.md`, level **E**). |
+| `rh worktrees` | `start`, `status`, `list`, `path`, `runtime`, `cleanup`, `sweep`, `clean` | Local isolated worktree lifecycle under `/tmp/<repo>-wt-<slug>`. `cleanup`, `sweep`, and `clean` require exact-head merge proof or a matching green selection digest, clean/unlocked state, and ignored-local-data inventory (`docs/reference-configs/host-invariants.md`, level **E**). |
 
 ## Explicit Denies and Exclusions
 
