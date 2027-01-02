@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { run as runProcess } from './helpers/repo-fixture';
+import { run as runProcess, withTempRepo } from './helpers/repo-fixture';
 const ROOT=join(import.meta.dir,'..');
 function fixture(contractChecks: string[] = []) {
   const root=mkdtempSync(join(tmpdir(),'explicit-verify-'));
@@ -136,5 +136,17 @@ describe('explicit verification owner',()=>{
       expect(run(root,['--test','../outside.test.ts']).status).not.toBe(0);
       expect(run(root,['--prepare-acceptance']).status).toBe(2);
     } finally {rmSync(root,{recursive:true,force:true});}
+  });
+  test('provider verification delegates only to the merge gate for the requested base', () => {
+    withTempRepo('verify-provider-', (repo) => {
+      const bun = join(repo, 'record-argv');
+      writeFileSync(bun, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+      const scripts = join(ROOT, 'scripts');
+      const result = runProcess('bash', [join(scripts, 'verify-sprint.sh'), '--base', 'origin/main'], repo, {
+        REPO_HARNESS_BUN_BIN: bun,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split('\n')).toEqual([join(scripts, 'merge-gate.ts'), 'run', '--base', 'origin/main']);
+    });
   });
 });

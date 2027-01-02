@@ -3,7 +3,12 @@ import { closeSync, existsSync, lstatSync, ftruncateSync, mkdirSync, mkdtempSync
 import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createHookEventTelemetry, HOOK_EVENT_TELEMETRY_PATH } from '../../src/cli/hook/event-telemetry';
+import {
+  createHookEventTelemetry,
+  HOOK_EVENT_TELEMETRY_PATH,
+  HOOK_EVENT_TELEMETRY_PROTOCOL,
+} from '../../src/cli/hook/event-telemetry';
+import type { HookIdentity } from '../../src/cli/hook/hook-input';
 import { appendSegmentedLog, SEGMENTED_LOG_ARCHIVE_BYTES, readSegmentedLog } from '../../src/effects/segmented-log';
 
 const roots: string[] = [];
@@ -139,4 +144,67 @@ describe('bounded hook event history', () => {
   });
 
 
+});
+
+function telemetryIdentity(overrides: Partial<HookIdentity> = {}): HookIdentity {
+  return { ...IDENTITY, ...overrides };
+}
+
+describe('hook event telemetry authority', () => {
+  test('writes one v2 record that carries the resolved identity', () => {
+    const repoRoot = fixture();
+    const record = createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent' }).finalize({
+      identity: telemetryIdentity({ host: 'codex', sessionId: 'session-1', runId: 'run-1', turnId: 'turn-1' }),
+      exitCode: 0,
+      blocked: false,
+      reason: 'ok',
+    });
+    const lines = readFileSync(join(repoRoot, HOOK_EVENT_TELEMETRY_PATH), 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual(record);
+    expect(Object.keys(record).sort()).toEqual([
+      'blocked', 'completed_at', 'elapsed_ms', 'event', 'event_id', 'exit_code', 'fingerprint',
+      'host', 'protocol', 'reason', 'route_id', 'run_id', 'session_id', 'started_at', 'turn_id',
+    ]);
+    expect(record).toMatchObject({
+      protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
+      host: 'codex',
+      session_id: 'session-1',
+      run_id: 'run-1',
+      turn_id: 'turn-1',
+      event: 'PreToolUse',
+      route_id: 'subagent',
+      exit_code: 0,
+      blocked: false,
+      reason: 'ok',
+    });
+    expect(record.elapsed_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test('semantic fingerprints detect repeated equivalent blocked events', () => {
+    const repoRoot = fixture();
+    const run = (reason: string) => createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent' }).finalize({
+      identity: telemetryIdentity(),
+      exitCode: 2,
+      blocked: true,
+      reason,
+    });
+
+    const first = run('blocked');
+    const second = run('blocked');
+    expect(first.event_id).not.toBe(second.event_id);
+    expect(first.fingerprint).toBe(second.fingerprint);
+    expect(run('handler-failed').fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test('telemetry write failure never changes the hook result record', () => {
+    const parent = fixture();
+    const notDirectory = join(parent, 'not-a-directory');
+    writeFileSync(notDirectory, 'occupied', 'utf8');
+    const telemetry = createHookEventTelemetry({ repoRoot: notDirectory, event: 'Stop', routeId: 'default' });
+    const result = { identity: telemetryIdentity(), exitCode: 0, blocked: false, reason: 'ok' };
+
+    expect(() => telemetry.finalize(result)).not.toThrow();
+    expect(telemetry.finalize(result).reason).toBe('ok');
+  });
 });

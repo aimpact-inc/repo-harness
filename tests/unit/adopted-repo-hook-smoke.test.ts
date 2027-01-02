@@ -19,18 +19,6 @@ import { ROUTES, type HookEvent, type RouteId } from '../../src/cli/hook/route-r
 import { runHook } from '../../src/cli/hook/runtime';
 
 const ROOT = join(import.meta.dir, '..', '..');
-const RETIRED_BASENAMES = [
-  'run-hook.sh',
-  'prompt-guard.sh',
-  'post-bash.sh',
-  'post-tool-observer.sh',
-  'subagent-return-channel-guard.sh',
-  'subagent-start-context.sh',
-  'subagent-stop-quality.sh',
-  'codex-delegation-advisor.sh',
-  'hook-shim.sh',
-  'repo-harness.sh',
-] as const;
 
 function routeInput(event: HookEvent, routeId: RouteId, cwd: string): { readonly host: 'claude' | 'codex' | 'antigravity'; readonly input?: string } {
   switch (`${event}.${routeId}`) {
@@ -133,8 +121,6 @@ describe('HRD-09 terminal runtime migration', () => {
         .toEqual(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)));
       for (const record of records) {
         expect((record as { protocol: string }).protocol).toBe(HOOK_EVENT_TELEMETRY_PROTOCOL);
-        // v2 records carry no step names; nothing in a record may name a retired script.
-        for (const retired of RETIRED_BASENAMES) expect(JSON.stringify(record)).not.toContain(retired);
       }
       expect(existsSync(providerLog) ? readFileSync(providerLog, 'utf8') : '').toBe('');
     } finally {

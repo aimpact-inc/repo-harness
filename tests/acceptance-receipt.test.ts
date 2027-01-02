@@ -1,7 +1,7 @@
 import { canonicalize } from '../src/core/evidence/canonical-json';
 import { observeActiveReviewAdmission } from '../src/effects/admission/issue-goal';
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
-import { parseAcceptancePolicy, modelRelation } from '../src/core/review/acceptance-receipt';
+import { acceptancePolicySource, parseAcceptancePolicy, modelRelation } from '../src/core/review/acceptance-receipt';
 import { modelFamily } from '../src/core/review/model-family';
 import { fixtureTemplate, recordFixtureAcceptance, fixtureReviewResult, run } from './helpers/repo-fixture';
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
@@ -1223,4 +1223,78 @@ test('retired benchmark output paths are no longer excluded from current review 
   expect(subject.status).toBe('ok');
   for (const path of retiredPaths) expect(subject.paths).toContain(path);
   expect(subject.excluded_paths).toContain(operational);
+});
+
+function deepSortKeys<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(deepSortKeys) as unknown as T;
+  if (value === null || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(record).sort().map(key => [key, deepSortKeys(record[key])])) as T;
+}
+
+describe('retained subject and receipt owners', () => {
+  test('shared subject binds committed, staged, unstaged and untracked content', () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-subject-'));
+    tempDirs.push(root);
+    const git = (args: string[]): string => {
+      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(result.stderr);
+      return result.stdout.trim();
+    };
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.name', 'Fixture']);
+    git(['config', 'user.email', 'fixture@example.invalid']);
+    writeFileSync(join(root, 'base.txt'), 'base');
+    git(['add', 'base.txt']);
+    git(['commit', '-qm', 'base']);
+    const base = git(['rev-parse', 'HEAD']);
+    writeFileSync(join(root, 'branch.txt'), 'branch');
+    git(['add', 'branch.txt']);
+    git(['commit', '-qm', 'branch']);
+    writeFileSync(join(root, 'staged.txt'), 'staged');
+    git(['add', 'staged.txt']);
+    writeFileSync(join(root, 'base.txt'), 'unstaged');
+    writeFileSync(join(root, 'untracked.txt'), 'untracked');
+    const subject = buildReviewSubject(root, { targetRef: base });
+    expect(subject.status).toBe('ok');
+    if (subject.status !== 'ok') throw new Error(subject.reason);
+    expect(subject.target_rev).toBe(base);
+    expect(subject.paths).toEqual(expect.arrayContaining(['base.txt', 'branch.txt', 'staged.txt', 'untracked.txt']));
+    const before = subject.review_subject_sha256;
+    writeFileSync(join(root, 'untracked.txt'), 'changed');
+    const changed = buildReviewSubject(root, { targetRef: base });
+    expect(changed.status).toBe('ok');
+    expect(changed.review_subject_sha256).not.toBe(before);
+  });
+
+  test('new acceptance uses only the merged generic-review source, not old launcher namespaces', () => {
+    const current = parseAcceptancePolicy('## Acceptance Policy\n\n```json\n{"protocol":2,"reviewer":"Codex","source":"generic-review","user_waiver":"allowed"}\n```');
+    expect(current.reviewer).toBe('Codex');
+    expect(acceptancePolicySource()).toBe('generic-review');
+    expect(() => parseAcceptancePolicy('## Acceptance Policy\n\n```json\n{"protocol":2,"reviewer":"Codex","source":"codex-review","user_waiver":"allowed"}\n```')).toThrow('source must be generic-review');
+  });
+});
+
+describe('AcceptanceReceipt native verification fingerprint', () => {
+  test('survives a semantics-preserving key-order change in the native report', async () => {
+    const { root, home, receipt } = await acceptedFixture();
+    const path = join(root, '.ai/harness/runs/acceptance.report.json');
+    const report = JSON.parse(readFileSync(path, 'utf8'));
+    const sorted = deepSortKeys(report);
+    expect(sorted).toEqual(report);
+    expect(JSON.stringify(sorted)).not.toBe(JSON.stringify(report));
+    writeFileSync(path, JSON.stringify(sorted, null, 2) + '\n');
+    const verified = await verifyAcceptance({ root, authorityHome: home, authority: authorityFor(root) });
+    expect(verified.verification_evidence_sha256).toBe(receipt.verification_evidence_sha256);
+    expect(verified.disposition).toBe('external_pass');
+  }, 30000);
+
+  test('refuses a report whose actual execution command has changed', async () => {
+    const { root, home } = await acceptedFixture();
+    const path = join(root, '.ai/harness/runs/acceptance.report.json');
+    const report = JSON.parse(readFileSync(path, 'utf8'));
+    report.results[0].command = 'forged different command';
+    writeFileSync(path, JSON.stringify(report, null, 2) + '\n');
+    await expect(verifyAcceptance({ root, authorityHome: home, authority: authorityFor(root) })).rejects.toThrow('immutable evidence');
+  }, 30000);
 });

@@ -23,7 +23,7 @@ Owns the package workflow contract, repo opt-in marker, templates, capability no
 ## Refresh Hints
 
 - `bun run test:files tests/install-agent-fleet.test.ts --timeout 60000 --max-concurrency 1`
-- `bun test tests/workflow-contract.test.ts tests/scaffold-parity.test.ts`
+- `bun test tests/workflow-contract.test.ts`
 - `bun scripts/capability-resolver.ts validate --format text`
 - `bun run check:helpers`
 <!-- END CAPABILITY CONTEXT -->
