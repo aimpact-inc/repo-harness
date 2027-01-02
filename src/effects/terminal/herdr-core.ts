@@ -523,6 +523,14 @@ export function hcRm(terminalAddress: string, options: HerdrCoreOptions = {}): s
   return result.removed;
 }
 
+/** Remove a finished terminal without blocking the operator; the core refuses live terminals. */
+export async function hcRmAsync(terminalAddress: string, options: HerdrCoreOptions = {}): Promise<string> {
+  const target = (await hcGetAsync(terminalAddress, options)).address;
+  const result = await invokeAsync('hc', ['rm', '--json', '--', target], options);
+  if (result.removed !== target) throw invalidResponse('rm has no matching removed address');
+  return target;
+}
+
 /** One `hc events --json` line. A heartbeat (every 15 s by default) only proves the stream is alive: null. */
 function streamItem(line: string): HcStreamItem | null {
   const value = parseObject('hc', line);

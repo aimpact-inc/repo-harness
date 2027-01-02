@@ -31,6 +31,7 @@ interface Pane {
   readonly seat_ref: string | null;
   readonly issue: number | null;
   readonly host: ConversationHost | null;
+  readonly finished?: true;
 }
 
 interface Props {
@@ -129,7 +130,7 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
   const request = signal(1);
   const focus = (id: string) => batch(() => { touch(id); request.update(n => n + 1); });
   let dock: DockAreaRef;
-  const endTarget=signal<{readonly id:string;readonly binding:string}|null>(null);
+  const endTarget=signal<{readonly id:string;readonly binding:string;readonly finished:boolean}|null>(null);
   let terminating=false, dockLive=true;
   const uncertain = new Map<string,OperatorConversationV1|null>();
   const confirmEnd=async()=>{
@@ -160,7 +161,7 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
           if(props.chat.stale()||(uncertain.has(pane.binding)&&uncertain.get(pane.binding)===props.chat.conversation())){
             showCodeFailure("code.endShell.unknown",null);return;
           }
-          endTarget.set({id,binding:pane.binding});
+          endTarget.set({id,binding:pane.binding,finished:pane.finished===true});
         }
         : null;
     },
@@ -177,7 +178,7 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
       <Dialog testID="code-end-terminal-confirm" open={endTarget()!==null} onOpenChange={open=>{if(!open)endTarget.set(null);}}>
         <DialogHeader>
           <DialogTitle>{t("code.endShell")}</DialogTitle>
-          <DialogDescription>{t("code.endShell.confirm")}</DialogDescription>
+          <DialogDescription>{t(endTarget()?.finished ? "code.endShell.dismiss" : "code.endShell.confirm")}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button testID="code-end-terminal-cancel" size="sm" variant="outline" onPress={()=>endTarget.set(null)}>{t("code.endShell.cancel")}</Button>
@@ -233,10 +234,10 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
                 binding={thread().binding}
                 paneActions={controls.actions(panel.id)}
                 onPaneAction={event => void controls.invoke(panel.id, event.id)}
-                interactive={props.writable}
+                interactive={props.writable && !thread().finished}
                 focusRequest={keyboard() === panel.id ? request() : 0}
                 connecting={t("code.checking")}
-                watching={label(panel.id)}
+                watching={thread().finished ? t("code.completedTool") : label(panel.id)}
                 ended={t("code.ended")}
               />
             </View>}
@@ -255,7 +256,7 @@ export function CodeArea(props: Props) {
   const missing = () => !!(props.selection.binding || props.selection.seatRef) && !requested(threads(), props.selection);
   const available = () => threads().length > 0 && !missing();
   // Never reuse a panel instance across a binding change, even for the same issue.
-  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => t.binding)]);
+  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => [t.binding, t.finished === true])]);
   return (
     <View testID="code-area" class="flex-1 min-h-0">
       <If when={available()} else={
