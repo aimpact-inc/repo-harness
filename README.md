@@ -1,388 +1,209 @@
 <div align="center">
 
-# repo-harness
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/desktop/assets/logos/repo-harness-carrot-mark.svg" alt="Repo Harness carrot logo" width="96">
 
-### Drive agent work from the cloud. Run it on your own machine. Review the PR.
+# Repo Harness
 
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/repo-harness-hook-carrot.png" alt="repo-harness hooks leading Codex and Claude forward with repo-local workflow state" width="820">
+### One desktop app to direct AI agents across all your projects.
 
-[![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
+[![Latest release](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#supported-hosts)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#quick-start)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
-[Quick start](#quick-start) · [Cloud and local](#cloud-and-local) · [How it works](#how-it-works) · [Commands](#command-cheat-sheet) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
+[Quick start](#quick-start) · [The app](#the-app) · [How work gets done](#how-work-gets-done) · [Under the app](#under-the-app) · [Usage guide](docs/usage.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
 ---
 
-`repo-harness` (`rh`) is the bridge between cloud-first agent development and
-your local machine. You drive the work from a Claude cloud thread, often from
-a phone or a tablet. Your local machine supplies what the cloud does not have:
-your secrets, your signed-in agent CLIs (Claude, Codex, Antigravity, Pi) and
-their compute. The GitHub issue and its PR carry the task between the two.
+Repo Harness is a desktop app for a person who runs coding agents on more than
+one project. Each project has its own PM, an agent that you talk to in the app.
+You say what you want. The PM keeps the plan, gives the work to other agents and
+tells you what came back.
 
-`rh` is a CLI, a set of hooks and a set of skills. It wraps an existing
-repository, so agents can do long-running work across sessions, machines and
-worktrees. Each change ends as a PR with evidence that a human can review in
-minutes. The human job is one decision: **accept the change or not.**
+The agents run on your computer, with the subscriptions that you already have.
+The work stays in your GitHub issues and pull requests, where other people can
+check it.
 
-## Why
-
-| Without a harness | With repo-harness |
-| --- | --- |
-| Context lives in a chat thread and dies with it. | The **GitHub issue and PR** own the task. A new session re-reads them and continues from the next step. |
-| The cloud agent cannot reach your keys, your accounts or your other agents. | The **local profile** runs seats in Herdr panes on your machine. The **cloud profile** hands local work to it and fails closed on local-only commands. |
-| "Done" means "the agent said it is done." | The PR carries **changed files, executed checks, residual risk and rollback**. Execution evidence and acceptance are separate records. |
+- **See what needs you.** Home lists the questions and decisions that wait for
+  you in all your projects.
+- **Correct the direction, not the code.** The whiteboard shows the goal, what is
+  decided and what is still open. Press the part that is wrong and tell the PM.
+- **Know what is happening.** See which agent works on which task, and how far
+  each pull request is.
+- **Keep the last word.** The PM cannot merge, release or deploy. You decide.
 
 ## Quick start
 
-Install Repo Harness Desktop to get the app, Bun, the global `rh` command and user-level Agent integration. Use a Git working tree. macOS and Linux need Bash. Windows needs Git for Windows. The local profile also uses [Herdr](https://herdr.dev/). The installer verifies the platform archive before it changes your installation.
+### 1. Install the app
+
+You need Git, the [GitHub CLI](https://cli.github.com/) signed in to your account,
+and at least one [supported agent](#supported-hosts) that is installed and signed in.
 
 ```bash
-# 1. Install Desktop and the Agent adapters
+# macOS and Linux
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows (PowerShell). Install Git for Windows first.
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-Rerun the terminal installer to replace Desktop and its bundled CLI. If an
-installation is stopped and `rh` is missing, run the installer again. Set
-`REPO_HARNESS_VERSION` to pin a release. A release must include the native
-archive and its SHA-256 file. If the installer reports a PATH instruction,
-apply it before using `rh` in a new shell. Review pending hooks in your Agent.
+The installer checks the download, installs the app and connects it to your
+agents. It also adds the `rh` command and, if it is missing, the terminal service
+of [Herdr](https://herdr.dev/) that runs the agents. If it prints a `PATH`
+instruction, follow it. Codex runs the new hooks only after you approve them with
+`/hooks`.
 
-The default
-install has core and every hard-dependency plugin that your host can run. Use
-`--plugins <ids>` to set an exact list. `rh update` keeps that list.
-[Install profiles](docs/reference-configs/install-profiles.md)
+> On macOS, use this command and not a download from the browser. The app is not
+> notarized yet, so macOS blocks the browser download.
 
-Run `rh update --report-language follow` to install `global-working-rules` and
-`harness-workflow` in the selected hosts' user files. The workflow applies only
-in repositories with `.ai/harness/policy.json`. Project rules take precedence.
-Keep personal instructions outside the markers. Check each host with `rh setup check`.
+### 2. Open your first project
 
-```bash
-# 2. From the root of the repository you want to adopt: preview, then apply
-rh init --dry-run   # reports every file it would write; writes nothing
-rh init
-```
+1. Open **Repo Harness** and choose **Open repository**. Select the folder of a
+   project that is on GitHub.
+2. If the folder is new to Repo Harness, press **Set up and open**. The setup adds
+   an `.ai` folder and a few `.gitignore` lines. Your code stays unchanged.
+3. Choose the agent and the model for your PM. The app lists the ones that it
+   finds on your computer.
+4. Choose which agents write and review code, or keep the current settings.
+5. Press **Start project introduction**. Read the message that the app prepares,
+   change it if you want, and send it.
 
-Init ends with a `=== Migration Report ===` and an `--- External Tooling ---`
-readiness block. Open an agent in the repo and give it an issue.
+The PM reads the project, tells you what is already there and asks for the
+decisions that it needs.
 
-> **Updating:** 0.46.0 and later use the current install/update chain.
-> Older versions require a fresh install in a clean host environment. Keep the
-> existing host and project data for review; no automatic migration is supported.
+### Update or remove
 
-<details>
-<summary><b>What <code>init</code> adds to your repository</b></summary>
+Run the installer again to update. The app does not update itself. To remove what
+Repo Harness added to your agents, preview with `rh uninstall --dry-run`, then run
+`rh uninstall`. An installation from before 0.46.0 is set up again and not upgraded.
+Your project files stay. The [usage guide](docs/usage.md#update-and-remove) has the
+details.
 
-From a `rh init --dry-run` on a fresh repository (abridged):
+## The app
 
-```text
-your-repo/
-├── .ai/
-│   ├── context/capabilities.json       # capability registry, only without archctx
-│   └── harness/
-│       └── policy.json                 # repository policy; it also opts the repo in
-└── .gitignore                          # one managed block appended
-```
-
-The repository owns `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `package.json`.
-Init leaves these files alone. Install and update reconcile the current host.
-The PM reviews and distils historical project intent before retiring obsolete
-generated data. User-edited and unknown files stay.
-
-No helper script, reference document or empty directory is copied in. Repos call
-`rh run <helper>` and read shared standards with `rh docs show <doc id>`.
-`rh config restore --repo <worktree>` undoes an init.
-
-</details>
-
-> Upgrade, uninstall, Pi and Windows tool pinning are in the
-> [usage guide](docs/usage.md#install-in-depth).
-
-## Cloud and local
-
-`rh` keeps two install profiles apart. The install state records the profile,
-and each command declares where it runs (`local`, `cloud` or `both`).
-
-| | Local profile (default) | Cloud profile |
-| --- | --- | --- |
-| Where | Your Mac, Linux or Windows machine | A hosted agent container, for example a Claude cloud thread |
-| Install | `rh install` | `rh install --target claude --profile cloud` |
-| Hooks | Claude, Codex, Antigravity and Pi adapters | None |
-| Plugins | Your selection | `architecture,product` only |
-| Herdr and seats | `hc`, Herdr skill, worker and review seats, retained board commands | Not installed. Local commands fail with `remote_only` |
-| GitHub | `gh` with batched GraphQL reads | REST only, including `rh publication merge` |
-| Secrets | Stay on this machine | Not added to the container |
-
-A cloud session hands local work to your machine through Remote Control, with
-the `repo-harness-cloud-bridge` skill. Quota is read locally and machine
-load is observed through connected Herdr resources.
-
-```bash
-rh commands --json   # every command with its plugin and environment
-rh doctor --json     # install-profile.profile and the remote_only list
-```
-
-## How it works
-
-```mermaid
-flowchart TB
-  Owner["Owner<br/><sub>cloud thread · phone</sub>"] --> Issue["GitHub issue<br/><sub>scope · deps · acceptance</sub>"]
-  Issue --> Dispatch["rh board dispatch<br/><sub>local machine</sub>"]
-  subgraph Seat["Seat in a Herdr pane (Claude · Codex · Antigravity · Pi)"]
-    direction LR
-    Start["SessionStart hook<br/><sub>project context</sub>"] --> Work["Bounded work<br/><sub>task worktree, host permissions</sub>"]
-    Work --> Guard["Agent runtime"]
-    Guard --> Verify["Typecheck +<br/>affected tests"]
-    Verify -->|fail| Work
-  end
-  Dispatch --> Start
-  Verify -->|pass| PR["Pull request<br/><sub>changes · checks · risk · rollback</sub>"]
-  PR --> Review["Review seat<br/><sub>when risk requires it</sub>"]
-  Review --> Merge["Merge<br/><sub>policy-gated</sub>"]
-  Merge --> Closeout["rh board closeout<br/><sub>close seats, remove worktree</sub>"]
-  Work -. Stop hook .-> StopCheck["Protected-path & meter notices"]
-```
-
-Three layers, each with one owner:
-
-| Layer | What lives there | Owner |
-| --- | --- | --- |
-| **Task authority** | Scope, claims, status, dependencies, review evidence | The GitHub issue and its PR |
-| **Repo context** | `docs/spec.md`, `docs/prds/`, `docs/reference-configs/`, `tasks/lessons.md`, `.ai/context/`, `.ai/harness/` | Your repository (written by `rh init`) |
-| **Runtime** | CLI, typed hook handlers, helpers (`rh run <helper>`), skills, seat config | The globally installed package. It is never vendored into your repo |
-
-User-level adapters (`~/.claude/settings.json`, `~/.codex/hooks.json` and the
-Antigravity and Pi equivalents) route host events into `repo-harness-hook`.
-In a repository that has not opted in, the hook exits silently.
-
-### Seats
-
-A seat is one agent session in a Herdr pane on the local machine. Worker seats
-do the work in task worktrees. Review seats accept or reject PRs.
-
-- Seats take native routes first: the official `claude`, `codex` and `agy`
-  CLIs. `rh seats pool` shows which models this machine can serve.
-- Each runtime controls its seat permissions. `rh seats argv <seat>` prints the exact command.
-- `rh quota` reads the rate-limit windows of each provider account, so work can
-  be routed by remaining quota.
-
-### One task, two sessions
-
-A session can end in the middle of a task. The next session, on another day,
-host or agent, continues from the branch, the issue and the PR, not from the
-old chat. No local handoff file is written:
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant I as GitHub issue + PR
-  participant A as Session A (Codex)
-  participant R as Repo files
-  participant B as Session B (Claude)
-  A->>I: Read scope, claims, linked PRs
-  A->>R: Work on a branch, run checks
-  A->>I: Push commits, write result and next step in the PR
-  Note over A: Session ends (context limit, reboot)
-  A-->>R: Stop hook reports protected-path changes and seat reset notices
-  B->>R: SessionStart emits the worktree convention and architecture notices
-  B->>I: Re-read issue, latest claim, PR
-  B->>R: Continue from the step the PR names
-  B->>I: Final checks, risk and rollback in PR
-```
-
-## Design principles
-
-- **Cloud first, local for trust.** The owner drives from the cloud. Secrets,
-  accounts and agent compute stay on the local machine. Each command declares
-  where it runs. A command for one profile fails closed in the other.
-- **Files over chat.** Durable truth lives in the issue, the PR and repo files.
-  Chat history, transcripts and agent memory are caches.
-- **Evidence over narration.** A passing check proves that a command ran.
-  Acceptance is a separate receipt. Reviewers read the PR description first,
-  then the diff and the trace.
-- **Host-owned edits.** Hooks deliver context and messages. They do not intercept file edits or shell commands. They
-  never make product decisions, merge, publish or bypass review.
-- **One source per rule.** Each rule, route and command list has one
-  authority in code. `rh commands --json` and `rh doctor` read it; docs do not
-  copy it.
-
-## Engineering workflow
-
-Use [Evidence-Driven Development (EDD)](docs/reference-configs/agentic-development-flow.md) as the single lifecycle entry: intent, evidence, work, verify, learn, deliver and reclaim. Direct Development is the default; multi-writer work coordinates through project PM and BBS. Legacy auto-pilot, council and standalone PM CLI/MCP and Bot dispatch entrypoints are retired. Night Shift is not delivered.
-
-## What you get
-
-| | |
+| Page | What you do there |
 | --- | --- |
-| **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
-| **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
-| **Seats** | Workers and review seats in Herdr panes, with native permissions. The project PM coordinates work; roles are not extra tool grants. |
-| **Issue board** | Retained `rh board` commands read parent issues and coordinate eligible dispatch, acceptance, publication and verified closeout within native authority. |
-| **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
-| **Architecture context** | ArchContext model, module review prompts, slices, fitness rules and measured refactor findings. |
-| **Operator console and desktop app** | A loopback-only board for tasks, repos, agents, skills, hooks and architecture, in a browser or a native desktop app. |
+| **Home** | See what waits for you in all projects, which agents are busy or stuck, and what was merged today. Answer a question with one press when it has choices. Replay the recorded work of a day. |
+| **Whiteboard** | See the goal, the decisions, the assumptions and the open questions of a project as one map. Change the goal, or quote a box to the PM. Switch to the **feature tree** to see what the product does for its users and how far each feature is. |
+| **Project PM** | Press a project in the sidebar. Talk with its PM at the left and follow the agents that work for it at the right. |
+| **Conversation** | Read the messages, tool steps and code changes of the agents that run in a terminal. |
+| **Progress** | Follow each plan and its tasks as a list, on a production line or as a live map of all your projects. |
+| **Architecture** | See the modules, layers, flows and history of the code, and which modules a pull request touches. |
+| **Docs** | Read the product spec and the architecture decisions of the project. |
+| **Environment** | See what is wrong with the agent setup on this computer and repair it. Choose the agents and models, and see the quota that is left and the load of your machines. |
+| **Tools** | See the skills, sub-agents, MCP servers and connectors that your agents have, for the computer and for one project. |
 
-## Command cheat sheet
+Switch from **Bot** to **Code** at the top of the window to work in the terminals
+of your agents, side by side, without leaving the app. The app is in English and
+Chinese, in light and dark.
 
-| Goal | Command |
-| --- | --- |
-| Install or reconcile the global runtime | `rh install` · `rh update` |
-| Install in a cloud container | `rh install --target claude --profile cloud` |
-| Read-only health check | `rh doctor` · `rh setup check` · `rh status` |
-| List every command and where it runs | `rh commands --json` |
-| Adopt a repository | `rh init --dry-run` → `rh init` |
-| Run a workflow helper | `rh run <helper>` |
-| Read a parent issue board | `rh board --parent <n> --json` · `rh board parents --json` |
-| Dispatch and review on the local machine | `rh board dispatch --parent <n>` · `rh board review` |
-| Clean up after a merge | `rh board closeout --pr <n>` |
-| Ask the owner without blocking | `rh ask "<question>" --boundary ordinary` |
-| Seats and quota | `rh seats pool` · `rh seats argv <seat>` · `rh quota` |
-| Acceptance review | `rh board review` · `rh review publish\|collect` ([details](docs/usage.md#persistent-acceptance-review)) |
-| Merge an accepted PR | `rh publication merge` ([policy](docs/control-bot-boundary.md#bot-modes-and-merge)) |
-| Architecture facts and review prompt | `rh arch module list --json` · `rh arch module review-prompt <capability> --json` |
-| Refactor findings | `rh arch refactor recommendations` · `rh arch refactor decide <id> accept\|defer\|reject --reason "…"` |
-| Local console | `rh operator serve` |
-| Worktrees | `rh worktrees list` → `rh worktrees clean --ids … --expected-digest …` |
-| Reference docs | `rh docs list` · `rh docs show harness-overview` |
-| Preview uninstall | `rh uninstall --dry-run` |
+A new project has no whiteboard, feature tree or architecture model yet. Each page
+says how to add the one that it shows. When the app cannot read something, it shows
+that as unknown and not as zero or done.
 
-## Reviewing agent work
-
-Start with the PR description: goal, scope, changes, commands that passed,
-external acceptance, residual risk and rollback. Then read the diff, then the
-latest run trace. Accept only when checks pass and external acceptance is
-`pass`, `not_required` or an explicit override.
-
-| Agents read first | Humans review first |
-| --- | --- |
-| The current prompt and referenced files | PR description |
-| `AGENTS.md` / `CLAUDE.md` | Changed files and diff |
-| The GitHub issue and PR | Verification records and run trace |
-| Latest claim status on the issue | Residual risk and rollback |
-
-When a summary disagrees with the issue, the PR or the checks, the source
-artifacts win.
-
-Execution evidence and acceptance are separate authorities. A green check is
-not an approval, and a reviewer record is not a merge permission:
+## How work gets done
 
 ```mermaid
 flowchart LR
-  Checks["Checks ran<br/><sub>execution evidence</sub>"] --> Receipt
-  Review["Acceptance review<br/><sub>pass · not_required · override</sub>"] --> Receipt
-  Receipt["Acceptance receipt<br/><sub>bound to the final content</sub>"] --> Gate{"Base-branch policy<br/>acceptance_merge = on?"}
-  Gate -->|yes| Merge["publication merge"]
-  Gate -->|no| Human["Human merges"]
+  You["You<br/><sub>say what you want</sub>"] --> PM["Project PM<br/><sub>keeps the plan</sub>"]
+  PM --> Issue["GitHub issue<br/><sub>goal · limits · done when</sub>"]
+  Issue --> Worker["Worker<br/><sub>own branch and worktree</sub>"]
+  Worker --> PR["Pull request<br/><sub>changes · checks · risk</sub>"]
+  PR --> Review["Another agent reviews<br/><sub>when the risk needs it</sub>"]
+  Review --> Decide["You<br/><sub>merge or send back</sub>"]
+  Review -. result .-> PM
+  PM -. report or question .-> You
 ```
 
-## Operator console and desktop app
+- **The PM coordinates.** It writes issues, starts workers and reviews, and keeps
+  the whiteboard up to date. It writes no code.
+- **A worker makes one change.** It works on its own branch, in its own copy of
+  the repository, and opens a pull request.
+- **Another agent reviews.** The agent that wrote the code never reviews it.
+- **You decide.** The PM recommends a merge with its evidence, and you make it.
+  Releases, production deployments, passwords and keys also stay with you.
 
-`rh operator serve` starts a local board on loopback only. It shows what needs
-you, what to continue, stage counts and today's merges across every
-registered repository. The desktop app in [`desktop/`](desktop/README.md)
-starts the same server and shows it in a native window on macOS, Windows and
-Linux.
-
-<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/operator-console/console-home.png" alt="repo-harness operator console home page with Needs you, Continue, Stages and Today panels" width="900">
-
-The document viewer reads committed files. Change product intent and decisions
-through a PR. In Environment, configure enabled runtimes and review assignments.
-Run `rh update` to migrate retired document settings. See the
-[usage guide](docs/usage.md#local-operator-console).
-
-## Skills
-
-All hosts get the same skill names, unless the table names a host. **Bot**
-skills choose scope, workers and acceptance. **Worker** skills carry out
-assigned steps.
-
-| Skill | Group | Purpose |
-| --- | --- | --- |
-| `repo-harness` | Bot | Route explicit harness actions |
-| `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
-| `repo-harness-product` | Bot | PRD drafting and Goal preparation |
-| `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
-| `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
-| `repo-harness-setup` | Worker | Install, migration, repair or scaffold |
-| `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
-| `repo-harness-architecture` | Worker | Explicit-only model and boundary work |
-| `windows-python-first` | Worker | Native Windows file and shell work through Python |
-
-The manifest at `assets/skill-commands/manifest.json` is the source of truth.
-`merge-gate` is a CLI judge and has no packaged SKILL.md. `hooks-init` and
-`docs-init` are internal init steps, not public commands. More in the [usage guide](docs/usage.md#skills).
+Work that you start in the app runs on this computer. GitHub keeps the issues and
+the pull requests, so a new session or another agent can continue without the old
+chat. Repo Harness has no hosted service of its own.
 
 ## Supported hosts
 
-`src/cli/hook/route-registry.ts` owns the hook routes. `rh status` shows the
-route coverage of each host.
+| Agent | Writes code | Reviews | Connected through |
+| --- | --- | --- | --- |
+| **Claude Code** | Yes | Yes | User-level hooks and skills |
+| **Codex** | Yes | Yes | User-level hooks and skills. Approve the hooks with `/hooks` |
+| **Antigravity** | Yes | As backup | User-level hooks and skills, after `rh install --target antigravity` |
+| **Pi** | Yes | Yes | The Repo Harness package for Pi |
 
-| Host | Hook routes | Notes |
-| --- | --- | --- |
-| **Claude** | 5, via `~/.claude/settings.json` | Context, subagent delivery, inbox, mail hint and Stop. No hooks on the cloud profile |
-| **Codex** | 4, via `~/.codex/hooks.json` | Session context, subagent context and Stop. Trust the hooks in Codex with `/hooks` |
-| **Antigravity** | 3, via `rh install --target antigravity` | Session context, inbox and Stop |
-| **Pi** | 3 | Optional. Registered when `pi` is on `PATH` |
+The app shows the agents and models that it finds and that can act as the PM. Each
+agent keeps its own permissions and sign-in. Repo Harness does not change them.
 
-## What repo-harness is not
+The Desktop app runs on macOS (Apple silicon and Intel), Windows (x64) and Linux
+(x64). Linux on arm64 has [the command line only](docs/usage.md#install-in-depth).
 
-- Not a hosted agent gateway, product runtime or database service.
-- Not a way around provider terms: rh refuses a seat that routes a Claude or
-  Antigravity model through a third-party gateway.
-- Not a replacement for your repo's build, test, deploy or release process.
-- Not vendored: downstream repos call `rh run <helper>`. No helper scripts are
-  copied into them.
+## Under the app
+
+You do not need this part to use the app. It is for people who want to script
+Repo Harness, use it without a window or change it.
+
+| Part | What it does |
+| --- | --- |
+| **`rh`** | The command line that the app uses. The app brings its own copy. |
+| **Hooks** | Give an agent the project context and its messages. They do not block commands or file edits. |
+| **Seats** | The workers and reviewers. Each one is an agent in a Herdr terminal with a chosen model. |
+| **Skills** | Instructions that teach an agent a task, for example to keep the feature tree. |
+| **Repository files** | `.ai/harness/policy.json` turns Repo Harness on for a repository. Hooks stay silent in the others. |
+
+| To do this | Run |
+| --- | --- |
+| Check this computer | `rh doctor` · `rh setup check` |
+| Set up a repository from a terminal | `rh init --dry-run`, then `rh init` |
+| See the quota that is left | `rh quota` |
+| See the models for workers and reviewers | `rh seats pool` |
+| Merge when acceptance and checks allow it | `rh publication merge` |
+| Install the command line in a Claude cloud session | `rh install --target claude --profile cloud` |
+| List every command | `rh commands --json` |
+
+A cloud session has no local agents. It works on issues and pull requests and
+leaves local work to your computer. See
+[install profiles](docs/reference-configs/install-profiles.md#cloud-profile).
 
 ## Documentation
 
 | Topic | Where |
 | --- | --- |
-| Install in depth, update, uninstall, rollback | [`docs/usage.md`](docs/usage.md) |
-| Install profiles, plugins and the cloud profile | [`install-profiles.md`](docs/reference-configs/install-profiles.md) |
-| Harness overview: flow, roles, tools | [`harness-overview.md`](docs/reference-configs/harness-overview.md) |
-| Hook routes, guards and debugging | [`hook-operations.md`](docs/reference-configs/hook-operations.md) |
-| Agentic development flow (P1/P2/P3, PRDs) | [`agentic-development-flow.md`](docs/reference-configs/agentic-development-flow.md) |
-| Bot integration and merge policy | [`control-bot-boundary.md`](docs/control-bot-boundary.md) |
-| `rh` command allowlist for Claude Code | [`rh-command-allowlist.md`](docs/reference-configs/rh-command-allowlist.md) |
-| External tooling (Herdr, Mermaid) | [`external-tooling.md`](docs/reference-configs/external-tooling.md) |
-| Architecture map | RH.app Architecture (from `.archcontext/model/`) |
-| Product spec | [`docs/spec.md`](docs/spec.md) |
+| Install, update and remove in depth, commands, messages between agents | [Usage guide](docs/usage.md) |
+| Desktop installation, packages and development | [Desktop](desktop/README.md) |
+| How agents plan, work, verify and deliver | [Engineering workflow](docs/reference-configs/agentic-development-flow.md) |
+| Whiteboard and feature tree | [Whiteboard](docs/reference-configs/whiteboard.md) · [Feature tree](docs/reference-configs/feature-tree.md) |
+| Plugins and the cloud profile | [Install profiles](docs/reference-configs/install-profiles.md) |
+| Hooks | [Hook operations](docs/reference-configs/hook-operations.md) |
+| Merge policy and external Bots | [Control Bot boundary](docs/control-bot-boundary.md) |
+| What the product is for, and what it is not | [Product spec](docs/spec.md) |
 
 ## Contributing
 
 ```bash
-git clone https://github.com/aimpact-inc/repo-harness.git ~/Projects/repo-harness
-cd ~/Projects/repo-harness && bun src/cli/index.ts update
-bun run check:ci   # the single CI-equivalent gate
+git clone https://github.com/aimpact-inc/repo-harness.git
+cd repo-harness && bun install --frozen-lockfile
+bun run check:ci   # the same checks as CI
 ```
 
-Hook handlers live in `src/cli/hook/`, helpers in `scripts/`, canonical
-reference docs in `docs/reference-configs/` (the packaged subset is listed in
-`package.json`). Each PR adds one changelog fragment under
-`docs/changelog.d/`. See the [maintainer reference](docs/usage.md#maintainer-reference)
-for release lanes and skill sync.
+The app is in [`desktop/`](desktop/README.md), the command line in `src/`. A pull
+request that changes behavior adds one
+[changelog fragment](docs/changelog.d/README.md). The
+[maintainer reference](docs/usage.md#maintainer-reference) covers releases.
 
-## Built on
-
-| Tool | Used for |
-| --- | --- |
-| [herdr](https://herdr.dev/) (`hc`) | Peer-terminal runtime on the local machine: seats, notices, the acceptance reviewer |
-| `mermaid` | Authoring and readability review for architecture diagrams |
-| ArchContext (`archctx`) | The architecture model and code facts behind `rh arch` |
-
-None of these are vendored into your repository. See
-[external tooling](docs/reference-configs/external-tooling.md) for how each is installed.
+Repo Harness builds on [Herdr](https://herdr.dev/) for terminals,
+[NSH](https://github.com/longbridge/nsh) for the desktop app and ArchContext for
+the architecture model.
 
 ## Release & license
 
