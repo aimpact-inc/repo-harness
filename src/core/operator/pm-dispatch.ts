@@ -25,10 +25,11 @@ export const renderInstruction = ({ work_intent, goal, limits, done_when: done, 
 const quote = (text: string) => text.split('\n').map(line => `> ${line}`.trimEnd());
 
 /** The report of a change of an issue, in the form that rh reads for a scope change. It keeps the old words. */
-export function renderIssueChange(input: { readonly edits: readonly { readonly old_text: string; readonly new_text: string }[]; readonly why: string; readonly affects: readonly number[]; readonly work_intent?: WorkIntent }): string {
+export function renderIssueChange(input: { readonly edits: readonly { readonly old_text: string; readonly new_text: string }[]; readonly why: string; readonly affects: readonly number[]; readonly work_intent?: WorkIntent; readonly modules?: readonly string[] }): string {
   return [
-    SCOPE_CHANGE_HEADER, 'Re: coordinator decision', input.edits.length > 0 ? 'Changed: the body of this issue; the old and the new words are below' : 'Changed: work intent and its evidence focus',
+    SCOPE_CHANGE_HEADER, 'Re: coordinator decision', input.edits.length > 0 ? 'Changed: the body of this issue; the old and the new words are below' : 'Changed: work intent, modules or evidence focus',
     ...(input.work_intent === undefined ? [] : [`Work intent: ${input.work_intent}`, `Evidence focus: ${WORK_INTENT_GUIDANCE[input.work_intent]}`]),
+    ...(input.modules === undefined ? [] : [`Modules: ${input.modules.length === 0 ? '[]' : input.modules.join(', ')}`]),
     `Why: ${input.why}`, `Affects: ${input.affects.map(number => `#${number}`).join(', ')}`,
     ...input.edits.flatMap(edit => ['', 'Old:', ...quote(edit.old_text), '', 'New:', ...quote(edit.new_text)]),
   ].join('\n');

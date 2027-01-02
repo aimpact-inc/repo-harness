@@ -2103,7 +2103,7 @@ test('dispatch packet presents the current write-access PM App instruction and t
   const instruction = (goal: string) => renderInstruction({
     work_intent: 'refactor', goal: { text: goal, source },
     limits: [{ text: 'Keep native user settings', source }],
-    done_when: [{ text: 'Old implementation is retired', source }], modules: [],
+    done_when: [{ text: 'Old implementation is retired', source }, { text: 'Verify: `bun test current.test.ts`', source }, { text: 'Verify: user sees correct page', source }], modules: [],
   });
   const change = (why: string, affects = '#4201') => [
     'repo-harness scope change', 'Re: coordinator decision', 'Changed: confirmed replacement scope',
@@ -2118,10 +2118,12 @@ test('dispatch packet presents the current write-access PM App instruction and t
       { ...record(6, change('Unrelated scope', '#9999')), url: 'https://github.com/o/r/issues/4200#issuecomment-6' },
     ] },
     issues: [{ status: 'observed', issue: 4201, title: 'Replace implementation',
-      body: 'Original body suggests an obsolete narrow patch.',
+      body: 'Original body suggests an obsolete narrow patch.\n\n- Verify: `bun test stale.test.ts`',
       comments: { truncated: false, comments: [
         record(1, instruction('Superseded goal')), record(2, instruction('Replace the retired implementation')),
         record(3, instruction('Untrusted goal'), 'NONE'), record(4, 'App chatter is not an instruction'),
+        { ...record(7, instruction('Cloud-origin goal')), performed_via_github_app: { slug: 'claude' } },
+        record(8, 'repo-harness scope change confirmed\nRe: https://github.com/o/r/issues/4200#issuecomment-5'),
       ] },
     }],
   });
@@ -2136,6 +2138,13 @@ test('dispatch packet presents the current write-access PM App instruction and t
   expect(doc).toContain('authority is not independently verified');
   expect(doc).not.toContain('Superseded goal');
   expect(doc).not.toContain('Untrusted goal');
+  expect(doc).not.toContain('Cloud-origin goal');
+  expect(doc).toContain('Observed scope confirmation (worker identity unverified): https://github.com/o/r/issues/4200#issuecomment-5');
+  const commands = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+  expect(commands).toContain('bun test current.test.ts');
+  expect(commands).not.toContain('bun test stale.test.ts');
+  expect(commands).not.toContain('user sees correct page');
+  expect(commands).not.toContain('source]');
   expect(doc).not.toContain('App chatter');
   expect(doc).not.toContain('Unrelated scope');
   expect(doc).not.toContain('<=10-file');
@@ -2258,10 +2267,19 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
         status: 'observed',
         issue: issueNumber,
         title: `issue ${issueNumber}`,
+        labels: issueNumber === 3 ? ['module:capability.organization.board'] : [],
         body: `## Goal\nImplement #${issueNumber}.\n\n## Acceptance\n- Verify: \`bun run test:files tests/board-dispatch.test.ts\``,
         comments: {
           truncated: false,
           comments: [
+            ...(issueNumber === 3 ? [{
+              url: `https://github.com/o/r/issues/3#issuecomment-51`, created_at: '2026-12-09T01:01:00Z', author_association: 'OWNER',
+              performed_via_github_app: { slug: 'repo-harness' },
+              body: renderInstruction({ work_intent: 'refactor', goal: { text: 'New module target', source: 'https://github.com/o/r/issues/3' }, limits: [], done_when: [], modules: ['capability.organization.board'] }),
+            }, {
+              url: 'https://github.com/o/r/issues/3#issuecomment-52', created_at: '2026-12-09T01:02:00Z', author_association: 'OWNER',
+              body: 'repo-harness scope change\nRe: coordinator decision\nChanged: target moved\nWhy: architecture decision\nAffects: #3\nModules: capability.runtime-mcp.general-repo-access',
+            }] : []),
             {
               url: `https://github.com/o/r/issues/${issueNumber}#issuecomment-50`,
               created_at: '2026-12-09T01:00:00Z',
@@ -2303,6 +2321,10 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     const written3 = readFileSync(join(positive.worktree, dispatchInputRelativePath(3)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written3, 3)).toBe(true);
     expect(written3).toContain('- Execution mode: normal');
+    expect(written3).toContain('- `docs/adr/ADR-0001-other.md`');
+    expect(written3).not.toContain('ADR-0006-board.md');
+    expect(written3).toContain('Effective observed modules: capability.runtime-mcp.general-repo-access');
+    expect(written3).toContain('No explicit code-formatted verification commands in the observed PM contract');
     expect(written3).toContain(`- Dispatched at: ${fixedNow}`);
     expect(written3).toContain('- Resource posture: converge efficiently and verify the intended outcome.');
     const written4 = readFileSync(join(positive.worktree, dispatchInputRelativePath(4)), 'utf8');
@@ -2694,6 +2716,7 @@ test('dispatch-input validates comment authority, AST verification extraction wi
           url: 'https://github.com/o/r/issues/4180#issuecomment-21',
           created_at: '2026-12-09T01:01:00Z',
           author_association: 'OWNER',
+          performed_via_github_app: { slug: 'repo-harness' },
           body: 'repo-harness decision\nRe: parent\nDecision: keep single helper\nWhy: reuse guards\nApplies to: #4183',
         },
       ],
@@ -2741,6 +2764,7 @@ test('dispatch-input validates comment authority, AST verification extraction wi
               url: 'https://github.com/o/r/issues/4183#issuecomment-35',
               created_at: '2026-12-09T01:07:00Z',
               author_association: 'OWNER',
+              performed_via_github_app: { slug: 'repo-harness' },
               body: 'repo-harness scope change\nRe: coordinator decision\nChanged: Do -> narrow scope\nWhy: verified\nAffects: #4183',
             },
           ],

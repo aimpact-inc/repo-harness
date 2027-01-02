@@ -70,7 +70,6 @@ function observation(observer: BbsObserver, size: number, overrides: Partial<Bbs
     merge_hold: { status: 'none' }, items: numbers(size).map(issue), pull_requests: [],
     path_owners: { status: 'observed', owners: [] }, execution: unavailable, seat_liveness: unavailable, daily_run: unavailable,
     tooling: { hc: unavailable, herdr_app: { status: 'not_pinned' } },
-    issue_bodies: { '1': { status: 'observed', body: privateText } },
   };
   return {
     repository_id: observer.repository_id, operator_repository_id: observer.operator_repository_id, parent: PARENT, board,

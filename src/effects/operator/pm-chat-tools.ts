@@ -3,7 +3,6 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { decodeBbsContext, type BbsContextV1 } from '../../core/board/bbs';
 import { readPmWorkContract } from '../../core/board/pm-work-intent';
-import type { BoardCommentV1 } from '../../core/board/source';
 import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -18,7 +17,7 @@ import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-act
 import { ghChildEnv } from './direction-collector';
 import type { DocsRepositoryCache } from './docs-collector';
 import { DocsReadError } from './docs-reader';
-import { githubGet } from './github-read';
+import { githubGet, readIssueCommentPage, readIssueWorkContract } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
 import type { PmResources } from './pm-resources';
@@ -336,9 +335,9 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
   };
 
   const readIssue: Omit<HostTool, 'name'> = {
-    description: 'Reads one issue or pull request of this repository with its newest comments. When the current PM contract is incomplete, request an earlier comments_page on demand; observe each page with its completeness and source URLs.',
-    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 }, comments_page: { type: 'integer', minimum: 1, description: 'Optional earlier page number from comment_window; omit for the newest page.' } }, ['number']),
-    handler: async ({ number, comments_page }, { signal }) => {
+    description: 'Read an issue or PR and its recent comments. Set work_contract=true when reviewing the current task contract; the reader fetches older pages as needed and returns source/completeness. Use comments_page for other historical evidence.',
+    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 }, comments_page: { type: 'integer', minimum: 1, description: 'Optional earlier page number from comment_window; omit for the newest page.' }, work_contract: { type: 'boolean', description: 'Read the effective PM contract and subsequent material changes across pages on demand.' } }, ['number']),
+    handler: async ({ number, comments_page, work_contract }, { signal }) => {
       const name = github();
       if (name === null) return refuse('github_unknown');
       if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return refuse('invalid_input');
@@ -350,15 +349,19 @@ export function pmChatTools(context: PmChatToolContext): readonly (HostTool & { 
       const last = Math.max(1, Math.ceil(count / COMMENTS));
       const page = comments_page === undefined ? last : comments_page;
       if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 || page > last) return refuse('invalid_input');
-      const comments = count === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, author_association, created_at, body: (.body // ""), performed_via_github_app: (if .performed_via_github_app then {slug: .performed_via_github_app.slug} else null end)}]'], signal);
-      const observed = Array.isArray(comments) && comments.every(c => isRecord(c) && typeof c.url === 'string' && typeof c.created_at === 'string' && typeof c.author_association === 'string' && typeof c.body === 'string');
-      const complete = observed && last === 1 && comments.length === count;
-      const contract = observed ? readPmWorkContract(comments as BoardCommentV1[], number) : null;
+      if (work_contract !== undefined && typeof work_contract !== 'boolean') return refuse('invalid_input');
+      const full = work_contract === true ? await readIssueWorkContract(get, name, number, count, signal) : null;
+      const recentCount = count === 0 ? 0 : count - (last - 1) * COMMENTS;
+      const comments = count === 0 ? [] : full !== null && full.status !== 'unavailable' && page === last
+        ? full.recent.slice(-recentCount) : await readIssueCommentPage(get, name, number, page, COMMENTS, signal);
+      const complete = comments !== null && last === 1 && comments.length === count && (full === null || full.status === 'complete');
+      const contract = full?.contract ?? (comments === null ? null : readPmWorkContract(comments, number));
+      const observed_work_contract = full !== null ? { status: full.status, reason: full.reason, ...full.contract }
+        : contract === null ? { status: 'unavailable' } : { status: complete ? 'complete' : 'partial',
+          instruction_url: contract.instruction?.url ?? null, scope_change_urls: contract.scope_changes.map(change => change.url), work_intent: contract.work_intent, modules: contract.modules };
       return readable(answer({ comment_window: { page, last, previous_page: page > 1 ? page - 1 : null, next_page: page < last ? page + 1 : null,
-          complete },
-        observed_work_contract: contract === null ? { status: 'unavailable' } : { status: complete ? 'complete' : 'partial',
-          instruction_url: contract.instruction?.url ?? null, scope_change_urls: contract.scope_changes.map(change => change.url), work_intent: contract.work_intent },
-        ...issue, page_comments: Array.isArray(comments) ? comments : 'not readable',
+          complete }, observed_work_contract,
+        ...issue, page_comments: comments ?? 'not readable',
       }));
     },
   };

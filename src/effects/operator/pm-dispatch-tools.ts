@@ -3,7 +3,7 @@ import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { CLAIM_HEADER, field, issueClaim, protocolComments, WRITE_ACCESS, type BoardCommentPageV1 } from '../../core/board/source';
+import { CLAIM_HEADER, field, issueClaim, protocolComments, isObservedLocalWriteComment, type BoardCommentPageV1 } from '../../core/board/source';
 import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
@@ -16,7 +16,7 @@ import { renderInstruction, renderIssueChange, type PmStatement } from '../../co
 import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { parseClosingReferences } from '../../core/publication/closing-references';
-import { parseScopeChangeComment, WORK_INTENTS, WORK_INTENT_GUIDANCE } from '../../core/board/pm-work-intent';
+import { parseScopeChangeComment, PM_MODULE_NAME, WORK_INTENTS, WORK_INTENT_GUIDANCE } from '../../core/board/pm-work-intent';
 import { errorMessage } from '../../core/evidence/error-message';
 import { newestComments, type GithubGet } from './github-read';
 import type { GithubWrite } from './github-write';
@@ -78,7 +78,6 @@ const BODY_MAX_CHARS = 60_000;
 const TIERS = ['low', 'medium', 'high'] as const;
 const TIER_LABEL_PREFIX = 'tier:';
 const SOURCE = /^https:\/\/[^\s()<>]{1,500}$/u;
-const MODULE = /^[A-Za-z0-9][\w.:-]{0,127}$/u;
 const ISSUE_FIELDS = '{id, number, state, url: .html_url, body: (.body // ""), labels: [.labels[].name], parent_url: .parent_issue_url, pull_request: (.pull_request != null)}';
 const COMMENT_URL = '{url: .html_url}';
 
@@ -89,7 +88,7 @@ const labelInputs = {
   parent: { type: 'integer', minimum: 1, description: 'The parent issue. Work starts only from an issue that has one.' },
   route: { type: 'string', enum: [...ROUTING_CLASSES], description: 'The class of the work; it selects the agent.' },
   tier: { type: 'string', enum: [...TIERS], description: 'The risk of the change; it informs review.' },
-  feature_id: { type: 'string', description: 'One existing, non-cancelled leaf ID in the project feature tree for user-visible work. Omit to preserve existing labels or for internal repairs.' },
+  feature_id: { type: 'string', description: 'Link the verified existing, non-cancelled leaf when one exists. Omit for owner-decided greenfield work with a sourced scenario, internal repairs, or to preserve existing labels; distill confirmed new results into the tree after evidence.' },
 };
 
 const line = (value: unknown): string => (typeof value === 'string' && value.trim() !== '' ? value.replace(/\s+/gu, ' ').trim() : invalid());
@@ -99,7 +98,7 @@ const optional = <T>(value: unknown, read: (value: unknown) => T): T | null => (
 const rows = <T>(value: unknown, read: (value: unknown) => T): readonly T[] => (Array.isArray(value) && value.length <= 40 ? value.map(read) : invalid());
 const oneOf = <T extends string>(values: readonly T[]) => (value: unknown): T => values.find(each => each === value) ?? invalid();
 const statement = (value: unknown): PmStatement => (isRecord(value) && typeof value.source === 'string' && SOURCE.test(value.source) ? { text: line(value.text), source: value.source } : invalid('Each statement needs its text and the https address of its source.'));
-const moduleName = (value: unknown): string => (typeof value === 'string' && MODULE.test(value) ? value : invalid('A module is a name, not a path.'));
+const moduleName = (value: unknown): string => (typeof value === 'string' && PM_MODULE_NAME.test(value) ? value : invalid('A module is a name, not a path.'));
 const edit = (value: unknown): BoardEdit => (isRecord(value) && typeof value.old_text === 'string' && typeof value.new_text === 'string' ? { old_text: value.old_text, new_text: value.new_text } : invalid());
 function invalid(detail?: string): never { throw new Refusal('invalid_input', detail); }
 
@@ -178,7 +177,7 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     let report:ReturnType<typeof parseScopeChangeComment>=null;
     try {
       const page=await comments(changed,signal);
-      const record=page.comments.find(each=>each.url===url&&WRITE_ACCESS.has(each.author_association));
+      const record=page.comments.find(each=>each.url===url&&isObservedLocalWriteComment(each));
       report=record?parseScopeChangeComment(record):null;
     }catch{/* Canonical report read failed; no worker notice is submitted. */}
     for(const issue of issues){
@@ -287,7 +286,8 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     const number = id(input.number);
     const edits = optional(input.edits, value => rows(value, edit)) ?? [];
     const work_intent = optional(input.work_intent, oneOf(WORK_INTENTS));
-    const why = edits.length > 0 || work_intent !== null ? line(input.why) : null;
+    const modules = optional(input.modules, value => rows(value, moduleName));
+    const why = edits.length > 0 || work_intent !== null || modules !== null ? line(input.why) : null;
     const words = optional(input.comment, text);
     const under = optional(input.parent, id);
     const affects = unique([number, ...(optional(input.affects, value => rows(value, id)) ?? [])]);
@@ -295,18 +295,18 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
     const labels = labelsOf(input, issue.labels);
     const parent = under === issue.parent ? null : under;
     const relabel = labels.length !== issue.labels.length || labels.some(label => !issue.labels.includes(label));
-    if (edits.length === 0 && work_intent === null && words === null && parent === null && !relabel) invalid('Nothing changes.');
+    if (edits.length === 0 && work_intent === null && modules === null && words === null && parent === null && !relabel) invalid('Nothing changes.');
     if (parent !== null) {
       if (parent === number) invalid('An issue is not its own parent.');
       await openParent(parent, signal);
     }
     let url: string | null = null;
     let written = words;
-    if (edits.length > 0 || work_intent !== null) {
+    if (edits.length > 0 || work_intent !== null || modules !== null) {
       const before = issue.body.replace(/\r\n?/gu, '\n');
       const after = edits.length > 0 ? applyBoardEdits(before, edits) : before;
       publicText(edits.map(each => each.new_text).join('\n'));
-      const report = renderIssueChange({ edits, why: why!, affects, ...(work_intent !== null && { work_intent }) });
+      const report = renderIssueChange({ edits, why: why!, affects, ...(work_intent !== null && { work_intent }), ...(modules !== null && { modules }) });
       publicText(words === null ? report : `${report}\n\n${words}`);
       // The report comes first, so no change stands without the old words.
       written = words === null ? report : `${report}\n\n${words}`;
@@ -471,7 +471,8 @@ export function pmDispatchTools(context: PmDispatchContext): { readonly [N in Na
       number,
       edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']), description: 'Each edit replaces one exact text, which occurs once in the body.' },
       work_intent: { type: 'string', enum: WORK_INTENTS, description: 'Change the current work intent only for a material authorized direction change; include why.' },
-      why: { type: 'string', description: 'The real reason of the edits or changed work intent, with the link to the decision.' },
+      modules: { type: 'array', items: { type: 'string' }, description: 'Explicitly replace the target module list after an authorized material change; [] clears it. Include why.' },
+      why: { type: 'string', description: 'The real reason of the edits, changed work intent or modules, with the link to the decision.' },
       comment: { type: 'string', description: 'Words for the issue, for example an answer to its worker.' },
       affects: { type: 'array', items: number, description: 'Other issues that the change concerns.' },
       ...labelInputs,

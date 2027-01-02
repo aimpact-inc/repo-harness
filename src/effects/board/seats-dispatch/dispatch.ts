@@ -6,6 +6,7 @@ import {
   dispatchInputRelativePath,
   isHarnessOwnedDispatchInput,
   matchModuleAdrPaths,
+  observedDispatchContract,
   renderDispatchInputDocument,
   resolveUnitTier,
   type DispatchAdrSourceV1,
@@ -318,17 +319,18 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
             ? ports.readIssueDocument(decision.issue)
             : { status: 'unavailable', issue: decision.issue, title: decision.title, reason: 'issue document reader unavailable' }
         ));
-        const modules = [...new Set([
-          ...unit.flatMap(decision => decision.modules ?? []),
-          ...issueDocs.flatMap(doc => (
-            doc.status === 'observed'
-              ? (doc.labels ?? [])
-                  .filter(label => label.startsWith('module:'))
-                  .map(label => label.slice('module:'.length).trim())
-                  .filter(Boolean)
-              : []
-          )),
-        ])].sort();
+        const modules = [...new Set(unit.flatMap(decision => {
+          const contract = observedDispatchContract(decision.issue, issueDocs, context.parent_comments);
+          if (contract?.instruction || contract?.modules != null || contract?.work_intent != null) return contract.modules ?? [];
+          // Only a complete observed thread without a PM brief is the manual
+          // CLI route. Unknown/truncated context is not a second module source.
+          const doc = issueDocs.find(entry => entry.issue === decision.issue);
+          if (doc?.status !== 'observed' || doc.comments == null || doc.comments.truncated) return [];
+          return [
+            ...decision.modules ?? [],
+            ...(doc.labels ?? []).filter(label => label.startsWith('module:')).map(label => label.slice('module:'.length).trim()).filter(Boolean),
+          ];
+        }))].sort();
         const adrPaths = discoverWorktreeModuleAdrPaths(worktree.path, modules);
         const tier = resolveUnitTier([
           ...unit.map(decision => decision.tier),

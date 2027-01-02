@@ -31,7 +31,6 @@ function board(issues: readonly number[], parent = 10000): BoardV1 {
     execution: { status: 'unavailable', reason: privateText }, seat_liveness: { status: 'unavailable', reason: privateText },
     daily_run: { status: 'unavailable', reason: privateText },
     tooling: { hc: { status: 'unavailable', reason: privateText }, herdr_app: { status: 'not_pinned' } },
-    issue_bodies: { '1': { status: 'observed', body: 'tags: secondary-source' } },
   };
 }
 

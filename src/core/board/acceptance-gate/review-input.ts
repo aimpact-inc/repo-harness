@@ -1,5 +1,3 @@
-import type { Nodes } from 'mdast';
-import { fromMarkdown } from 'mdast-util-from-markdown';
 import { ACCEPTANCE_RECORD_HEADER, type BoardRequiredCheckV1 } from '../board-contract';
 import { readPmWorkContract } from '../pm-work-intent';
 import { sha256Hex } from '../../evidence/sha256';
@@ -89,6 +87,7 @@ export interface ReviewInputDocumentV1 {
   readonly base_ref?: string;
   readonly base_sha?: string;
   readonly closed_issues: readonly number[];
+  readonly referenced_issues?: readonly number[];
   readonly issue_reads: readonly ReviewIssueReadV1[];
   readonly pr_body: ReviewTextReadV1;
   readonly comments?: BoardCommentPageV1 | null;
@@ -96,7 +95,6 @@ export interface ReviewInputDocumentV1 {
   readonly required_check?: BoardRequiredCheckV1;
 }
 
-const ISSUE_REVIEW_SECTIONS = ['Goal', 'Do', 'Acceptance', 'Out of scope'] as const;
 const REVIEW_INPUT_MARKER = /^<!-- repo-harness-review-input:v1 pr=(?<pr>[1-9][0-9]*) round=(?<round>[1-9][0-9]*) sha256=(?<sha>[0-9a-f]{64}) -->$/u;
 
 export function reviewInputRelativePath(pr: number, round: number): string {
@@ -120,194 +118,6 @@ export function isHarnessOwnedReviewInput(content: string, pr: number, round: nu
   return Number(match.groups?.pr) === pr
     && Number(match.groups?.round) === round
     && match.groups?.sha === sha256Hex(body);
-}
-
-function headingPlainText(node: Nodes): string {
-  if ('value' in node && typeof node.value === 'string') return node.value;
-  if ('children' in node && Array.isArray(node.children)) return node.children.map(headingPlainText).join('');
-  return '';
-}
-
-const ISSUE_REVIEW_SECTION_ALIASES: Readonly<Record<(typeof ISSUE_REVIEW_SECTIONS)[number], readonly string[]>> = {
-  Goal: ['goal', '目标'],
-  Do: ['do', '要做的'],
-  Acceptance: ['acceptance', '验收'],
-  'Out of scope': ['out of scope', '不做'],
-};
-
-export function matchIssueReviewSection(title: string): (typeof ISSUE_REVIEW_SECTIONS)[number] | null {
-  const parts = title
-    .split('/')
-    .map(part => part.trim().toLowerCase())
-    .filter(part => part.length > 0);
-  if (parts.length === 0) return null;
-  const last = parts[parts.length - 1]!;
-  const first = parts.length === 2 ? parts[0]! : null;
-  return ISSUE_REVIEW_SECTIONS.find(section => {
-    const aliases = ISSUE_REVIEW_SECTION_ALIASES[section];
-    return aliases.includes(last) || (first !== null && aliases.includes(first));
-  }) ?? null;
-}
-
-const ISSUE_SECTION_BLOCK_ONLY_EXTENSIONS = [
-  { disable: { null: ['attention', 'labelStartLink', 'labelStartImage', 'labelEnd'] } },
-];
-const CANDIDATE_INLINE_HEADING_MARKERS = /[*_\[\]]/u;
-const MAX_CANDIDATE_HEADING_CHARS = 160;
-const MAX_CANDIDATE_HEADING_BYTES = 256;
-const MAX_ISSUE_SECTION_CONTAINER_DEPTH = 2;
-const MAX_ISSUE_SECTION_INDENT_COLS = 4;
-
-function matchContainerMarker(
-  normalized: string,
-  pos: number,
-  lineEnd: number,
-): { readonly nextPos: number; readonly punctIdx: number; readonly isList: boolean } | null {
-  let spaces = 0;
-  while (spaces < 3 && pos + spaces < lineEnd && normalized[pos + spaces] === ' ') spaces++;
-  const cur = pos + spaces;
-  if (cur >= lineEnd) return null;
-  const ch = normalized[cur]!;
-  if (ch === '>') {
-    const after = cur + 1;
-    const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-    return { nextPos, punctIdx: cur, isList: false };
-  }
-  if (ch === '-' || ch === '+' || ch === '*') {
-    const after = cur + 1;
-    if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
-      const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-      return { nextPos, punctIdx: cur, isList: true };
-    }
-    return null;
-  }
-  if (ch >= '0' && ch <= '9') {
-    let dEnd = cur;
-    while (dEnd < lineEnd && dEnd - cur < 9 && normalized[dEnd]! >= '0' && normalized[dEnd]! <= '9') dEnd++;
-    if (dEnd < lineEnd && (normalized[dEnd] === '.' || normalized[dEnd] === ')')) {
-      const after = dEnd + 1;
-      if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
-        const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-        return { nextPos, punctIdx: dEnd, isList: true };
-      }
-    }
-  }
-  return null;
-}
-
-function boundIssueSectionBlockNesting(normalized: string): string {
-  const out: string[] = [];
-  let changed = false;
-  let inList = false;
-  let lineStart = 0;
-  while (lineStart <= normalized.length) {
-    const nl = normalized.indexOf('\n', lineStart);
-    const lineEnd = nl === -1 ? normalized.length : nl;
-    let contentStart = lineStart;
-    let indentCols = 0;
-    while (contentStart < lineEnd && (normalized[contentStart] === ' ' || normalized[contentStart] === '\t')) {
-      indentCols += normalized[contentStart] === '\t' ? 4 : 1;
-      contentStart++;
-    }
-    const maskIndices: number[] = [];
-    if (contentStart >= lineEnd) {
-      inList = false;
-    } else if (inList && indentCols >= 2) {
-      let pos = contentStart;
-      let keptQuote = false;
-      while (pos < lineEnd) {
-        const marker = matchContainerMarker(normalized, pos, lineEnd);
-        if (marker === null) break;
-        if (!marker.isList && !keptQuote) {
-          keptQuote = true;
-        } else {
-          maskIndices.push(marker.punctIdx);
-        }
-        pos = marker.nextPos;
-      }
-    } else if (indentCols < MAX_ISSUE_SECTION_INDENT_COLS) {
-      let markers = 0;
-      let firstWasList = false;
-      let pos = lineStart;
-      while (pos < lineEnd) {
-        const marker = matchContainerMarker(normalized, pos, lineEnd);
-        if (marker === null) break;
-        if (markers === 0) firstWasList = marker.isList;
-        if (markers >= MAX_ISSUE_SECTION_CONTAINER_DEPTH) {
-          maskIndices.push(marker.punctIdx);
-        }
-        markers++;
-        pos = marker.nextPos;
-      }
-      if (indentCols < 2) {
-        inList = firstWasList;
-      }
-    }
-    if (maskIndices.length > 0) {
-      if (!changed) {
-        if (lineStart > 0) out.push(normalized.slice(0, lineStart));
-        changed = true;
-      }
-      let prev = lineStart;
-      for (const idx of maskIndices) {
-        if (idx > prev) out.push(normalized.slice(prev, idx));
-        out.push('x');
-        prev = idx + 1;
-      }
-      if (prev < lineEnd) out.push(normalized.slice(prev, lineEnd));
-    } else if (changed) {
-      out.push(normalized.slice(lineStart, lineEnd));
-    }
-    if (nl === -1) break;
-    if (changed) out.push('\n');
-    lineStart = nl + 1;
-  }
-  return changed ? out.join('') : normalized;
-}
-
-function resolveCandidateHeadingTitle(normalized: string, node: Nodes, start: number, end: number): (typeof ISSUE_REVIEW_SECTIONS)[number] | null {
-  const rawTitle = headingPlainText(node);
-  const direct = matchIssueReviewSection(rawTitle);
-  if (direct !== null) return direct;
-  if (rawTitle.length > MAX_CANDIDATE_HEADING_CHARS || (end - start) > MAX_CANDIDATE_HEADING_BYTES || !CANDIDATE_INLINE_HEADING_MARKERS.test(rawTitle)) {
-    return null;
-  }
-  const reparsed = fromMarkdown(normalized.slice(start, end)).children[0];
-  return reparsed?.type === 'heading' ? matchIssueReviewSection(headingPlainText(reparsed)) : null;
-}
-
-/** Extract only Goal, Do, Acceptance, and Out of scope markdown sections from top-level AST headings (ATX, closing-hash, Setext). */
-export function extractIssueReviewSections(body: string): Readonly<Record<(typeof ISSUE_REVIEW_SECTIONS)[number], string | null>> {
-  const normalized = body.replace(/\r\n/gu, '\n');
-  const parseInput = boundIssueSectionBlockNesting(normalized);
-  // Disable document-wide inline emphasis/link matching and deep block container nesting so adversarial inputs stay linear, then re-parse only short candidate headings.
-  const tree = fromMarkdown(parseInput, { extensions: ISSUE_SECTION_BLOCK_ONLY_EXTENSIONS });
-  const headings = new Map<string, string>();
-  let active: (typeof ISSUE_REVIEW_SECTIONS)[number] | null = null;
-  let contentStart = 0;
-  const flush = (endOffset: number) => {
-    if (active !== null) {
-      const text = normalized.slice(contentStart, endOffset).trim();
-      if (text !== '') headings.set(active, text);
-    }
-    active = null;
-  };
-  for (const node of tree.children) {
-    if (node.type !== 'heading' || node.depth > 2) continue;
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (start === undefined || end === undefined) continue;
-    flush(start);
-    active = resolveCandidateHeadingTitle(normalized, node, start, end);
-    contentStart = end;
-  }
-  flush(normalized.length);
-  return {
-    Goal: headings.get('Goal') ?? null,
-    Do: headings.get('Do') ?? null,
-    Acceptance: headings.get('Acceptance') ?? null,
-    'Out of scope': headings.get('Out of scope') ?? null,
-  };
 }
 
 function renderCheckStatusLines(check?: BoardRequiredCheckV1): readonly string[] {
@@ -399,12 +209,17 @@ function renderIssueWorkContract(read: Extract<ReviewIssueReadV1, {status:'obser
   for (const change of contract.scope_changes) lines.push('', `Scope change: ${change.url} (created ${change.created_at}; author association ${change.author_association})`, '', change.body);
   if (contract.work_intent !== null) lines.push('', `${scopeIncomplete ? 'Observed work intent (linked scope incomplete)' : 'Current work intent'}: ${JSON.stringify(contract.work_intent)}`);
   else lines.push('', 'Current work intent: not specified by a recognized PM contract.');
+  lines.push('', `${scopeIncomplete ? 'Observed modules (linked scope incomplete)' : 'Current declared modules'}: ${contract.modules === null ? 'not specified' : JSON.stringify(contract.modules)}`);
+  if (contract.scope_confirmations.length > 0) {
+    lines.push('', 'Observed scope confirmations (evidence only):');
+    for (const confirmation of contract.scope_confirmations) lines.push(`- ${confirmation.comment.url} refers to ${confirmation.scope_url}`);
+  }
   return lines;
 }
 
 /**
  * Render `.repo-harness/review-input/<pr>-<round>.md` with strictly 4 structured parts:
- * 1. Closed issues (body and latest observed PM instruction/scope),
+ * 1. Linked issues (latest observed PM contract and complete original issue body),
  * 2. PR body,
  * 3. Earlier-round protocol findings, dispositions, and open review-publish threads (no third-party comments or emails),
  * 4. CI status (`Required / CI`) for the subject SHA,
@@ -421,20 +236,21 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
       `Full PR diff base: ${input.base_ref ? `${input.base_ref} (${input.base_sha})` : input.base_sha} — use \`git diff ${input.base_sha}...${input.head_sha}\` for the full PR diff.`,
     ]),
     '',
-    '## 1. Closed Issues',
+    '## 1. Linked Issues',
   ];
-  if (input.closed_issues.length === 0) {
-    sections.push('', `unavailable: no closed issues linked on PR #${input.pr}`);
+  const linkedIssues = [...new Set(input.closed_issues.length > 0 ? input.closed_issues : input.referenced_issues ?? [])];
+  if (linkedIssues.length === 0) {
+    sections.push('', `unavailable: no issues linked on PR #${input.pr}`);
   } else {
     const byNumber = new Map(input.issue_reads.map(read => [read.issue, read] as const));
     const linkedComments: BoardCommentV1[] = [];
     const incompleteIssues: number[] = [];
-    for (const number of new Set(input.closed_issues)) {
+    for (const number of linkedIssues) {
       const read = byNumber.get(number);
       if (read?.status === 'observed' && read.comments?.status === 'observed' && !read.comments.page.truncated) linkedComments.push(...read.comments.page.comments);
       else incompleteIssues.push(number);
     }
-    for (const issueNumber of input.closed_issues) {
+    for (const issueNumber of linkedIssues) {
       const read = byNumber.get(issueNumber);
       if (read === undefined) {
         sections.push('', `### Issue #${issueNumber}`, '', 'unavailable: issue read not available');
@@ -445,11 +261,8 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
         continue;
       }
       sections.push('', `### Issue #${issueNumber}${read.title ? `: ${read.title}` : ''}`);
-      const extracted = extractIssueReviewSections(read.body);
-      for (const section of ISSUE_REVIEW_SECTIONS) {
-        sections.push('', `#### ${section}`, extracted[section] ?? '(not specified)');
-      }
       sections.push(...renderIssueWorkContract(read,linkedComments,incompleteIssues));
+      sections.push('', '#### Complete original issue body (source context; current PM contract above)', '', read.body === '' ? '(empty issue body)' : read.body);
     }
   }
   sections.push('', '## 2. PR Body', '');

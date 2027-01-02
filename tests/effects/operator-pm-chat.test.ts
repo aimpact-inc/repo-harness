@@ -276,7 +276,7 @@ test('the shared tools reach one repository and one issue without exposing forei
     const path = argv[3] ?? '';
     if (path === 'search/issues') return { total: 2, items: [{ number: 7, url: 'https://github.com/owner/repo/pull/7' }, { number: 1, url: 'https://github.com/owner/repo-private/issues/1' }] };
     if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 45, body: `text https://example.com/hook?token=${key}&secret=synthetic-rest and ${key}` };
-    return path.startsWith('repos/owner/repo/issues/7/comments') ? [{ body: path }] : null;
+    return path.startsWith('repos/owner/repo/issues/7/comments') ? [{ url:'https://github.com/owner/repo/issues/7#issuecomment-1', created_at:'2026-12-31T06:00:00Z', author_association:'OWNER', body:path }] : null;
   };
   await h.say('Look around.');
   expect(answers['search_issues {"query":"is:open repo:other/private"}']).toContain('invalid_input');
@@ -312,6 +312,48 @@ test('read_issue exposes page completeness and retrieves an older PM contract on
   await h.say('Read the actual scope.');
   expect(JSON.parse(answers[0]!)).toMatchObject({ comment_window: { page: 2, previous_page: 1, complete: false }, observed_work_contract: { status: 'partial', instruction_url: null, work_intent: null } });
   expect(JSON.parse(answers[1]!)).toMatchObject({ comment_window: { page: 1, next_page: 2, complete: false }, observed_work_contract: { status: 'partial', instruction_url: 'https://github.com/owner/repo/issues/7#issuecomment-40', work_intent: 'refactor' } });
+});
+
+test('explicit work_contract reads through 21 actual provider pages and reuses the recent page', async () => {
+  let result = '';
+  const pages: number[] = [];
+  const h = await start(async ({ call }) => {
+    result = (await call('read_issue', { number: 7, work_contract: true })).text;
+    return 'done';
+  });
+  h.github.extra = argv => {
+    const path = argv[3] ?? '';
+    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 2101, body: 'Goal.' };
+    if (!path.startsWith('repos/owner/repo/issues/7/comments')) return null;
+    const page = Number(/page=(\d+)$/u.exec(path)?.[1]);
+    expect(path).toContain('per_page=100');
+    pages.push(page);
+    return Array.from({length:page===22?1:100},(_,index)=>{
+      const id=(page-1)*100+index+1;
+      const body=id===100 ? '**Instruction from the PM**\n\nWork intent: fix\nGoal: Replace old path.'
+        : id===2050 ? 'repo-harness scope change\nRe: coordinator decision\nChanged: new target\nWork intent: refactor\nModules: cap.new\nWhy: Owner decision\nAffects: #7' : 'Evidence ' + id;
+      return {url:`https://github.com/owner/repo/issues/7#issuecomment-${id}`,created_at:'2026-12-31T06:00:00Z',author_association:'OWNER',body};
+    });
+  };
+  await h.say('Read the complete current task contract.');
+  expect(pages).toEqual(Array.from({length:22},(_,index)=>22-index));
+  const observed=JSON.parse(result);
+  expect(observed.observed_work_contract).toMatchObject({status:'complete',work_intent:'refactor',modules:['cap.new'],instruction:{url:'https://github.com/owner/repo/issues/7#issuecomment-100'},scope_changes:[{url:'https://github.com/owner/repo/issues/7#issuecomment-2050'}]});
+  expect(observed.page_comments).toHaveLength(1);
+  expect(observed.page_comments[0].url).toEndWith('2101');
+});
+
+test('work_contract reports a partial provider failure without inventing a brief', async () => {
+  let result = '';
+  const h = await start(async ({ call }) => { result=(await call('read_issue',{number:7,work_contract:true})).text; return 'done'; });
+  h.github.extra = argv => {
+    const path=argv[3]??'';
+    if(path==='repos/owner/repo/issues/7')return{number:7,comments:101,body:'Goal.'};
+    if(path.includes('per_page=100&page=2'))return[{url:'https://github.com/owner/repo/issues/7#issuecomment-101',created_at:'2026-12-31T06:00:00Z',author_association:'OWNER',body:'Evidence'}];
+    return null;
+  };
+  await h.say('Read the actual contract.');
+  expect(JSON.parse(result)).toMatchObject({observed_work_contract:{status:'partial',reason:'page_unavailable',instruction:null,work_intent:null}});
 });
 
 test('read_issue does not claim a complete contract when the returned comment count disagrees', async () => {

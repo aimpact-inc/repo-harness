@@ -8,13 +8,14 @@ import { redactReviewInputText } from '../../security/review-input-redaction';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
 import {
-  BOUNDARY_QUESTION_HEADER, DECISION_HEADER, WRITE_ACCESS, parseDecisionComment,
+  BOUNDARY_QUESTION_HEADER, DECISION_HEADER, parseDecisionComment,
   type BoardCommentPageV1, type BoardCommentV1,
 } from '../source';
 
 export const DISPATCH_INPUT_VERSION_MARKER = '<!-- repo-harness:dispatch-input v1 -->';
 const DISPATCH_INPUT_INTEGRITY_MARKER = /^<!-- repo-harness-dispatch-input:v1 issue=(?<issue>[1-9][0-9]*) sha256=(?<sha>[0-9a-f]{64}) -->$/u;
-import { readPmWorkContract, parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../pm-work-intent';
+import { readPmWorkContract, parseScopeChangeComment, SCOPE_CHANGE_HEADER, type PmWorkContract } from '../pm-work-intent';
+import { isObservedLocalWriteComment, PM_INSTRUCTION_HEADER } from '../protocol-comments';
 export { parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../pm-work-intent';
 
 interface DispatchModeSpec {
@@ -87,6 +88,21 @@ export type DispatchIssueDocumentV1 =
     readonly comments?: { readonly truncated: boolean; readonly comments: readonly DispatchIssueCommentV1[] } | null;
   }
   | { readonly status: 'unavailable'; readonly issue: number; readonly title?: string; readonly reason: string };
+export function observedDispatchContract(
+  issue: number, documents: readonly DispatchIssueDocumentV1[], parentComments?: BoardCommentPageV1 | null,
+): PmWorkContract | null {
+  const own = documents.find(document => document.issue === issue);
+  if (own?.status !== 'observed' || own.comments == null) return null;
+  // Shared parser accepts only the issue's own instruction, while targeted
+  // scope changes and withdrawals may be on a parent or another bundle member.
+  const comments = new Map<string, BoardCommentV1>();
+  for (const document of documents) if (document.status === 'observed') {
+    for (const comment of document.comments?.comments ?? []) comments.set(comment.url, comment);
+  }
+  for (const comment of parentComments?.comments ?? []) comments.set(comment.url, comment);
+  return readPmWorkContract([...comments.values()], issue);
+}
+
 export interface DispatchClaimUrlV1 { readonly issue: number; readonly url: string; }
 export interface DispatchAdrSourceV1 { readonly path: string; readonly content: string; }
 export interface DispatchInputDocumentV1 {
@@ -181,6 +197,7 @@ function paragraphLines(paragraph: Paragraph, source: string): readonly (readonl
 
 function parseVerificationLine(
   rawSegments: readonly PhrasingSegment[],
+  explicitCodeOnly = false,
 ): { readonly kind: 'bare-label' } | { readonly kind: 'commands'; readonly commands: readonly string[] } | null {
   const segments: PhrasingSegment[] = [];
   for (const seg of rawSegments) {
@@ -200,12 +217,13 @@ function parseVerificationLine(
     const commands = codeSegments.map(seg => seg.value.trim()).filter(Boolean);
     return commands.length === 0 ? { kind: 'bare-label' } : { kind: 'commands', commands };
   }
+  if (explicitCodeOnly) return null;
   const joined = rest.map(seg => seg.value).join('').trim();
   return joined === '' ? { kind: 'bare-label' } : { kind: 'commands', commands: [joined] };
 }
 
 /** Extract visible `Test:` / `Verify:` commands (inline or immediately following code blocks), ignoring code fences and HTML comments. */
-export function extractIssueVerificationCommands(body: string): readonly string[] {
+export function extractIssueVerificationCommands(body: string, explicitCodeOnly = false): readonly string[] {
   const normalized = body.replace(/\r\n?/gu, '\n');
   if (normalized.trim() === '') return [];
   const tree = fromMarkdown(normalized);
@@ -222,7 +240,7 @@ export function extractIssueVerificationCommands(body: string): readonly string[
         let trailingBareLabel = false;
         for (const line of paragraphLines(node, normalized)) {
           if (line.every(seg => seg.kind === 'text' && seg.value.trim() === '')) continue;
-          const parsed = parseVerificationLine(line);
+          const parsed = parseVerificationLine(line, explicitCodeOnly);
           trailingBareLabel = false;
           if (parsed?.kind === 'bare-label') trailingBareLabel = true;
           else if (parsed?.kind === 'commands') for (const cmd of parsed.commands) addCommand(cmd);
@@ -260,19 +278,20 @@ function classifyAuthorityProtocolComment(comment: BoardCommentV1, bundleSet: Re
 }
 
 function classifyRelevantIssueComment(comment: DispatchIssueCommentV1, bundleSet: ReadonlySet<number>): ClassifiedCommentEntry | null {
-  if (!WRITE_ACCESS.has(comment.author_association) || isBotComment(comment)) return null;
+  if (!isObservedLocalWriteComment(comment)) return null;
   const trimmed = comment.body.replace(/\r\n/gu, '\n').trim();
   if (trimmed === '') return null;
   const firstLine = trimmed.split('\n', 1)[0]!.trim();
   if (firstLine === DECISION_HEADER || firstLine === SCOPE_CHANGE_HEADER) return classifyAuthorityProtocolComment(comment, bundleSet);
   if (firstLine === BOUNDARY_QUESTION_HEADER) return { kind: 'boundary question', authority_note: null, comment };
+  if (isBotComment(comment) || firstLine === PM_INSTRUCTION_HEADER) return null;
   return firstLine.startsWith('repo-harness ') ? null : { kind: 'comment', authority_note: null, comment };
 }
 
 function relevantParentComments(parentComments: BoardCommentPageV1 | null | undefined, bundleSet: ReadonlySet<number>): readonly ClassifiedCommentEntry[] {
   if (parentComments == null) return [];
   return parentComments.comments.flatMap((comment) => {
-    if (!WRITE_ACCESS.has(comment.author_association) || isBotComment(comment)) return [];
+    if (!isObservedLocalWriteComment(comment)) return [];
     const classified = classifyAuthorityProtocolComment(comment, bundleSet);
     return classified === null ? [] : [classified];
   });
@@ -455,30 +474,41 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
   for (const [issueNumber, read] of issueByNumber) {
     if (read.status === 'observed') redactedBodyByIssue.set(issueNumber, redactMarkdownField(read.body));
   }
-  const verificationLines = bundleIssues.flatMap((n) => {
-    const safeBody = redactedBodyByIssue.get(n);
-    return safeBody === undefined ? [] : extractIssueVerificationCommands(safeBody).flatMap(cmd => renderVerificationEntry(n, cmd));
+  const contracts = new Map(bundleIssues.map(issue => [issue, observedDispatchContract(issue, input.issues, input.parent_comments)]));
+  const verificationLines = bundleIssues.flatMap(issue => {
+    const contract = contracts.get(issue);
+    if (contract?.instruction || contract?.work_intent != null || contract?.modules != null) {
+      // Provenance is attached to PM statements; remove only that rendered
+      // suffix before extracting explicit, code-formatted verification commands.
+      return [...(contract.instruction ? [contract.instruction] : []), ...contract.scope_changes].flatMap(entry => {
+        const text = redactMarkdownField(entry.body).replace(/ \(\[source\]\(https?:\/\/[^\s)]+\)\)$/gmu, '');
+        return extractIssueVerificationCommands(text, true).flatMap(command => renderVerificationEntry(issue, command));
+      });
+    }
+    const safeBody = redactedBodyByIssue.get(issue);
+    return safeBody === undefined ? [] : extractIssueVerificationCommands(safeBody).flatMap(command => renderVerificationEntry(issue, command));
   });
+  const hasPmInstruction = [...contracts.values()].some(contract => contract?.instruction != null || contract?.work_intent != null || contract?.modules != null);
   const adrPaths = [...new Set(input.adr_paths)].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)).map(redactField);
   const observedContractUrls = new Set<string>();
   const contractPreface: string[] = [];
   for (const issue of bundleIssues) {
     const read = issueByNumber.get(issue);
     if (read?.status !== 'observed' || read.comments == null) continue;
-    // A parent's instruction concerns the parent, not its child. Only its
-    // explicitly targeted scope-change protocol can clarify a child packet.
-    const parentChanges = (input.parent_comments?.comments ?? []).filter(comment =>
-      parseScopeChangeComment(comment)?.affects.includes(issue) === true);
-    const contract = readPmWorkContract([...read.comments.comments, ...parentChanges], issue);
-    if (contract.instruction == null) continue;
-    const entries = [contract.instruction, ...contract.scope_changes];
+    const contract = contracts.get(issue);
+    if (contract == null) continue;
+    if (contract.instruction == null && contract.work_intent == null && contract.modules == null) continue;
+    const entries = [...(contract.instruction ? [contract.instruction] : []), ...contract.scope_changes];
     for (const entry of entries) observedContractUrls.add(entry.url);
-    contractPreface.push('', `### Issue #${issue} — observed PM instruction`, '',
+    contractPreface.push('', `### Issue #${issue} — observed PM contract`, '',
       'Read this before the historical issue body. These are observed write-access protocol comments; PM/coordinator authority is not independently verified.',
       ...(contract.work_intent == null ? [] : [`- Effective observed work intent: ${contract.work_intent}`]),
+      ...(contract.modules == null ? [] : [`- Effective observed modules: ${contract.modules.length === 0 ? '(none declared)' : contract.modules.map(redactField).join(', ')}`]),
+      ...(contract.instruction == null ? ['No initial PM instruction was observed; only the explicit scope changes below are current evidence.'] : []),
+      ...(contract.scope_confirmations.map(({ scope_url, comment }) => `- Observed scope confirmation (worker identity unverified): ${redactField(scope_url)} — ${redactField(comment.url)}`)),
       ...(read.comments.truncated || input.parent_comments?.truncated ? ['Some older comments were truncated; the shown contract may be incomplete.'] : []),
       ...entries.flatMap((entry, index) => [
-        '', `**${index === 0 ? 'Latest instruction' : 'Subsequent scope change'}** — ${redactField(entry.created_at)} (${redactField(entry.url)})`, '',
+        '', `**${index === 0 && contract.instruction != null ? 'Latest instruction' : 'Subsequent scope change'}** — ${redactField(entry.created_at)} (${redactField(entry.url)})`, '',
         redactMarkdownField(entry.body).trim(),
       ]));
   }
@@ -513,7 +543,7 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
       : []),
     ...(parentNotes.length === 0 ? [] : ['', '### Relevant Parent Decisions and Scope Changes', '', ...parentNotes.flatMap(renderCommentEntry)]),
     '', '## Matching ADRs', '', ...(adrPaths.length === 0 ? ['None.'] : adrPaths.map(path => `- ${formatInlineCodeSpan(path)}`)),
-    '', '## Verification Commands', '', ...(verificationLines.length === 0 ? ['None declared in issue body.'] : verificationLines),
+    '', '## Verification Commands', '', ...(verificationLines.length === 0 ? [hasPmInstruction ? 'No explicit code-formatted verification commands in the observed PM contract; verify the stated acceptance outcomes.' : 'None declared in issue body.'] : verificationLines),
     '', '## Bundle Issues',
   ];
 

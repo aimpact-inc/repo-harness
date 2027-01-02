@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../../core/board/board-contract';
+import { isParentLink, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../../core/board/board-contract';
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
 import { readIssueComments, readRepositoryId } from '../github-reads';
@@ -527,7 +527,7 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly parent_repository?: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
   readonly routes?: ReadonlyMap<number, ReviewRoutes>;
   readonly alternatives?: (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => readonly ReviewRoutes[];
   readonly probes?: readonly SeatPoolProbe[];
@@ -553,7 +553,9 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const baseRef = decision.base_ref ?? prBoard?.base_ref;
     const baseSha = decision.base_sha ?? prBoard?.base_sha;
     const closedIssues = prBoard?.closes ?? ports.closingIssues?.get(decision.pr) ?? [];
-    const issueReads: ReviewIssueReadV1[] = closedIssues.map(issue => {
+    const referencedIssues = closedIssues.length === 0 ? (prBoard?.refs ?? []).filter(number => !isParentLink({number: context.parent, repository: context.parent_repository}, number)) : [];
+    const linkedIssues = [...new Set(closedIssues.length > 0 ? closedIssues : referencedIssues)];
+    const issueReads: ReviewIssueReadV1[] = linkedIssues.map(issue => {
       const previous=issueObservations.get(issue);
       if (previous !== undefined) return previous;
       const read=ports.readIssueBody?.(issue) ?? { status:'unavailable',issue,reason:'issue reader unavailable' } as const;
@@ -570,6 +572,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       base_ref: baseRef,
       base_sha: baseSha,
       closed_issues: closedIssues,
+      referenced_issues: referencedIssues,
       issue_reads: issueReads,
       pr_body: prBody,
       comments: ports.commentPages?.get(decision.pr) ?? null,
@@ -899,7 +902,7 @@ async function runReviewLocked(
     decisions,
     ...await executeReview(
       decisions,
-      { repositoryId, parent: input.parent, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
+      { repositoryId, parent: input.parent, parent_repository: input.parent_repository, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
         observe: input.observe, probes, routes: selected.routes,
         alternatives: selected.alternatives,
       },

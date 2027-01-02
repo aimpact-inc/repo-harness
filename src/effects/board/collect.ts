@@ -1,12 +1,10 @@
 import { Worker } from 'node:worker_threads';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { linkedPullRequests, projectBoard } from '../../core/board/board-snapshot/board';
-import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
-import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
+import { type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import type { BbsParentFactsV1 } from '../../core/board/bbs';
-import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
+import { carriedPassContext, parseReviewComments, reviewedFixHop, round3DualFixCheckContext } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReadinessV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
-import { tierOf } from '../../core/board/tier';
 import {
   type BoardParentReadV1,
   type BoardPullRequestReadV1,
@@ -32,7 +30,7 @@ import {
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
-import { dailyRun, readBaseProtection, readIssueBody, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
+import { dailyRun, readBaseProtection, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
 import { readParentWithRunner } from './collect-parent';
 import { readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
 import {
@@ -124,54 +122,6 @@ function fixDeltaHopsFor(read: BoardPullRequestReadV1) {
     if (extra !== undefined && !hops.some(hop => hop.from === extra.from && hop.to === extra.to)) hops.push(extra);
   }
   return hops;
-}
-
-function neededIssueNumbersFor(
-  repository: string,
-  parent: BoardParentReadV1,
-  open: readonly BoardPullRequestReadV1[],
-  pullRequests: readonly BoardPullRequestReadV1[],
-  requiredContextsMap: ReadonlyMap<string, BoardRequiredContextsV1>,
-  evidence: ReadonlyMap<number, BoardPullRequestTierEvidenceV1>,
-  reviewEvidence: BoardReviewEvidenceV1,
-): number[] {
-  const tiers = new Map(parent.sub_issues.map(issue => [issue.number, tierOf(issue.labels)] as const));
-  const neededIssueNumbers = new Set<number>();
-  for (const raw of open) {
-    const read = pullRequests.find(entry => entry.number === raw.number) ?? raw;
-    const { closes, refs } = bodyLinks(repository, read.body);
-    const scopeRefs = refs.filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
-    if (closes.length === 0 && scopeRefs.length === 0) continue;
-    const required = requiredContextsMap.get(read.base_ref);
-    if (required === undefined) continue;
-    const check = requiredCheck(read, required);
-    const parsed = parseReviewComments(read.comments);
-    const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence, parsed);
-    const touchesCredentials = linksTouchCredentials({ closes, refs }, parent.sub_issues);
-    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials, parsed));
-    if (rule === 'none') continue;
-    const prEvidence = evidence.get(read.number);
-    const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
-    const carryOptions = { touches_credentials: touchesCredentials, i3_paths: reviewEvidence.i3_paths };
-    const acc = acceptance(reviewForRule(read, rule, fixDelta, carryOptions, parsed), check, [tier]);
-    if (acc.status !== 'not_accepted') continue;
-    for (const number of closes) neededIssueNumbers.add(number);
-    for (const number of scopeRefs) neededIssueNumbers.add(number);
-  }
-  return [...neededIssueNumbers].sort((left, right) => left - right);
-}
-
-function freezeIssueBodies(entries: readonly (readonly [number, BoardIssueBodyStateV1])[]): Readonly<Record<string, BoardIssueBodyStateV1>> {
-  const issueBodies: Record<string, BoardIssueBodyStateV1> = {};
-  for (const [issueNumber, state] of entries) {
-    Object.defineProperty(issueBodies, String(issueNumber), {
-      value: state,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return Object.freeze(issueBodies);
 }
 
 function openReadinessJobs(
@@ -281,7 +231,6 @@ function finalizeBoard(args: {
   readonly reviewEvidence: BoardReviewEvidenceV1;
   readonly i3: readonly string[] | null;
   readonly generatedPaths: readonly string[];
-  readonly issueBodies: Readonly<Record<string, BoardIssueBodyStateV1>>;
   readonly pullRequests: readonly BoardPullRequestReadV1[];
   readonly linked: readonly BoardPullRequestReadV1[];
   readonly readiness: ReturnType<typeof collectOpenReadiness>;
@@ -306,7 +255,6 @@ function finalizeBoard(args: {
     review_evidence: args.reviewEvidence,
     review_i3_paths: args.i3,
     generated_artifact_paths: args.generatedPaths,
-    issue_bodies: args.issueBodies,
     pull_requests: args.pullRequests,
     readiness: args.readiness,
     required_contexts: args.requiredContextsMap,
@@ -379,10 +327,6 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
   const baseProtections = new Map(baseProtectionEntries);
   const requiredContextsMap = new Map([...baseProtections].map(([base, entry]) => [base, entry.contexts] as const));
   const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
-  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, reads, requiredContextsMap, evidence, reviewEvidence);
-  const issueBodyEntries = await mapConcurrent(neededIssueNumbers, BOARD_GH_CONCURRENCY, async issueNumber =>
-    [issueNumber, await readIssueBody(gh, repository, issueNumber)] as const);
-  const issueBodies = freezeIssueBodies(issueBodyEntries);
   const syncGh = (args: readonly string[]): GhCallResult => {
     if (input.gh_runner === undefined) return runGh({ repo_root: input.repo_root, gh_bin: input.gh_bin, timeout_ms: input.timeout_ms, env: input.env }, args);
     const result = input.gh_runner(args);
@@ -399,7 +343,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
     : collectOpenReadiness(input, syncGh, sources, jobs, repositoryRestSeed);
   const board = finalizeBoard({
     input, observedAt, parent, policy, reviewEvidence, i3, generatedPaths,
-    issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
+    pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
   return { board, parent, bodies, pull_requests: reads };
 }

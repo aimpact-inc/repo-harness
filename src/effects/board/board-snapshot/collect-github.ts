@@ -1,4 +1,4 @@
-import { bodyLinks, type BoardDailyRunInputV1, type BoardIssueBodyStateV1, type BoardRequiredContextsV1 } from '../../../core/board/board-contract';
+import { bodyLinks, type BoardDailyRunInputV1, type BoardRequiredContextsV1 } from '../../../core/board/board-contract';
 import { blockerKey, readParkedItem, type BoardExternalBlockerV1 } from '../../../core/board/merge-hold';
 import type { RetroRunV1 } from '../../../core/board/acceptance-gate/retro';
 import {
@@ -13,7 +13,6 @@ import {
   ghJson,
   readGhJson,
   readGhJsonWith,
-  type GhCallResult,
   type GhInput,
   type LeafGhAsync,
 } from '../collect-gh';
@@ -123,38 +122,6 @@ export function readPrCiRuns(
     });
   }
   return parsed;
-}
-
-function parseIssueBodyResult(number: number, result: GhCallResult): BoardIssueBodyStateV1 {
-  if (result.status !== 0) {
-    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} failed (exit ${result.status ?? 'signal'})` });
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} returned invalid JSON` });
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} returned non-object JSON` });
-  }
-  const record = parsed as { number?: unknown; body?: unknown; labels?: unknown };
-  if (record.number !== number || !Object.hasOwn(record, 'body') || (record.body !== null && typeof record.body !== 'string')) {
-    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} has an unreadable body field` });
-  }
-  const labels = Array.isArray(record.labels)
-    ? Object.freeze(record.labels.map(entry => (entry as { name?: unknown } | null)?.name).filter((label): label is string => typeof label === 'string' && label !== ''))
-    : undefined;
-  return Object.freeze({
-    status: 'observed',
-    body: record.body ?? '',
-    ...(labels === undefined ? {} : { labels }),
-  });
-}
-
-/** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
-export async function readIssueBody(gh: LeafGhAsync, repository: string, number: number): Promise<BoardIssueBodyStateV1> {
-  return parseIssueBodyResult(number, await gh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
 }
 
 function externalBlockerSeeds(

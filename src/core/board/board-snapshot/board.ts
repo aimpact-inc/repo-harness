@@ -121,6 +121,5 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     ...(decisions.length === 0 ? {} : { decisions }),
     ...(input.review_i3_paths === undefined ? {} : { review_i3_paths: input.review_i3_paths }),
     ...(input.generated_artifact_paths === undefined || input.generated_artifact_paths.length === 0 ? {} : { generated_artifact_paths: input.generated_artifact_paths }),
-    ...(input.issue_bodies === undefined ? {} : { issue_bodies: input.issue_bodies }),
   });
 }

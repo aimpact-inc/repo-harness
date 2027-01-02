@@ -275,12 +275,13 @@ test('a material work intent change writes one canonical reason and asks the exa
   const claim = h.writer(7);
   const missing = await h.use('change_issue', { number: 7, work_intent: 'refactor' });
   expect(missing.said).toContain('invalid_input');
-  const { said } = await h.use('change_issue', { number: 7, work_intent: 'refactor', why: 'Owner changed the target: ' + source });
+  const { said } = await h.use('change_issue', { number: 7, work_intent: 'refactor', modules: ['cap.new'], why: 'Owner changed the target: ' + source });
   const result = JSON.parse(said);
   expect(result.admitted).toEqual([7]);
   expect(result.note).toContain('not confirmation');
   expect(h.body(7)).toBe('Goal: notes.\r\nThe note stays.');
   expect(h.comments(7).at(-1)).toContain('Work intent: refactor');
+  expect(h.comments(7).at(-1)).toContain('Modules: cap.new');
   expect(h.comments(7).at(-1)).toContain('Why: Owner changed the target: ' + source);
   expect(h.world.sent[0]).toMatchObject({ target_issue: 7, claim_urls: [claim], report_url: result.url });
   expect(h.mailbox.listAllMessages()[0]!.body).toContain('A mailbox acknowledgment is not confirmation');
