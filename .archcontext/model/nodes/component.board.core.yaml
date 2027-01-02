@@ -9,7 +9,7 @@ summary: Defines the shared types, provider input decoders and cross-domain poli
 responsibilities:
   - Keep shared board protocols and provider input parsing independent of host I/O.
   - Project board observations into one bounded BBS journal per repository, and derive the home view, the replayable context cursor and the exact-tag suggestions from it with one strict decoder for each view.
-  - Authorize the observation-only conversation grant apart from the home grant. Historical report links require the exact current assignment and session of the native coordinator; the grant cannot enqueue messages.
+  - Authorize the observation-only conversation grant for one registered repository apart from the home grant. Its native roster is limited to current bound Worker assignments and sessions; it cannot enqueue mail.
 source:
   include:
     - "src/core/board/*.ts"
