@@ -704,8 +704,9 @@ test('rollback boundary binds the current base to one merged main PR and one rea
         throw Error(`Unexpected provider call: ${args.join(' ')}`);
       };
       const syncRead = () => observeProviderReadinessFacts(identity, receipt, { ...input, repo_root: root, gh_runner });
-      if (['ready', '404', 'multi-commit-squash', 'parent-other-pr', 'parent-empty'].includes(scenario)) {
-        const expected = scenario === '404' ? { status: 'not_active' as const } : { status: 'ready' as const, pr_number: 17, before_sha: observedParent, after_sha: observedBase };
+      const notActiveScenarios = ['404', 'missing-pr', 'wrong-main', 'wrong-merge-sha', 'unmerged-pr', 'ambiguous-pr', 'wrong-detail-pr', 'wrong-detail-sha', 'unmerged-detail', 'wrong-detail-base', 'root', 'multiple-parents', 'zero-parent', 'same-parent', 'multi-commit-rebase'];
+      if (['ready', 'multi-commit-squash', 'parent-other-pr', 'parent-empty', ...notActiveScenarios].includes(scenario)) {
+        const expected = notActiveScenarios.includes(scenario) ? { status: 'not_active' as const } : { status: 'ready' as const, pr_number: 17, before_sha: observedParent, after_sha: observedBase };
         const syncFacts = syncRead();
         expect(syncFacts.rollback_boundary).toEqual(expected);
         const verdict = projectPullRequestMergeReadiness({ expected_head_sha: HEAD, expected_base_sha: observedBase,
@@ -715,9 +716,6 @@ test('rollback boundary binds the current base to one merged main PR and one rea
       } else {
         const code = scenario.endsWith('-error') || ['forbidden', 'failed-file'].includes(scenario) ? 'provider_unavailable' : 'provider_data_incomplete';
         try { syncRead(); throw Error(`unexpected readiness: ${scenario}`); } catch (error) { expect(error).toMatchObject({ code }); }
-        if (scenario === 'multi-commit-rebase') {
-          expect(syncRead).toThrow('Automatic rollback cannot revert only the last commit of multi-commit rebase PR #17');
-        }
       }
       expect(requests.some(path => path.includes('/git/ref/tags/') || path.includes('/git/tags/'))).toBe(false);
     }
