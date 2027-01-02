@@ -29,6 +29,7 @@ import { askQuestionMessageId, askQuestionSendActionId, isQuestionIdentifier, qu
 import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
+import { recordVerifiedWorkerPrLink } from './board-snapshot/lifecycle-index';
 import type { BoardV1 } from '../../core/board/board-contract';
 import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
@@ -1668,19 +1669,35 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
 export async function readPmWorkWakeClaims(
   store: MailboxStore, readScope: ReturnType<typeof createPmDisplayScopeReader>,
   registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1,
-  signal: AbortSignal, isClosed: () => boolean,
+  signal: AbortSignal, isClosed: () => boolean, env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly string[]> {
   if(isClosed()||signal.aborted)return [];
   return await readScope(registrationId,signal,(scope,project)=>{
     if(isClosed()||signal.aborted||project.github===null||scope.repository_id!==repositoryId||project.checkout!==repoRoot)return [];
-    return store.readPmMailboxRoute(scope).state==='logical_active'?
-      [...new Set(observedPmWork(repositoryId,project.github,board,store.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
-        const current=store.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
-        const claim=board.items.find(item=>item.number===work.issue)?.claim;
-        return !store.hasPmWork(scope,work)&&!!current&&sameMailboxSeatBinding(current.seat,worker.seat)
-          &&current.hc_address===worker.hc_address&&current.native_session_id===worker.native_session_id
-          &&claim?.status==='active'&&claim.role==='writer'?[claim.url]:[];
-      }))]:[];
+    if (store.readPmMailboxRoute(scope).state!=='logical_active') return [];
+    const links = new Map<string, {seat:string;issue:number;pr:number} | null>();
+    const claims=[...new Set(observedPmWork(repositoryId,project.github,board,store.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
+      const current=store.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
+      const item=board.items.find(item=>item.number===work.issue);
+      const claim=item?.claim;
+      if (!current || !sameMailboxSeatBinding(current.seat,worker.seat)
+        ||current.hc_address!==worker.hc_address||current.native_session_id!==worker.native_session_id
+        ||claim?.status!=='active'||claim.role!=='writer') return [];
+      // The same prior native start, not a dispatch acknowledgment, is the
+      // identity to which this existing exact worker/PR observation may link.
+      const terminal=board.execution.status==='observed'?board.execution.terminals.find(row=>row.address===worker.hc_address):undefined;
+      if (terminal?.seat_status==='observed'&&claim.branch===item?.writer_completion?.branch
+        && current.native_session_id===current.seat.session_id && !store.isRelaunchReserved(current.seat.assignment_id)) {
+        const receipt=sha256Prefixed('worker-start:'+current.seat.assignment_id);
+        const candidate={seat:terminal.seat,issue:work.issue,pr:work.pr};
+        if(!links.has(receipt))links.set(receipt,candidate);
+        else if(JSON.stringify(links.get(receipt))!==JSON.stringify(candidate))links.set(receipt,null);
+      }
+      return !store.hasPmWork(scope,work)?[claim.url]:[];
+    }))];
+    for(const [receipt,link] of links) if(link!==null)
+      recordVerifiedWorkerPrLink(Number(repositoryId),receipt,link.seat,link.issue,link.pr,env,new Date(board.observed_at));
+    return claims;
   })??[];
 }
 
@@ -1823,7 +1840,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
     newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
-      return readPmWorkWakeClaims(openStore,readPmWakeScope,registrationId,repositoryId,repoRoot,board,signal,()=>closed);
+      return readPmWorkWakeClaims(openStore,readPmWakeScope,registrationId,repositoryId,repoRoot,board,signal,()=>closed,env);
     },
     pmSources:{
       workers:async project=>closed||project.kind!=='github'?[]:await project.readObservationCurrent(scope=>!closed&&openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],
