@@ -134,11 +134,12 @@ export interface ConversationThreadV1 extends ConversationProjectionV1, MailboxT
   readonly availability: ConversationAvailabilityV1;
 }
 
-/** A shell that a person opened in Code. It has no agent, no messages and no state. */
+/** A shell that a person opened in Code. A retained completed connector operation may be watched read-only. */
 export interface ConversationShellV1 {
   /** Stable for the life of the terminal. */
   readonly thread_id: string;
   readonly binding: string;
+  readonly finished?: true;
 }
 
 export interface OperatorConversationV1 {
@@ -421,7 +422,7 @@ function planOf(part: SessionLogPart, messageId: string, literals: readonly stri
 }
 
 /** One shell on the page: a fixed 32-digit thread, a 64-digit binding and their keys. */
-const SHELL_BYTES = 160;
+const SHELL_BYTES = 180;
 
 /** The bytes that one thread can use, after the page and its shells: half for the orchestrator, the other half for all workers. */
 export function conversationThreadBytes(role: 'orchestrator' | 'worker', workers: number): number {
@@ -732,7 +733,9 @@ export function decodeOperatorConversation(value: unknown): OperatorConversation
   const threads = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
   if (page.orchestrator !== null) threads.push(checkThread(page.orchestrator, false));
   const shells = list(page.shells, CONVERSATION_MAX_SHELLS).map(value => {
-    const shell = d.obj(value, ['thread_id', 'binding'], 'shell');
+    const finished = isRecord(value) && 'finished' in value;
+    const shell = d.obj(value, finished ? ['thread_id', 'binding', 'finished'] : ['thread_id', 'binding'], 'shell');
+    if (finished && shell.finished !== true) invalid();
     return { thread_id: threadId(shell.thread_id), binding: bindingId(shell.binding) };
   });
   const ids = [...threads, ...shells].map(thread => thread.thread_id);

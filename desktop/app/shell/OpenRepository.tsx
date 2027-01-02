@@ -1,5 +1,6 @@
 import { signal, Text, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
+import { OPERATOR_PROJECT_CREATE_PATH, validLocalProjectName, type LocalProjectCreated } from "@rh/core/operator/project-create";
 import { postWrite, type OperatorStore } from "../api/client";
 import { refusalText } from "../api/refusal-text";
 import { t, type OperatorMessageKey } from "../i18n";
@@ -16,6 +17,9 @@ const REFUSAL: Readonly<Record<string, OperatorMessageKey>> = {
   reconcile_required: "openRepository.setup.unknown",
   registry_unavailable: "openRepository.registry",
   open_failed: "openRepository.picker",
+  repository_create_exists: "newProject.exists",
+  repository_create_parent: "newProject.parentInvalid",
+  repository_create_incomplete: "newProject.incomplete",
 };
 
 export interface OpenProblem {
@@ -64,6 +68,30 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
     }
   };
 
+  /** Creates only a new local Git/RH project in a user-selected parent. No remote or stack is created. */
+  const create = async (name:string):Promise<void> => {
+    if(picking||!validLocalProjectName(name))return;
+    const expected=host();if(!expected)return;
+    picking=true;
+    try{
+      const parent=await OperatorHost.chooseRepository(t("newProject.parent"),t("newProject.createLocal"));
+      if(parent.cancelled||host()!==expected)return;
+      if(!parent.ok||!parent.value){problem.set({code:"open_failed",path:null,detail:null});return;}
+      const reply=await postWrite<LocalProjectCreated>(OPERATOR_PROJECT_CREATE_PATH,{parent:parent.value,name});
+      if(host()!==expected)return;
+      if(!reply.ok){problem.set({code:["reconcile_required","network_error","invalid_response","write_request_failed","native_write_failed"].includes(reply.code)?"repository_create_incomplete":reply.code,path:parent.value,detail:null});return;}
+      // A successful write is not enough: select only after the new registry entry is actually observed.
+      await store.refresh(expected.origin,expected);
+      const observed=store.registryObservation();
+      if(host()!==expected||observed?.hostEpoch!==expected||
+         !observed.repositories.some(row=>row.repository_id===reply.data.repository_id)){
+        problem.set({code:"repository_create_incomplete",path:reply.data.path,detail:null});return;
+      }
+      problem.set(null);onOpened(reply.data.repository_id);
+    }catch{
+      if(host()===expected)problem.set({code:"repository_create_incomplete",path:null,detail:null});
+    }finally{picking=false;}
+  };
   const setUp = async () => {
     const path = problem()?.path;
     if (!path || settingUp()) return;
@@ -81,7 +109,7 @@ export function createOpenRepository(store: OperatorStore, host: Accessor<{ read
     if (!settingUp()) problem.set(null);
   };
 
-  return { problem, settingUp, pick, setUp, dismiss };
+  return { problem, settingUp, pick, create, setUp, dismiss };
 }
 
 /** Asks to set up a folder without repo-harness, or says why the folder did not open. */

@@ -9,13 +9,13 @@ mount(()=>{
   const store=createOperatorStore();
   const repositories=[{repository_id:"repo_0123456789abcdef",display_name:"First"},
     {repository_id:"repo_fedcba9876543210",display_name:"Second"}];
-  const registry=()=>({origin:host().origin,hostEpoch:host(),repositories});
+  const registry=()=>{const actual=store.registryObservation();return actual?.hostEpoch===host()?actual:{origin:host().origin,hostEpoch:host(),repositories};};
   const connected=signal("");
   const epoch=signal(0);
   return <View class="flex-1 bg-background p-4">
     <Button testID="pm-onboard-restart-fixture" onPress={()=>{connected.set("");epoch.update(n=>n+1);}}>Restart fixture</Button>
     <Button testID="pm-onboard-host-fixture" onPress={()=>host.set({origin:host().origin})}>Change host epoch</Button>
-    <Each of={[epoch()]} key={value=>value}>{()=><PmOnboarding host={host} store={{...store,repositories:()=>repositories,registryObservation:registry}}
+    <Each of={[epoch()]} key={value=>value}>{()=><PmOnboarding host={host} store={{...store,repositories:()=>registry().repositories,registryObservation:registry}}
       onReady={id=>connected.set(id)}/>}</Each>
     <Text class="text-foreground" testID="onboard-connected">{connected()}</Text>
     <Text class="text-foreground" testID="onboard-route">{store.location().workspace}</Text>

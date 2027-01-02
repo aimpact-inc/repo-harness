@@ -87,7 +87,7 @@ import {
   type SettingsReason,
 } from "../settings/settings-api";
 import type { QuotaController } from "./quota-api";
-import { routeLine, routeWords, type Route } from "./seat-words";
+import { routeLine, routeWords, seatName, type Route } from "./seat-words";
 import {
   GATEKEEPER_FALLBACK_STARTER,
   addWorker,
@@ -211,12 +211,6 @@ export function QuotaWindow(props: {
     </View>
   );
 }
-
-/** A role seat has its own name. A worker seat goes by its model, as its id does. */
-const seatName = (seat: CurrentSeatId, config: SeatConfigV1 | null): string => {
-  if (isCurrentRoleSeatId(seat)) return t(`seats.${seat}.name`);
-  return config === null ? seat : routeLine(config);
-};
 
 function launchOf(seat: CurrentSeatId, runtime: SeatRuntime): string {
   const reviewCommand = "rh board review --parent <n> --pr <n>";

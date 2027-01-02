@@ -1120,8 +1120,16 @@ test("New terminal opens a shell beside the chosen terminal, keeps the panes, an
 
   await app.rightClick(`id:code-tab-${threadId("6")}`);
   await expect(app.chooseMenuItem(en("code.endShell"))).rejects.toThrow();
+  expect(app.shows(`id:code-terminal-x-${threadId("6")}`)).toBe(false);
+  await app.press(`id:code-terminal-x-${threadId("d")}`);
+  await app.waitFor("id:code-end-terminal-confirm");
+  await app.press("id:code-end-terminal-cancel");
+  expect(bodies("shell-end")).toEqual([]);
+  expect(app.shows(`id:code-tab-${threadId("d")}`)).toBe(true);
   await app.rightClick(`id:code-tab-${threadId("d")}`);
   await app.chooseMenuItem(en("code.endShell"));
+  await app.waitFor("id:code-end-terminal-confirm");
+  await app.press("id:code-end-terminal-accept");
   await app.waitUntil(() => !app.shows(`id:code-tab-${threadId("d")}`));
   expect(bodies("shell-end")).toMatchObject([{ repository_id: FIRST, binding: binding("d") }]);
   expect(app.shows(`id:code-tab-${threadId("c")}`)).toBe(true);
@@ -1200,4 +1208,36 @@ test("a project PM keeps its main draft while an explicitly selected worker owns
   expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: FIRST }]);
   expect(bodies("shell-end")).toEqual([]);
   expect(bodies("feedback")).toEqual([]);
+});
+
+
+test("terminal close refusal and unknown outcome leave the actual pane until a new observation proves it ended",async()=>{
+  const terminal={thread_id:threadId("c"),binding:binding("c")};
+  let shells=[terminal], unknown=false;
+  const {app,bodies}=await openConsole({
+    read:()=>ok(page(FIRST,{orchestrator:null,workers:[],shells})),
+    "shell-end":()=>refuse(409,unknown?"reconcile_required":"conversation_shell_unavailable"),
+  });
+  const said:string[]=[];
+  app.onDialog(dialog=>{said.push(dialog.title??"");return "OK";});
+  await app.press("id:mode-code");
+  await app.waitFor(`id:code-terminal-x-${terminal.thread_id}`);
+  const press=async()=>{
+    await app.press(`id:code-terminal-x-${terminal.thread_id}`);
+    await app.waitFor("id:code-end-terminal-confirm");
+    await app.press("id:code-end-terminal-accept");
+  };
+  await press();
+  await app.waitUntil(()=>said.includes(en("code.endShell.failed")));
+  expect(app.shows(`id:code-tab-${terminal.thread_id}`)).toBe(true);
+  expect(bodies("shell-end")).toHaveLength(1);
+  unknown=true;
+  await press();
+  await app.waitUntil(()=>said.includes(en("code.endShell.unknown")));
+  expect(app.shows(`id:code-tab-${terminal.thread_id}`)).toBe(true);
+  expect(bodies("shell-end")).toHaveLength(2);
+  // No optimistic disappearance or automatic retry. A later authoritative read proves termination.
+  shells=[];
+  await app.waitUntil(()=>!app.shows(`id:code-tab-${terminal.thread_id}`));
+  expect(bodies("shell-end")).toHaveLength(2);
 });

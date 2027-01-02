@@ -1,5 +1,5 @@
 import { batch, cleanup, computed, signal, Text, View } from "nsh";
-import { Button, DockArea, DockTabLabel, DropdownMenu, DropdownMenuItem, Icon, Tooltip, type DockAreaLayout, type DockAreaRef, type DockNode } from "../../ui";
+import { Button, Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DockArea, DockTabLabel, DropdownMenu, DropdownMenuItem, Icon, Tooltip, type DockAreaLayout, type DockAreaRef, type DockNode } from "../../ui";
 import { WorkerTerminal } from "repo-harness-native";
 import type { ConversationHost, OperatorConversationV1 } from "@rh/core/operator/conversation";
 import type { CodeSelection } from "../../api/client";
@@ -31,6 +31,7 @@ interface Pane {
   readonly seat_ref: string | null;
   readonly issue: number | null;
   readonly host: ConversationHost | null;
+  readonly finished?: true;
 }
 
 interface Props {
@@ -129,6 +130,25 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
   const request = signal(1);
   const focus = (id: string) => batch(() => { touch(id); request.update(n => n + 1); });
   let dock: DockAreaRef;
+  const endTarget=signal<{readonly id:string;readonly binding:string;readonly finished:boolean}|null>(null);
+  let terminating=false, dockLive=true;
+  const uncertain = new Map<string,OperatorConversationV1|null>();
+  const confirmEnd=async()=>{
+    const target=endTarget();
+    if(!target||terminating||!dockLive)return;
+    const current=props.chat.conversation();
+    if(!props.writable||props.chat.stale()||current?.repository_id!==project||!current.shells.some(shell=>shell.thread_id===target.id&&shell.binding===target.binding)){
+      endTarget.set(null);return;
+    }
+    terminating=true;endTarget.set(null);
+    try{
+      const result=await endShell({repository_id:project,binding:target.binding});
+      if(result.state==="unknown")uncertain.set(target.binding,props.chat.conversation());
+      else uncertain.delete(target.binding);
+      if(dockLive&&result.state!=="done")showCodeFailure(result.state==="unknown"?"code.endShell.unknown":"code.endShell.failed",result.state==="refused"?result.refusal:null);
+      // The existing conversation feed removes a terminal only after a real read.
+    }finally{terminating=false;}
+  };
   const controls = createDockCommands({
     ids, project, layout, apply, zoomed, dock: () => dock, writable: () => props.writable,
     visible: shown, focused, focus,
@@ -136,20 +156,35 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
     end: id => {
       const pane = find(id);
       return pane?.host === null && props.writable
-        ? () => void endShell({ repository_id: project, binding: pane.binding }).then(result => {
-            if (result.state !== "done") showCodeFailure("code.endShell.failed", result.state === "refused" ? result.refusal : null);
-          })
+        ? () => {
+          if(terminating||endTarget()!==null)return;
+          if(props.chat.stale()||(uncertain.has(pane.binding)&&uncertain.get(pane.binding)===props.chat.conversation())){
+            showCodeFailure("code.endShell.unknown",null);return;
+          }
+          endTarget.set({id,binding:pane.binding,finished:pane.finished===true});
+        }
         : null;
     },
     panelForSeat: seat => props.threads.find(thread => thread.seat_ref === seat)?.thread_id,
   });
   channel?.set(controls);
   cleanup(() => {
+    dockLive=false;
     controls.dispose();
     channel?.update(current => current === controls ? null : current);
   });
   return (
     <View testID="code-dock" class="flex-1 min-h-0">
+      <Dialog testID="code-end-terminal-confirm" open={endTarget()!==null} onOpenChange={open=>{if(!open)endTarget.set(null);}}>
+        <DialogHeader>
+          <DialogTitle>{t("code.endShell")}</DialogTitle>
+          <DialogDescription>{t(endTarget()?.finished ? "code.endShell.dismiss" : "code.endShell.confirm")}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button testID="code-end-terminal-cancel" size="sm" variant="outline" onPress={()=>endTarget.set(null)}>{t("code.endShell.cancel")}</Button>
+          <Button testID="code-end-terminal-accept" size="sm" variant="destructive" onPress={()=>void confirmEnd()}>{t("code.endShell")}</Button>
+        </DialogFooter>
+      </Dialog>
       <DockArea
         ref={ref => { dock = ref; }}
         onZoomChange={event => zoomed.set(event.panel)}
@@ -199,10 +234,10 @@ function Dock(props: Props & { readonly threads: readonly Pane[] }) {
                 binding={thread().binding}
                 paneActions={controls.actions(panel.id)}
                 onPaneAction={event => void controls.invoke(panel.id, event.id)}
-                interactive={props.writable}
+                interactive={props.writable && !thread().finished}
                 focusRequest={keyboard() === panel.id ? request() : 0}
                 connecting={t("code.checking")}
-                watching={label(panel.id)}
+                watching={thread().finished ? t("code.completedTool") : label(panel.id)}
                 ended={t("code.ended")}
               />
             </View>}
@@ -221,7 +256,7 @@ export function CodeArea(props: Props) {
   const missing = () => !!(props.selection.binding || props.selection.seatRef) && !requested(threads(), props.selection);
   const available = () => threads().length > 0 && !missing();
   // Never reuse a panel instance across a binding change, even for the same issue.
-  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => t.binding)]);
+  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => [t.binding, t.finished === true])]);
   return (
     <View testID="code-area" class="flex-1 min-h-0">
       <If when={available()} else={

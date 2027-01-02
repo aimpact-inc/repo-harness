@@ -1,3 +1,6 @@
+import { isAbsolute } from 'node:path';
+import type { RepositoryOnboardingToolAction } from '../../core/operator/repository-onboarding';
+import { onboardingToolCommand } from '../setup/repository-onboarding';
 import { mailboxThreadRef } from '../../core/board/mailbox';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +19,8 @@ import type { MailboxAssignmentTarget } from '../board/mailbox-store';
 import { ensureSupervisor, isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
-import { decodeLocalTerminal, HerdrCoreError, hcGetAsync, hcKillAsync, hcListAsync, hcOpenShellAsync, invokeHerdrApp, type HcTerminal } from '../terminal/herdr-core';
-import { codeShellLabels, isHcAddress } from '../terminal/herdr-labels';
+import { decodeLocalTerminal, HerdrCoreError, hcGetAsync, hcKillAsync, hcRmAsync, hcListAsync, hcOpenShellAsync, invokeHerdrApp, type HcTerminal } from '../terminal/herdr-core';
+import { codeShellLabels, codeToolShellLabels, isHcAddress } from '../terminal/herdr-labels';
 import { CONVERSATION_SESSION_READS, isConversationCheckout, readConversationSession } from './conversation-session';
 import { OperatorWriteRefusal } from './write-run';
 
@@ -59,6 +62,7 @@ export interface ConversationPorts {
   readonly listShells: typeof hcListAsync;
   readonly openShell: typeof hcOpenShellAsync;
   readonly endShell: typeof hcKillAsync;
+  readonly dismissShell: typeof hcRmAsync;
 }
 
 const local: ConversationPorts = {
@@ -67,7 +71,7 @@ const local: ConversationPorts = {
     cliArgv: [process.execPath, fileURLToPath(new URL('../../cli/index.ts', import.meta.url))], signal,
   }),
   readSession: readConversationSession, terminal: hcGetAsync, app: invokeHerdrApp,
-  listShells: hcListAsync, openShell: hcOpenShellAsync, endShell: hcKillAsync,
+  listShells: hcListAsync, openShell: hcOpenShellAsync, endShell: hcKillAsync, dismissShell: hcRmAsync,
 };
 
 interface Grant {
@@ -97,8 +101,10 @@ interface View {
   displayed?: ReadonlyMap<string, Target>;
   observed?: Map<string, string>;
   /** The address of each shell on the page, by binding. */
-  shells?: ReadonlyMap<string, string>;
+  shells?: ReadonlyMap<string, ShellObservation>;
 }
+
+interface ShellObservation { readonly address: string; readonly finished: boolean; readonly tool: boolean }
 
 type Target = MailboxAssignmentTarget & {
   readonly host: NonNullable<MailboxAssignmentTarget['host']>;
@@ -329,26 +335,32 @@ export function createOperatorConversation(options: {
 
   const shellRegistration = (view: View) => canonicalize([view.registration.generation, view.nonce]);
 
-  /** Every live shell of this checkout in hc, in the order of opening: hc counts its addresses up. */
-  const liveShells = async (view: View): Promise<string[]> =>
-    (await ports.listShells(codeShellLabels(view.id), herdr(view))).filter(row => row.state === 'live').map(row => row.address)
-      .sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  /** Ordinary shells are live-only; fixed Connector actions also retain the native output after exit. */
+  const shellRows = async (view: View): Promise<ShellObservation[]> => {
+    const [ordinary, tools] = await Promise.all([
+      ports.listShells(codeShellLabels(view.id), herdr(view)),
+      ports.listShells(codeToolShellLabels(view.id), { ...herdr(view), all: true }),
+    ]);
+    return [
+      ...ordinary.filter(row => row.state === 'live').map(row => ({ address: row.address, finished: false, tool: false })),
+      ...tools.map(row => ({ address: row.address, finished: row.state === 'finished', tool: true })),
+    ].sort((a, b) => a.address.length - b.address.length || a.address.localeCompare(b.address));
+  };
 
-  /** The shells of the page. A failed read keeps the last list: each view of a shell proves its terminal again. */
-  async function readShells(view: View): Promise<ReadonlyMap<string, string>> {
-    let addresses: string[];
-    try {
-      addresses = await liveShells(view);
-    } catch {
-      return view.shells ?? new Map();
-    }
-    return new Map(addresses.slice(0, CONVERSATION_MAX_SHELLS)
-      .map(address => [conversationShell(view.id, shellRegistration(view), address).binding, address]));
+  /** A failed read keeps the last list; each view of a shell proves its terminal again. */
+  async function readShells(view: View): Promise<ReadonlyMap<string, ShellObservation>> {
+    let rows: ShellObservation[];
+    try { rows = await shellRows(view); }
+    catch { return view.shells ?? new Map(); }
+    return new Map(rows.slice(0, CONVERSATION_MAX_SHELLS)
+      .map(row => [conversationShell(view.id, shellRegistration(view), row.address).binding, row]));
   }
 
-  const isShell = (view: View, address: string, terminal: HcTerminal): boolean =>
-    terminal.address === address && terminal.state === 'live'
-    && Object.entries(codeShellLabels(view.id)).every(([label, value]) => terminal.labels[label] === value);
+  const shellOwned = (view: View, shell: ShellObservation, terminal: HcTerminal): boolean =>
+    terminal.address === shell.address && Object.entries(shell.tool ? codeToolShellLabels(view.id) : codeShellLabels(view.id))
+      .every(([label, value]) => terminal.labels[label] === value);
+  const isShell = (view: View, shell: ShellObservation, terminal: HcTerminal): boolean =>
+    shellOwned(view, shell, terminal) && (terminal.state === 'live' || shell.tool);
 
   async function project(view: View, signal: AbortSignal): Promise<OperatorConversationV1> {
     const grant = view.grant ?? await acquire(view);
@@ -410,7 +422,7 @@ export function createOperatorConversation(options: {
     const shells = await readShells(view);
     const result = buildOperatorConversation({
       repository_id: view.id,
-      shells: [...shells.values()].map(address => conversationShell(view.id, shellRegistration(view), address)),
+      shells: [...shells.values()].map(shell => ({ ...conversationShell(view.id, shellRegistration(view), shell.address), ...(shell.finished ? { finished: true as const } : {}) })),
       orchestrator: proven && recipient !== undefined && isLive(recipient) ? threads[index]! : null,
       workers: liveWorkers.map(({ thread }) => thread),
     });
@@ -496,18 +508,23 @@ export function createOperatorConversation(options: {
   }
 
   /** A shell has no seat. Its labels and its own process prove it: the foreground changes with each command. */
-  function observeShell(view: View, grant: Grant, address: string, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
+  function observeShell(view: View, grant: Grant, shell: ShellObservation, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
     check(view);
-    if (conversationShell(view.id, shellRegistration(view), address).thread_id !== thread) throw noAccess();
+    const { address } = shell;
+    if ((interactive && shell.finished) || conversationShell(view.id, shellRegistration(view), address).thread_id !== thread) throw noAccess();
     if (proof === null) return { address };
     const row = d.obj(proof, ['core', 'created_ms', 'terminal'], 'observation');
     const core = d.match(row.core, /^\S+$/u, 'core');
     const created = d.count(row.created_ms, 'created');
     const terminal = decodeLocalTerminal(row.terminal);
-    if (!created || !terminal.pid || !isShell(view, address, terminal)) throw shellUnavailable();
-    const identity = canonicalize([core, address, created, terminal.pid]);
+    if (!created || !isShell(view, shell, terminal) || (terminal.state === 'live' && !terminal.pid) || (interactive && terminal.state !== 'live')) throw shellUnavailable();
+    // A retained tool's instance is unchanged when its process exits. Only native read-only observation can continue.
+    const instance = [core, address, created];
+    const identity = canonicalize([...instance, ...(terminal.state === 'live' ? [terminal.pid] : [])]);
     const pinned = view.observed?.get(binding);
-    if (signal.aborted || (pinned && pinned !== identity)) throw shellUnavailable();
+    const sameFinishedInstance = shell.tool && terminal.state === 'finished' && pinned !== undefined
+      && canonicalize((JSON.parse(pinned) as unknown[]).slice(0, 3)) === canonicalize(instance);
+    if (signal.aborted || (pinned && pinned !== identity && !sameFinishedInstance)) throw shellUnavailable();
     (view.observed ??= new Map()).set(binding, identity);
     return { expires_at: grant.expires_at, interactive };
   }
@@ -522,34 +539,60 @@ export function createOperatorConversation(options: {
   /** Once submitted, the end of the view must not stop `hc`: a shell could then run that nobody was told about. */
   const submitted = (view: View) => ({ ...herdr(view), signal: undefined });
 
-  function prepareShellOpen(id: string): () => Promise<{ readonly thread_id: string }> {
+  function prepareShellOpen(id: string, action?:RepositoryOnboardingToolAction): () => Promise<{ readonly thread_id: string }> {
     const view = writableView(id);
     return () => track((async () => {
       check(view);
       // The page can be older than the last shell, and the write lock runs one request at a time. Ask hc.
-      if ((await liveShells(view)).length >= CONVERSATION_MAX_SHELLS) {
+      if ((await shellRows(view)).length >= CONVERSATION_MAX_SHELLS) {
         throw new OperatorWriteRefusal(409, 'conversation_shell_limit', `A project can have ${CONVERSATION_MAX_SHELLS} shells.`, 'End a shell, then try again.');
       }
       check(view);
-      const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: view.registration.root }, submitted(view));
+      const argv=action===undefined?undefined:onboardingToolCommand(action,env);
+      if(argv===null)throw new OperatorWriteRefusal(409,'onboarding_tool_unavailable','The official installer or CLI is unavailable on this machine.','Use the native installation guide.');
+      // No arbitrary shell command. Native Herdr runs the selected fixed executable directly.
+      const home=env.HOME??env.USERPROFILE;
+      if(argv&&(!home||!isAbsolute(home)))throw new OperatorWriteRefusal(409,'onboarding_home_unavailable','The native home directory is unavailable.','Use the native installation guide.');
+      const { address } = await ports.openShell({ labels: argv ? codeToolShellLabels(id) : codeShellLabels(id), cwd: argv?home!:view.registration.root, ...(argv?{argv}: {}) }, submitted(view));
       return { thread_id: conversationShell(id, shellRegistration(view), address).thread_id };
     })());
   }
 
   function prepareShellEnd(id: string, binding: string): () => Promise<void> {
     const view = writableView(id);
-    const address = view.shells?.get(binding);
-    if (address === undefined) throw shellUnavailable();
+    const shell = view.shells?.get(binding);
+    if (shell === undefined) throw shellUnavailable();
+    const { address } = shell;
     return () => track((async () => {
       check(view);
       let terminal: HcTerminal;
       try { terminal = await ports.terminal(address, herdr(view)); }
       catch { throw shellUnavailable(); }
-      if (!isShell(view, address, terminal)) throw shellUnavailable();
-      // hc removes this terminal as soon as it ends, so a kill that worked can answer that the terminal is not there.
+      if (!isShell(view, shell, terminal)) throw shellUnavailable();
       check(view);
-      try { await ports.endShell(address, submitted(view)); }
-      catch (error) { if (!(error instanceof HerdrCoreError && error.kind === 'not_found')) throw error; }
+      const sameScope = submitted(view);
+      if (terminal.state === 'live') {
+        try { await ports.endShell(address, sameScope); }
+        catch { /* Reconcile the exact terminal after a lost write receipt. */ }
+        try {
+          terminal = await ports.terminal(address, sameScope);
+          if (!shellOwned(view, shell, terminal) || terminal.state !== 'finished') throw new Error('conversation_shell_end_unverified');
+        } catch (error) {
+          if (error instanceof HerdrCoreError && error.kind === 'not_found') return;
+          throw error;
+        }
+      }
+      // Ordinary shells use --rm. A retained tool has no running process now.
+      // Explicit dismissal removes just its completed native terminal (never kills again).
+      if (!shell.tool) return;
+      try { await ports.dismissShell(address, sameScope); }
+      catch { /* Reconcile once; never repeat an uncertain removal. */ }
+      try {
+        await ports.terminal(address, sameScope);
+        throw new Error('conversation_shell_dismiss_unverified');
+      } catch (error) {
+        if (!(error instanceof HerdrCoreError && error.kind === 'not_found')) throw error;
+      }
     })());
   }
 
