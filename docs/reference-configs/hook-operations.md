@@ -165,8 +165,8 @@ turn end. Every host that supports mid-turn hints follows one contract:
   already runs.
 - **Long call:** the hint waits for the end of the call. Report that wait
   separately from delivery delay.
-- **Three separate facts:** hint shown, `rh mail ack`, and `rh mail processed`
-  are distinct states. A hint proves neither acknowledgement nor processing.
+- **Separate facts:** a hint, an explicit `rh mail ack`, and confirmed Supervisor
+  delivery processing are distinct. A hint proves neither receipt nor completion.
 - **Hint state:** a hint claims no wake, takes no execution slot, and sends no
   acknowledgement. An ignored or failed hint leaves the message queued for the
   normal wake. An acknowledged message causes no redundant wake.
