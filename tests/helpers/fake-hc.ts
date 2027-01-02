@@ -73,7 +73,7 @@ export function fakeHc(prefix: string, repoName = 'pinned') {
   writeFileSync(join(bin, 'hc'), SCRIPT); chmodSync(join(bin, 'hc'), 0o755);
   writeFileSync(join(state, 'argv.log'), ''); writeFileSync(join(state, 'env.log'), ''); writeFileSync(join(state, 'events.jsonl'), '');
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [{
-    id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: '2026-11-03T00:00:00.000Z', lastSeenAt: '2026-11-03T00:00:00.000Z',
+    id: repoHarnessRepoIdFor(repo), path: repo, source: 'manual', registeredAt: '2026-11-03T00:00:00.000Z', lastSeenAt: '2026-11-03T00:00:00.000Z',
   }] }));
   const env: NodeJS.ProcessEnv = { PATH: `${bin}:/bin:/usr/bin`, FAKE_HC: state, HOME: join(root, 'home'), REPO_HARNESS_HOME: home };
   const fake = {

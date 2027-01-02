@@ -1,7 +1,7 @@
 import { isRecord } from '../evidence/is-record';
 import { parseOperatorRequestId } from '../evidence/idempotency';
 import { MAILBOX_THREAD_REF_PATTERN, PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
-import { decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
+import { isPmRepositoryId, decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
 import { isPrivateBoardText, isPublicPmText, publicPmText } from '../security/public-board-text';
 
 /** The executor asserts readback, not the shape decoder. No new source of project truth. */
@@ -304,7 +304,7 @@ export interface PmThreadView {
 }
 
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const repositoryId = (value: unknown): value is string => typeof value === 'string' && /^[1-9][0-9]*$/u.test(value) && Number.isSafeInteger(Number(value));
+const repositoryId = isPmRepositoryId;
 const pmId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value) && isPublicPmText(value);
 const time = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const revision = (value: unknown): value is string => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);

@@ -10,6 +10,7 @@ import {
   type RepoHarnessBackfillRejectionReason,
 } from '../repo-registry';
 import { runSetupProcess } from '../setup/collector';
+import { isSeatContext } from '../board/supervisor-start';
 import { OPERATOR_REGISTRY_ACTION } from './unavailable-responses';
 import type { OperatorWriteRoute } from './write-channel';
 import { operatorWriteError, OperatorWriteRefusal } from './write-run';
@@ -41,6 +42,7 @@ function refuseFolder(reason: RepoHarnessBackfillRejectionReason, message: strin
 
 /** Registers the folder; null when it has no repo-harness yet. */
 function register(path: string, env?: NodeJS.ProcessEnv): string | null {
+  if (isSeatContext(env ?? process.env)) throw new OperatorWriteRefusal(403, 'owner_required', 'Only the Owner can register a project.', 'Open or set up the project outside a Worker seat.');
   let result;
   try { result = backfillRepoHarnessRegistry([path], { env }); }
   catch (error) {

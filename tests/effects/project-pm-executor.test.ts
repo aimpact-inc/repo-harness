@@ -27,7 +27,7 @@ import { MailboxStore, type PmInputRow } from '../../src/effects/board/mailbox-s
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { createProjectPmExecutor } from '../../src/effects/operator/project-pm-executor';
 import type { PmBrainInput, PmBrainResult } from '../../src/effects/operator/pm-brain';
@@ -58,7 +58,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       mkdirSync(join(folder, '.ai', 'harness'), { recursive: true });
       writeFileSync(join(folder, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
       expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
-      expect(setRepoHarnessAccessMode(folder, 'read_write', { env }).registered).toBe(true);
+      expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
     }
     mkdirSync(join(path, 'docs', 'adr'), { recursive: true });
     writeFileSync(join(path, 'docs', 'adr', '0001.md'), '# Verified local committed document\nUse the project board.\n');
@@ -107,7 +107,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { boardUnavailable:false,workUnavailable:false,resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
       operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
     const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
@@ -150,8 +150,8 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
         if (argv.includes('repos/example/pm/pulls/12')) return workMode
           ? ok({ number: 12, state: world.workState, draft: false, head: world.workHead, url: `${repo}/pull/12` })
           : { ok: true, stdout: world.noteFact };
-        if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return ok([issue()]);
-        if (target.startsWith('repos/example/pm/issues?')) return ok({ rows: 0, issues: [] });
+        if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return world.boardUnavailable ? {ok:false,code:'failed'} : ok([issue()]);
+        if (target.startsWith('repos/example/pm/issues?')) { if (world.workUnavailable) throw new Error('fixture work source unavailable'); return ok({ rows: 0, issues: [] }); }
         if (argv[1] === '--method') {
           const method = argv[2], route = argv[3];
           const payload = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as { body: string };
@@ -1065,4 +1065,101 @@ test.skipIf(process.platform==='win32')('legacy recovery cannot discharge the ho
     expect(f.store.settlePmInput(f.row,f.row.request_id,f.row.attempt_id!,result)).toBe(true);
     expect(f.store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBe(true);
   }finally{f.close();}
+});
+
+test.each([false, true])('local-only PM runs real persistent conversation without origin (committed=%s)', async committed => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(),'rh-local-pm-turn-')));
+  const env: NodeJS.ProcessEnv = {...process.env, HOME:home, USERPROFILE:home,
+    GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
+  delete env.REPO_HARNESS_HOME;
+  activateFreshAuditFixture(env);
+  const path = join(home,'project');
+  const db = new MailboxStore(':memory:');
+  try {
+    mkdirSync(path); gitExecFileSync(['init','-q',path],{env});
+    mkdirSync(join(path,'docs'),{recursive:true});
+    writeFileSync(join(path,'docs','intent.md'),'# committed local intent\n');
+    if (committed) {
+      gitExecFileSync(['-C',path,'add','docs'],{env});
+      gitExecFileSync(['-C',path,'-c','commit.gpgsign=false','commit','-qm','local intent'],{env});
+      writeFileSync(join(path,'docs','intent.md'),'uncommitted private draft');
+    }
+    mkdirSync(join(path,'.ai','harness'),{recursive:true});
+    writeFileSync(join(path,'.ai','harness','policy.json'),JSON.stringify({version:1}));
+    expect(registerRepoHarnessRepo(path,'manual',{env}).registered).toBe(true);
+    const id = repoHarnessRepoIdFor(path);
+    // Any accidental GitHub lookup would leave an independent receipt even if its error were swallowed.
+    env.REPO_HARNESS_GH_BIN=join(home,'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(home,'unexpected-gh'))},'called');process.exit(1);\n`,{mode:0o755});
+    const {readProjectPmSettings,applyProjectPmSettings}=await import('../../src/effects/board/pm-configuration');
+    const before=await readProjectPmSettings(id,env,signal(),true);
+    const saved=await applyProjectPmSettings(id,{expected_revision:before.config_revision,brains:[{harness:'pi',model:'fixture/first'}],local_only:true},env,signal());
+    expect(saved.changed).toBe(true);
+    const verified=await verifiedPmInputScope(id,env,signal());
+    expect(verified?.kind).toBe('local');
+    const scope=verified!.scope;
+    expect(scope.repository_id).toMatch(/^local-[a-f0-9]{64}$/u);
+    const prior=randomUUID();
+    db.acceptPmInput(scope,prior,canonicalize({text:'Earlier local owner words',quotes:[]}),at);
+    const earlier=db.claimPmInput(scope,randomUUID())!;
+    db.settlePmInput(scope,prior,earlier.attempt_id!,{state:'completed',reply:'Earlier local answer',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    const request=randomUUID();
+    db.acceptPmInput(scope,request,canonicalize({text:'Discuss this local project',quotes:[]}),at);
+    const row=db.claimPmInput(scope,randomUUID())!;
+    let externalCalls=0, nativeCompletion=0, guideCalls=0;
+    const unavailable=()=>{externalCalls++;throw new Error('external action unexpectedly called');};
+    const executor=createProjectPmExecutor({
+      env,run_process:async()=>unavailable(),activatePmInbox:async()=>unavailable(),read_resources:async()=>unavailable(),
+      recordPmNativeCompletion(accepted){nativeCompletion++;return db.recordPmNativeCompletion(accepted);},
+      readPmHistory:async accepted=>db.readPmRunningThread(scope,accepted.request_id,accepted.attempt_id!,accepted.payload_sha256),
+      work_ports:()=>({run_rh:async argv=>{guideCalls++;expect(argv).toEqual(['docs','show','feature-tree']);return {ok:true,stdout:'Existing packaged guide',stderr:''};},
+        notice:async()=>unavailable()}),
+      run_brain:async brain=>{
+        expect(brain.cwd).toBe(path);
+        expect(brain.harness).toBe('pi'); expect(brain.model).toBe('fixture/first');
+        expect(brain.context).toContain('Earlier local owner words');
+        expect(brain.context).toContain('Earlier local answer');
+        expect(brain.context).toContain('Discuss this local project');
+        expect(brain.context).toContain(committed?'Local committed HEAD':'No committed HEAD');
+        expect(brain.system_prompt).toContain('local-only');
+        expect(brain.tools.map(tool=>tool.name)).toEqual(['list_documents','read_document','read_guide','read_architecture','record_distillation']);
+        expect(brain.before_submit?.()).toBe(true);
+        expect(await call(brain,'read_guide',{id:'feature-tree'})).toBe('Existing packaged guide');
+        expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toMatchObject({isError:true});
+        const document=await call(brain,'read_document',{path:'docs/intent.md'});
+        if(committed)expect(document).toBe('# committed local intent\n');
+        else expect(document).toMatchObject({isError:true});
+        expect(await call(brain,'read_document',{path:'../outside.txt'})).toMatchObject({isError:true});
+        expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+        return nativeDone;
+      },
+    });
+    const settled=await executor(row,signal(),id);
+    expect(settled).toEqual({state:'completed',reply:'Done.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(nativeCompletion).toBe(1);expect(externalCalls).toBe(0);expect(guideCalls).toBe(1);
+    expect(()=>readFileSync(join(home,'unexpected-gh'))).toThrow();
+  } finally {db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+
+test.skipIf(process.platform === 'win32')('ordinary PM conversation survives unavailable whiteboard without claiming a canonical write', async () => {
+  const f=await fixture();
+  try {
+    f.world.boardUnavailable=true; f.world.workUnavailable=true;
+    const result=await f.executor(async brain=>{
+      expect(brain.context).toContain('Whiteboard unavailable. No current board contents were observed.');
+      expect(brain.context).toContain('Whiteboard: unavailable');
+      expect(brain.context).toContain('Work observations unavailable.');
+      expect(brain.context).toContain('Earlier confirmed owner words');
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'read_board')).toMatchObject({isError:true});
+      const noWrite=await call(brain,'change_board',input);
+      expect(noWrite).toMatchObject({isError:true});
+      expect(JSON.stringify(noWrite)).toContain('board_not_read');
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'pending'}});
+    expect(f.world.comments).toEqual([]);
+    expect(f.world.body).toBe(BOARD_TEXT);
+  } finally {f.close();}
 });

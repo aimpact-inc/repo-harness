@@ -56,7 +56,7 @@ export function adoptedRepo(f: RegisteredReposFixture, name: string): string {
 
 export function writeRegistry(f: RegisteredReposFixture, paths: readonly string[], authorizationRevision = 1): void {
   const at = '2026-10-26T00:00:00.000Z';
-  const repos = paths.map((path) => ({ id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only', source: 'init', registeredAt: at, lastSeenAt: at }));
+  const repos = paths.map((path) => ({ id: repoHarnessRepoIdFor(path), path, source: 'init', registeredAt: at, lastSeenAt: at }));
   writeFileSync(f.registry, `${JSON.stringify({ version: 1, authorizationRevision, repos }, null, 2)}\n`);
 }
 

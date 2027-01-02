@@ -18,16 +18,25 @@ export interface PmConfiguredBrain {
 }
 
 /** Clone-local configuration binds the stable project and PM; it grants no execution authority. */
-export interface ProjectPmConfiguration {
-  readonly repository: string;
-  readonly repository_database_id: number;
+interface PmConfigurationCommon {
+
   readonly pm_id: string;
   readonly bot_id: string | null;
   readonly brains: readonly PmConfiguredBrain[];
 }
+export type ProjectPmConfiguration = PmConfigurationCommon & (
+  | { readonly repository: string; readonly repository_database_id: number }
+  | { readonly kind: 'local'; readonly repository: null; readonly repository_database_id: null; readonly local_repository_id: string }
+);
+export const isLocalPmRepositoryId = (value: unknown): value is string =>
+  typeof value === 'string' && /^local-[0-9a-f]{64}$/u.test(value);
+export const isPmRepositoryId = (value: unknown): value is string =>
+  isLocalPmRepositoryId(value) || (typeof value === 'string' && /^[1-9][0-9]*$/u.test(value) && Number.isSafeInteger(Number(value)));
+export const localProjectPmId = (repositoryId: string): string => `pm-local-${repositoryId.slice(6, 54)}`;
 
 export interface ProjectPmSettingsRequest {
   readonly expected_revision: string;
+  readonly local_only?: true;
   readonly brains: readonly PmConfiguredBrain[];
   /** Omitted leaves the existing Bot binding untouched. */
   readonly bot_id?: string | null;
@@ -36,7 +45,7 @@ export interface ProjectPmSettingsRequest {
 export interface ProjectPmSettingsView {
   readonly registration_id: string;
   readonly repository_id: string;
-  readonly github: string;
+  readonly github: string | null;
   /** Owner compare-and-write token, bound to this clone and registration. */
   readonly config_revision: string;
   /** Canonical runtime PM section revision; null before configuration exists. */
@@ -73,21 +82,28 @@ function decodeBrains(value: unknown): readonly PmConfiguredBrain[] | null {
 }
 
 export function decodeProjectPmConfiguration(value: unknown): ProjectPmConfiguration | null {
-  if (!isRecord(value) || Object.keys(value).sort().join() !== 'bot_id,brains,pm_id,repository,repository_database_id'
-    || !validId(value.pm_id) || (value.bot_id !== null && !validId(value.bot_id))
+  if (!isRecord(value) || !validId(value.pm_id) || (value.bot_id !== null && !validId(value.bot_id))) return null;
+  const brains = decodeBrains(value.brains);
+  if (brains === null) return null;
+  const common = { pm_id: value.pm_id, bot_id: value.bot_id, brains };
+  if (Object.keys(value).sort().join() === 'bot_id,brains,kind,local_repository_id,pm_id,repository,repository_database_id'
+    && value.kind === 'local' && value.repository === null && value.repository_database_id === null
+    && isLocalPmRepositoryId(value.local_repository_id) && value.pm_id === localProjectPmId(value.local_repository_id)) {
+    return Object.freeze({ ...common, kind: 'local', repository: null, repository_database_id: null, local_repository_id: value.local_repository_id });
+  }
+  if (Object.keys(value).sort().join() !== 'bot_id,brains,pm_id,repository,repository_database_id'
     || typeof value.repository_database_id !== 'number' || !Number.isSafeInteger(value.repository_database_id) || value.repository_database_id < 1
     || typeof value.repository !== 'string' || value.repository !== value.repository.toLowerCase() || !GITHUB_REPOSITORY.test(value.repository)) return null;
-  const brains = decodeBrains(value.brains);
-  return brains === null ? null : Object.freeze({ repository: value.repository, repository_database_id: value.repository_database_id,
-    pm_id: value.pm_id, bot_id: value.bot_id, brains });
+  return Object.freeze({ ...common, repository: value.repository, repository_database_id: value.repository_database_id });
 }
 
 export function decodeProjectPmSettingsRequest(value: unknown): ProjectPmSettingsRequest | null {
-  if (!isRecord(value) || !['brains,expected_revision', 'bot_id,brains,expected_revision'].includes(Object.keys(value).sort().join())
+  if (!isRecord(value) || Object.keys(value).some(key => !['brains','expected_revision','bot_id','local_only'].includes(key))
+    || (Object.hasOwn(value, 'local_only') && value.local_only !== true)
     || typeof value.expected_revision !== 'string' || !REVISION.test(value.expected_revision)) return null;
   const brains = decodeBrains(value.brains);
   if (brains === null || (Object.hasOwn(value, 'bot_id') && value.bot_id !== null && !validId(value.bot_id))) return null;
-  return { expected_revision: value.expected_revision, brains, ...(Object.hasOwn(value, 'bot_id') ? { bot_id: value.bot_id as string | null } : {}) };
+  return { expected_revision: value.expected_revision, brains, ...(value.local_only === true ? { local_only: true as const } : {}), ...(Object.hasOwn(value, 'bot_id') ? { bot_id: value.bot_id as string | null } : {}) };
 }
 
 export const projectPmConfigRevision = (pm: ProjectPmConfiguration | null): string =>

@@ -95,7 +95,7 @@ export async function readFactoryPmCheckouts(home: BbsHomeV1, env: NodeJS.Proces
   const selected = [...new Set(home.repositories.map(card => card.operator_repository_id))];
   const rows = await Promise.all(selected.map(async id => {
     const entry = id === null ? undefined : entries.get(id);
-    if (!entry || entry.accessMode !== 'read_write') return null;
+    if (!entry) return null;
     try {
       const identity = rootIdentity(entry);
       const lines = await withGitSlot(() => gitExecFile(['rev-parse', '--git-dir', '--git-common-dir'], {
@@ -123,7 +123,7 @@ function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number], c
   proof: FactoryPmCheckouts, configHome: string | null, at: string): FactoryPmV1 {
   try {
     const observed = card.operator_repository_id === null ? undefined : proof.checkouts.get(card.operator_repository_id);
-    if (!observed || !configHome || !current || current.accessMode !== 'read_write' || current.path !== observed.entry.path
+    if (!observed || !configHome || !current || current.path !== observed.entry.path
       || current.registeredAt !== observed.entry.registeredAt || rootIdentity(current) !== observed.rootIdentity
       || realpathSync(observed.common) !== observed.common || pathIdentity(observed.common) !== observed.commonIdentity
       || hasCommonPointer(observed.common)) return UNOBSERVED_PM;

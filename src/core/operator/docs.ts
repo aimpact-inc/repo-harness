@@ -84,7 +84,7 @@ export function docsLines(text: string): DocsLine[] {
 }
 
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const DOCS_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,255}$/u;
+const DOCS_REF = /^(?:HEAD|refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,255})$/u;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u;

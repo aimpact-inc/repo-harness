@@ -151,7 +151,7 @@ function registerFixture(root: string, site: string): { home: string; writer: Ch
   const id = `repo_${createHash('sha256').update(repo).digest('hex').slice(0, 16)}`;
   writeFileSync(join(home, 'registered-repos.json'), `${JSON.stringify({
     version: 1, authorizationRevision: 1,
-    repos: [{ id, path: repo, accessMode: 'read_write', source: 'adopt', registeredAt: now, lastSeenAt: now }],
+    repos: [{ id, path: repo, source: 'adopt', registeredAt: now, lastSeenAt: now }],
   })}\n`);
   const writer = spawn('bash', ['-c', 'exec 3>"$1"; echo opened; exec sleep 304', 'bash', marker], { stdio: ['ignore', 'pipe', 'ignore'] });
   return { home, writer, opened: line(writer, 'opened') };

@@ -21,11 +21,8 @@ function strictRegistryEntry(value: unknown, index: number, rules: StrictRegistr
     throw registryError('fleet_registry_invalid', `registry repo ${index} must be an object`);
   }
   const entry = value as Record<string, unknown>;
-  const expected = ['accessMode', 'id', 'lastSeenAt', ...('panePrefix' in entry ? ['panePrefix'] : []), 'path', 'registeredAt', 'source'];
-  const keys = Object.keys(entry).sort();
-  if (JSON.stringify(keys) !== JSON.stringify(expected)) {
-    throw registryError('fleet_registry_invalid', `registry repo ${index} fields are invalid`);
-  }
+  // Only current authority fields are projected. Unrelated metadata never
+  // participates in registration identity or permission.
   if (typeof entry.id !== 'string' || entry.id.trim() === '') {
     throw registryError('fleet_registry_invalid', `registry repo ${index} id is invalid`);
   }
@@ -39,11 +36,7 @@ function strictRegistryEntry(value: unknown, index: number, rules: StrictRegistr
   if (entry.id !== repoHarnessRepoIdFor(canonicalPath)) {
     throw registryError('fleet_registry_invalid', `registry repo ${index} id does not match its canonical path`);
   }
-  if (entry.accessMode !== 'read_only' && entry.accessMode !== 'read_write') {
-    throw registryError('fleet_registry_invalid', `registry repo ${index} access mode is invalid`);
-  }
-  if (entry.source !== 'adopt' && entry.source !== 'init' && entry.source !== 'mcp-setup'
-    && entry.source !== 'manual' && entry.source !== 'discovery') {
+  if (entry.source !== 'adopt' && entry.source !== 'init' && entry.source !== 'manual') {
     throw registryError('fleet_registry_invalid', `registry repo ${index} source is invalid`);
   }
   if (typeof entry.registeredAt !== 'string' || entry.registeredAt.trim() === ''
@@ -56,7 +49,6 @@ function strictRegistryEntry(value: unknown, index: number, rules: StrictRegistr
   return Object.freeze({
     id: entry.id,
     path: entry.path,
-    accessMode: entry.accessMode,
     source: entry.source,
     registeredAt: entry.registeredAt,
     lastSeenAt: entry.lastSeenAt,
@@ -108,7 +100,13 @@ export function readStrictRegistryFile(registryPath: string, rules: StrictRegist
   if (!Array.isArray(record.repos)) {
     throw registryError('fleet_registry_invalid', 'registry authority repos must be an array');
   }
-  const repos = record.repos.map((value, index) => strictRegistryEntry(value, index, rules));
+  const repos = record.repos.flatMap((value, index) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const source = (value as Record<string, unknown>).source;
+      if (source === 'discovery' || source === 'mcp-setup') return [];
+    }
+    return [strictRegistryEntry(value, index, rules)];
+  });
   const ids = new Set<string>();
   const paths = new Set<string>();
   const prefixes = new Set<string>();
