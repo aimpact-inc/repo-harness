@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { dayCards, type BoardDayV1, type DayEventV1 } from '../src/core/board/day';
+import { dayCards, type BoardDayV2, type DayEventV1 } from '../src/core/board/day';
 import { dayWindow, readBoardDay } from '../src/effects/board/day-read';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
@@ -20,11 +20,11 @@ const pull = (number: number, fields: Record<string, unknown> = {}) => ({
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
-const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: 'worker'|'review'|'placement'; receipt?: string }) => {
+const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: 'worker'|'review'|'placement'; receipt?: string; seat?: string }) => {
   const kind=fields.kind ?? (fields.pr === undefined ? 'worker' : 'review');
   return {
     protocol: 'repo-harness.lifecycle-event/v1', at: when, repository_id: 42, kind: 'seat.lifecycle',
-    phase: kind === 'worker' ? 'started' : 'launch', seat: kind === 'review' ? 'reviewer' : 'worker-1',
+    phase: kind === 'worker' ? 'started' : 'launch', seat: fields.seat ?? (kind === 'review' ? 'reviewer' : 'worker-1'),
     terminal: null, issues: fields.issues ?? [], pr: fields.pr ?? null, model: kind === 'worker' ? null : 'opus',
     duration_ms: null, transcript_path: null,
     ...(kind==='worker'?{start_receipt:{id:fields.receipt ?? 'sha256:'+'c'.repeat(64),runtime:'codex'}}:{}),
@@ -32,7 +32,7 @@ const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: '
 };
 
 /** `merged` is the separate search: its count and the pull requests that it returned. */
-async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean; mergedPages?: readonly { issueCount: number; numbers: readonly number[]; more: boolean; cursor: string | null }[]; onMergedQuery?: (args: readonly string[]) => void; lifecycleText?: string } = {}): Promise<BoardDayV1> {
+async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean; mergedPages?: readonly { issueCount: number; numbers: readonly number[]; more: boolean; cursor: string | null }[]; onMergedQuery?: (args: readonly string[]) => void; lifecycleText?: string } = {}): Promise<BoardDayV2> {
   const home = mkdtempSync(join(tmpdir(), 'rh-board-day-'));
   homes.push(home);
   mkdirSync(join(home, 'lifecycle'));
@@ -55,7 +55,7 @@ async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: 
     },
   });
 }
-const card = (day: BoardDayV1, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
+const card = (day: BoardDayV2, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
 
 describe('rh board day', () => {
   test('stale still-open work remains visible and searches deduplicate', async () => {
@@ -115,10 +115,18 @@ describe('rh board day', () => {
   });
 
   test('a worker start counts only for its explicitly bound pull request', async () => {
-    const launches = [launch(at(8), { kind: 'worker', issues: [7], pr: 1 }), launch(at(11), { pr: 1 })];
+    const launches = [
+      launch(at(8), { kind: 'worker', issues: [7], pr: 1 }),
+      launch(at(11), { pr: 1 }),
+      launch(at(12), { pr: 1, seat: 'gatekeeper-fallback' }),
+    ];
     const one = await read([pull(1)], { launches });
-    expect(one.events.filter(event => event.kind === 'work_started' || event.kind === 'review_started').map(event => [event.kind, event.at, event.detail]))
-      .toEqual([['work_started', at(8), 'codex'], ['review_started', at(11), 'opus']]);
+    expect(one.events.filter(event => event.kind === 'work_started' || event.kind === 'review_started').map(event => [event.kind, event.at, event.detail, event.role, event.model]))
+      .toEqual([
+        ['work_started', at(8), 'codex', 'worker', null],
+        ['review_started', at(11), 'opus', 'reviewer', 'opus'],
+        ['review_started', at(12), 'opus', 'gatekeeper-fallback', 'opus'],
+      ]);
     expect(card(one, 1, at(8, 30))).toMatchObject({ stage: 'build', since: at(8) });
     const two = await read([pull(1), pull(2)], { launches });
     expect(two.events.filter(event => event.kind === 'work_started').map(event => event.pull_request)).toEqual([1]);
@@ -299,11 +307,15 @@ describe('rh board day', () => {
       comments: connection([{
         url: 'https://github.com/o/r/pull/1#issuecomment-2', createdAt: at(11), authorAssociation: 'MEMBER',
         body: `repo-harness acceptance record\nSeat: reviewer\n\n| Round | Role | Subject | Verdict |\n| --- | --- | --- | --- |\n| 1 | codex (gpt), read-only | ${A} | FAIL |`,
+      }, {
+        url: 'https://github.com/o/r/pull/1#issuecomment-3', createdAt: at(12), authorAssociation: 'MEMBER',
+        body: `repo-harness acceptance record\nSeat: gatekeeper\n\n| Round | Role | Subject | Verdict |\n| --- | --- | --- | --- |\n| 1 | gatekeeper (opus), read-only | ${A} | PASS |`,
       }]),
     })], { launches: [launch(at(10), { pr: 1 })] });
     expect(card(day, 1, at(10))).toMatchObject({ stage: 'review', blocked: null });
     expect(card(day, 1, at(11))).toMatchObject({ stage: 'review', blocked: 'review_returned' });
-    expect(day.events.find(event => event.kind === 'review_returned')?.detail).toBe('codex');
+    expect(day.events.find(event => event.kind === 'review_returned')).toMatchObject({ detail: 'codex', role: 'reviewer', model: 'gpt' });
+    expect(day.events.find(event => event.kind === 'review_passed')).toMatchObject({ detail: 'opus', role: 'gatekeeper', model: 'opus' });
   });
 
   test('one merge does not finish another pull request of the same issue', async () => {

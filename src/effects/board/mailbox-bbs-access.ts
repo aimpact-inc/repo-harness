@@ -36,6 +36,7 @@ interface ActiveScope {
 
 type DesktopGrant = { readonly expires_at: number } & (
   | ({ readonly kind: 'home' } & ActiveScope)
+  | ({ readonly kind: 'factory'; readonly registryRevision: number } & ActiveScope)
   | ({ readonly kind: 'conversation' } & ConversationRegistration)
 );
 
@@ -80,6 +81,10 @@ export class MailboxBbsAccess {
   private readonly pending = new Map<string, Set<string>>();
 
   constructor(private readonly source: MailboxBbsPort | null) {}
+
+  get hasPort(): boolean {
+    return this.source !== null;
+  }
 
   get port(): MailboxBbsPort {
     if (!this.source) throw new BbsError('bbs_not_ready');
@@ -136,6 +141,57 @@ export class MailboxBbsAccess {
     const expires_at = Date.now() + GRANT_MS;
     this.grants.set(digest, { ...scope, kind: 'home', expires_at });
     return { expires_at };
+  }
+
+  async issueFactory(digest: string, registryRevision: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!Number.isSafeInteger(registryRevision) || registryRevision < 0) return null;
+    let authorizationRevision = registryRevision;
+    let repositories: ReadonlyMap<string, string> = new Map();
+    if (this.source !== null) {
+      try {
+        const scope = await this.verifiedScope(signal);
+        signal.throwIfAborted();
+        authorizationRevision = scope.authorizationRevision;
+        repositories = scope.repositories;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof BbsError)) throw error;
+      }
+    }
+    const expires_at = Date.now() + GRANT_MS;
+    this.grants.set(digest, { kind: 'factory', registryRevision, authorizationRevision, repositories, expires_at });
+    return { expires_at };
+  }
+
+  factoryGrantScope(digest: string, currentRegistryRevision: number): readonly string[] | null {
+    const grant = this.grant(digest);
+    if (grant?.kind !== 'factory') return null;
+    if (grant.registryRevision !== currentRegistryRevision) {
+      this.revoke(digest);
+      return null;
+    }
+    const ids = [...grant.repositories.keys()];
+    if (ids.length > 0) {
+      this.scope(ids);
+      return this.grants.has(digest) ? ids : null;
+    }
+    return ids;
+  }
+
+  async verifiedFactoryGrantScope(digest: string, currentRegistryRevision: number, signal: AbortSignal): Promise<readonly string[] | null> {
+    try {
+      const ids = this.factoryGrantScope(digest, currentRegistryRevision);
+      if (ids === null) return null;
+      if (ids.length > 0) {
+        const verified = await this.verify(ids, signal);
+        if (ids.some(id => !verified.has(id))) this.revoke(digest);
+      }
+      return this.factoryGrantScope(digest, currentRegistryRevision);
+    } catch (error) {
+      this.revoke(digest);
+      throw error;
+    }
   }
 
   async issueConversation(digest: string, operator_repository_id: string, signal: AbortSignal) {
@@ -201,7 +257,7 @@ export class MailboxBbsAccess {
   revokeRepository(repositoryId: string): void {
     this.revokeConversations(repositoryId);
     for (const [digest, grant] of this.grants) {
-      if (grant.kind === 'home' && grant.repositories.has(repositoryId)) this.revoke(digest);
+      if ((grant.kind === 'home' || grant.kind === 'factory') && grant.repositories.has(repositoryId)) this.revoke(digest);
     }
   }
 

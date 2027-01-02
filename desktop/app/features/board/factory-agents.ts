@@ -17,3 +17,23 @@ export function agentOf(detail: string | null) {
   const known = AGENTS.find((agent) => agent.match.test(detail));
   return { name: known?.name ?? detail, art: known?.art ?? null };
 }
+
+/** Combine an explicit runtime/detail with an explicit model without guessing a runtime from a model. */
+export function brainLabel(detail: string | null, model: string | null): string | null {
+  const safeModel = model !== null && /^[A-Za-z0-9][\w./-]*$/u.test(model) ? model : null;
+  if (safeModel !== null && detail !== null && safeModel.toLowerCase() === detail.toLowerCase()) {
+    return safeModel;
+  }
+  const agent = agentOf(detail);
+  const known = agent?.art ? AGENTS.find((row) => row.art === agent.art) : undefined;
+  const base = known ? platformName(known) : agent?.name ?? null;
+  if (base === null) return safeModel;
+  if (
+    safeModel === null
+    || safeModel.toLowerCase() === base.toLowerCase()
+    || safeModel.toLowerCase() === agent?.name.toLowerCase()
+  ) {
+    return base;
+  }
+  return `${base} (${safeModel})`;
+}

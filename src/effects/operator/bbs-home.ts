@@ -11,6 +11,8 @@ export const OPERATOR_HOME_BBS_PATH = '/api/v1/home/bbs' as const;
 
 /** The service issues a grant for five minutes. A longer one is not the grant that this route may hold. */
 const GRANT_MAX_LIFETIME_MS = 5 * 60_000;
+/** Live factory reads combine local checkout probes and a bounded Herdr snapshot. */
+const FACTORY_READ_TIMEOUT_MS = 8_000;
 /** A 256-bit key in base64url or hex. */
 const GRANT_KEY = /^[A-Za-z0-9_-]{43,128}$/u;
 
@@ -50,55 +52,78 @@ export function createOperatorBbsHome(options: {
   readonly max_concurrency: number;
 }) {
   const env = options.env ?? process.env;
-  let current: HomeGrant | null = null;
-  let pending: Promise<HomeGrant> | null = null;
   let active = 0;
   let closed = false;
 
   const revoke = (key: string) => mailboxClientRequestAsync(env, key, { op: 'revoke_bbs_home' });
 
-  const requestGrant = async (): Promise<HomeGrant> => {
-    let supervisorKey: string | null;
-    try { supervisorKey = readSupervisorKey(env); }
-    catch { throw refusal('supervisor_key_unreadable'); }
-    if (supervisorKey === null) throw refusal('supervisor_not_running');
-    const response = await mailboxClientRequestAsync(env, supervisorKey, { op: 'grant_bbs_home' });
-    if (!response.ok) {
-      throw refusal(response.error === 'mailbox_daemon_unavailable' ? 'supervisor_not_running'
-        : response.error === 'mail_caller_unbound' ? 'supervisor_key_rejected'
-          : response.error === 'mail_scope_denied' ? 'home_access_denied' : 'home_unavailable');
-    }
-    const { key, expires_at } = isRecord(response.result) ? response.result : {};
-    if (typeof key !== 'string' || !GRANT_KEY.test(key)) throw refusal('home_unavailable');
-    const now = Date.now();
-    if (typeof expires_at !== 'number' || !Number.isSafeInteger(expires_at) || expires_at <= now || expires_at > now + GRANT_MAX_LIFETIME_MS) {
-      await revoke(key);
-      throw refusal('home_unavailable');
-    }
-    return { key, expires_at };
+  const createLease = (grantOp: 'grant_bbs_home' | 'grant_factory_home') => {
+    let current: HomeGrant | null = null;
+    let pending: Promise<HomeGrant> | null = null;
+
+    const requestGrant = async (): Promise<HomeGrant> => {
+      let supervisorKey: string | null;
+      try { supervisorKey = readSupervisorKey(env); }
+      catch { throw refusal('supervisor_key_unreadable'); }
+      if (supervisorKey === null) throw refusal('supervisor_not_running');
+      const response = await mailboxClientRequestAsync(env, supervisorKey, { op: grantOp });
+      if (!response.ok) {
+        throw refusal(response.error === 'mailbox_daemon_unavailable' ? 'supervisor_not_running'
+          : response.error === 'mail_caller_unbound' ? 'supervisor_key_rejected'
+            : response.error === 'mail_scope_denied' ? 'home_access_denied' : 'home_unavailable');
+      }
+      const { key, expires_at } = isRecord(response.result) ? response.result : {};
+      if (typeof key !== 'string' || !GRANT_KEY.test(key)) throw refusal('home_unavailable');
+      const now = Date.now();
+      if (typeof expires_at !== 'number' || !Number.isSafeInteger(expires_at) || expires_at <= now || expires_at > now + GRANT_MAX_LIFETIME_MS) {
+        await revoke(key);
+        throw refusal('home_unavailable');
+      }
+      return { key, expires_at };
+    };
+
+    return {
+      /** Concurrent requests share one grant request, and its failure. */
+      lease: async (): Promise<HomeGrant> => {
+        if (current !== null && Date.now() < current.expires_at) return current;
+        current = null;
+        pending ??= requestGrant().then(grant => (current = grant)).finally(() => { pending = null; });
+        return pending;
+      },
+      drop: async (grant: HomeGrant): Promise<void> => {
+        if (current === grant) {
+          current = null;
+          await revoke(grant.key);
+        }
+      },
+      close: async (): Promise<void> => {
+        await pending?.catch(() => {});
+        const grant = current;
+        current = null;
+        if (grant !== null && Date.now() < grant.expires_at) await revoke(grant.key);
+      },
+    };
   };
 
-  /** Concurrent requests share one grant request, and its failure. */
-  const lease = async (): Promise<HomeGrant> => {
-    if (current !== null && Date.now() < current.expires_at) return current;
-    current = null;
-    pending ??= requestGrant().then(grant => (current = grant)).finally(() => { pending = null; });
-    return pending;
-  };
+  const homeLease = createLease('grant_bbs_home');
+  const factoryLease = createLease('grant_factory_home');
 
   const read = async (factory: boolean): Promise<BbsHomeV1> => {
     if (closed) throw refusal('server_closing');
     if (isSeatContext(env)) throw refusal('home_caller_forbidden');
-    const grant = await lease();
+    const slot = factory ? factoryLease : homeLease;
+    const grant = await slot.lease();
     if (closed) throw refusal('server_closing');
-    const response = await mailboxClientRequestAsync(env, grant.key, { op: factory ? 'factory_home' : 'bbs_home' });
+    const response = await mailboxClientRequestAsync(
+      env,
+      grant.key,
+      { op: factory ? 'factory_home' : 'bbs_home' },
+      factory ? { timeoutMs: FACTORY_READ_TIMEOUT_MS } : undefined,
+    );
     if (closed) throw refusal('server_closing');
     if (!response.ok && accessRefused(response.error)) {
       // This request ends here. Only a new authenticated request can ask the Supervisor again.
-      if (current === grant) {
-        current = null;
-        await revoke(grant.key);
-      }
+      await slot.drop(grant);
       throw refusal('home_access_ended');
     }
     if (Date.now() >= grant.expires_at) throw refusal('home_access_ended');
@@ -143,10 +168,7 @@ export function createOperatorBbsHome(options: {
   /** A grant that arrives during close is revoked too. */
   const close = async (): Promise<void> => {
     closed = true;
-    await pending?.catch(() => {});
-    const grant = current;
-    current = null;
-    if (grant !== null && Date.now() < grant.expires_at) await revoke(grant.key);
+    await Promise.all([homeLease.close(), factoryLease.close()]);
   };
 
   return { handle, close };

@@ -45,7 +45,9 @@ function CampusCrew(props: { readonly repos: readonly CampusRepo[]; readonly act
         if (!station) continue;
         const tasks = work.get(station) ?? [];
         const stage = card.blocked ? t("campus.crew.blocked") : t(card.stage === "review" ? "line.stage.review" : "line.stage.build");
-        tasks.push(stage + " " + repo.label + " #" + card.pull_request);
+        const roleKey = card.stage === "review" ? card.role : (card.role ?? card.maker_role);
+        const role = roleKey === null ? null : t(`line.role.${roleKey}` as OperatorMessageKey);
+        tasks.push(`${role ? `${role} · ` : ""}${stage} ${repo.label} #${card.pull_request}`);
         work.set(station, tasks);
       }
     }

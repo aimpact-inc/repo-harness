@@ -1,5 +1,5 @@
 import { Canvas, Clipboard, computed, effect, lifecycle, List, reduceMotion, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
-import type { BoardDayV1, DayEventKind, DayEventV1 } from "@rh/core/board/day";
+import type { BoardDayV2, DayEventKind, DayEventV1, DayRole } from "@rh/core/board/day";
 import { dayLine, eventsUntil, LINE_STAGES, lineMoves, type LineCard, type LineMove, type LineStage } from "@rh/core/board/day-line";
 import { PageHeader } from "../../components/PageHeader";
 import { ageWords, localTimeWords } from "../../api/reads";
@@ -11,7 +11,7 @@ import { createDayFeeds, localDay, recordedCoverageWords, type DayRead } from ".
 import { LIVE_CELL } from "../../theme/factory-live-art";
 import { campus as colors } from "../../theme/campus";
 import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
-import { agentOf } from "./factory-agents";
+import { brainLabel } from "./factory-agents";
 import { FactoryCampus } from "./FactoryCampus";
 import type { BoardRepositoryOption } from "./board-api";
 import { castOf } from "./line-cast";
@@ -24,7 +24,7 @@ const DAYS_BACK = 7;
 const GAP = 8;
 /** From this width a card has room for the cast at twice its size. */
 const WIDE_CARD = 216;
-const CARD_HEIGHT = { wide: 164, narrow: 136 } as const;
+const CARD_HEIGHT = { wide: 172, narrow: 148 } as const;
 /** Work rides the belt for this part of a moment: a little under a second at speed 1. */
 const RIDE_MS = FLIGHT_MS * 0.4;
 /** Under this, no station is slow. */
@@ -38,10 +38,23 @@ const EVENT_TONE: Readonly<Record<DayEventKind, StatusTone>> = {
   review_started: "info", review_returned: "destructive", review_passed: "success", merged: "success", closed: "muted",
 };
 
+function roleWords(role: DayRole | null | undefined): string | null {
+  return role == null ? null : t(`line.role.${role}` as OperatorMessageKey);
+}
+
+function actorWords(role: DayRole | null | undefined, detail: string | null, model: string | null | undefined): string | null {
+  const r = roleWords(role);
+  const b = brainLabel(detail, model ?? null);
+  return r && b ? t("line.actor.roleBrain", { role: r, brain: b }) : r ?? b;
+}
+
 /** Share the recorded interval, not the playback cursor or claims of complete activity. */
-export function recordedActivitySummary(day: BoardDayV1, stale: boolean, label: string): string {
+export function recordedActivitySummary(day: BoardDayV2, stale: boolean, label: string): string {
   const lines = day.events.filter(event => Date.parse(event.at) >= Date.parse(day.from) && Date.parse(event.at) <= Date.parse(day.to))
-    .map(event => `${localTimeWords(event.at, Date.parse(day.from))} · #${event.pull_request} · ${t(`line.event.${event.kind}` as OperatorMessageKey)}`);
+    .map(event => {
+      const actor = event.kind === "check_failed" ? null : actorWords(event.role, event.detail, event.model);
+      return `${localTimeWords(event.at, Date.parse(day.from))} · #${event.pull_request} · ${t(`line.event.${event.kind}` as OperatorMessageKey)}${actor ? ` · ${actor}` : ""}`;
+    });
   return [
     `${label} · ${localDay(Date.parse(day.from))}`,
     t("factory.replay.asOf", { time: localTimeWords(day.to, Date.parse(day.from)) }),
@@ -56,7 +69,7 @@ export function recordedActivitySummary(day: BoardDayV1, stale: boolean, label: 
 
 function eventWords(event: DayEventV1): string {
   const words = t(`line.event.${event.kind}` as OperatorMessageKey);
-  const detail = event.kind === "check_failed" ? event.detail : agentOf(event.detail)?.name;
+  const detail = event.kind === "check_failed" ? event.detail : actorWords(event.role, event.detail, event.model);
   return detail ? `${words} · ${detail}` : words;
 }
 
@@ -111,16 +124,17 @@ function LineCardView(props: {
   readonly onPress: () => void;
 }) {
   let card: ViewRef | undefined;
-  const cast = computed(() => castOf(props.card, props.at, props.age), { equals: (a, b) => a.name === b.name && a.reviews === b.reviews && a.art === b.art && a.action === b.action });
+  const cast = computed(() => castOf(props.card, props.at, props.age), { equals: (a, b) => a.name === b.name && a.role === b.role && a.reviews === b.reviews && a.art === b.art && a.action === b.action });
   const scale = () => (props.wide ? 2 : 1);
   const launching = computed(() => props.card.stage === "merged" && props.age < FLIGHT_MS);
   const reason = () =>
     props.card.blocked === "check_failed" ? t("line.blocked.check", { checks: props.card.checks ?? "" })
     : props.card.blocked === "review_returned" ? t("line.blocked.review") : null;
+  const role = () => roleWords(cast().role);
   const who = () => {
     const { name, reviews } = cast();
-    if (name === null) return props.card.stage === "merged" ? "" : t("line.agent.unknown");
-    return reviews ? t("line.agent.review", { name }) : name;
+    if (name === null) return props.card.stage === "merged" || role() !== null ? "" : t("line.agent.unknown");
+    return reviews && role() === null ? t("line.agent.review", { name }) : name;
   };
   const age = () => ageWords(props.card.since, Math.max(props.now, Date.parse(props.card.since)));
   return (
@@ -130,7 +144,7 @@ function LineCardView(props: {
       accessible
       focusable
       accessibilityState={{ selected: props.followed === props.card.pull_request }}
-      accessibilityLabel={[`#${props.card.pull_request} ${props.card.title}`, t(`line.stage.${props.card.stage}` as OperatorMessageKey), age(), reason(), who()].filter(Boolean).join(", ")}
+      accessibilityLabel={[`#${props.card.pull_request} ${props.card.title}`, t(`line.stage.${props.card.stage}` as OperatorMessageKey), age(), reason(), role(), who()].filter(Boolean).join(", ")}
       ref={(view: ViewRef) => { card = view; }}
       onPress={() => {
         // A mouse press gives no focus on a desktop, and Escape needs it.
@@ -151,8 +165,9 @@ function LineCardView(props: {
         </View>
         <View class="items-end" style={{ paddingLeft: LIVE_CELL.width * scale() - 8 }}>
           <If when={!launching()}>
-            <If when={reason()}>{(words) => <Text class="text-right text-xs text-danger-text line-clamp-2">{words()}</Text>}</If>
-            <Text class="text-right text-xs text-muted-foreground line-clamp-2">{who()}</Text>
+            <If when={reason()}>{(words) => <Text class="text-right text-xs text-danger-text line-clamp-1">{words()}</Text>}</If>
+            <If when={role()}>{(label) => <Text testID={`line-role-${props.card.pull_request}`} class="text-right text-xs font-medium text-foreground line-clamp-1">{label()}</Text>}</If>
+            <If when={who()}>{(words) => <Text testID={`line-actor-${props.card.pull_request}`} class="text-right text-xs text-muted-foreground line-clamp-2">{words()}</Text>}</If>
           </If>
         </View>
         <View class="absolute bottom-0 left-0">
@@ -332,7 +347,7 @@ export function FactoryLine(props: {
   };
   const project = () => props.repositories.find((r) => r.id === current())?.label ?? "";
   const copied = signal<"copied" | "failed" | null>(null);
-  const copy = async (snapshot: BoardDayV1): Promise<void> => {
+  const copy = async (snapshot: BoardDayV2): Promise<void> => {
     const done = await Clipboard.writeText(recordedActivitySummary(snapshot, read().state === "stale", project())).catch(() => "failed" as const);
     copied.set(done === "failed" ? "failed" : "copied");
     setTimeout(() => copied.set(null), 1800);

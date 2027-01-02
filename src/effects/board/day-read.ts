@@ -1,4 +1,4 @@
-import { projectBoardDay, type BoardDayV1, type DayCheckV1, type DayLaunchV1, type DayPullRequestV1 } from '../../core/board/day';
+import { projectBoardDay, type BoardDayV2, type DayCheckV1, type DayLaunchV1, type DayPullRequestV1 } from '../../core/board/day';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { readLifecycleIndex, type IndexedEvent, type SeatLifecycleEvent } from './board-snapshot/lifecycle-index';
 import { BoardCollectError, readGhJsonAsync, runGhAsync, type GhAsyncInput } from './collect-gh';
@@ -165,7 +165,7 @@ export function workerStarts(events: readonly IndexedEvent[]): readonly DayLaunc
 }
 
 /** One read of GitHub and of the lifecycle index for one day. It stores nothing and it does not poll. */
-export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date; readonly expected_repository?: string }): Promise<BoardDayV1> {
+export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date; readonly expected_repository?: string }): Promise<BoardDayV2> {
   const { from, to, finished } = dayWindow(input.date, input.now);
   const local = record(await withGhSlot(() => readGhJsonAsync(input, ['api', '--hostname', 'github.com', input.expected_repository === undefined ? 'repos/{owner}/{repo}' : `repos/${input.expected_repository}`]), input.signal), 'repository');
   const repository = local.full_name;
@@ -184,7 +184,7 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
     writersUnavailable = true;
   }
   for (const event of events) {
-    if (event.kind === 'seat.lifecycle' && event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
+    if (event.kind === 'seat.lifecycle' && event.phase === 'launch' && event.pr !== null && ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'].includes(event.seat)) {
       launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
     }
   }

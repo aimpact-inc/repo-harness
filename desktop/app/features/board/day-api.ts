@@ -1,5 +1,5 @@
 import { effect, signal, type Accessor } from "nsh";
-import type { BoardDayV1 } from "@rh/core/board/day";
+import type { BoardDayV2 } from "@rh/core/board/day";
 import { BOARD_DAY_READ_FAILURES, decodeBoardDayView, type BoardDayReadFailure } from "@rh/core/operator/board-day";
 import { getConditionalJson } from "../../api/client";
 import { t } from "../../i18n";
@@ -7,12 +7,12 @@ import { t } from "../../i18n";
 export type DayReason = BoardDayReadFailure | "unreachable";
 export type DayRead =
   | { readonly state: "pending" }
-  | { readonly state: "ok" | "stale"; readonly day: BoardDayV1 }
+  | { readonly state: "ok" | "stale"; readonly day: BoardDayV2 }
   | { readonly state: "unavailable"; readonly reason: DayReason };
 
 /** Line and Campus measure different facts. An unavailable writer source is
  * unknown, not a zero denominator and not a reason to hide the Line. */
-export function recordedCoverageWords(day: BoardDayV1): string {
+export function recordedCoverageWords(day: BoardDayV2): string {
   const { coverage } = day;
   if (coverage.status === 'unmeasurable') return [
     t('factory.replay.coverageUnknown', { reason: t(`factory.replay.coverage.${coverage.reason}`) }),

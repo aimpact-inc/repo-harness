@@ -22,7 +22,7 @@ const registered:readonly OperatorRepositoryV1[]=[
 ];
 const more=Array.from({length:22},(_,i):OperatorRepositoryV1=>({repository_id:`repo_${String(i+1).padStart(16,"0")}`,display_name:`Project ${i+4}`}));
 const at="2027-01-01T12:00:00.000Z";
-const factory=(unknown:boolean):NonNullable<HomeView["factory"]>=>({observed_at:at,repositories:[{
+const factory=(unknown:boolean):NonNullable<HomeView["factory"]>=>({protocol:2,observed_at:at,repositories:[{
   repository_id:"1",operator_repository_id:registered[0]!.repository_id,
   pm:unknown?{state:"unobserved",observed_at:null}:{state:"running",observed_at:at},
   workers:unknown?[]:[{id:"t1",seat:"worker-codex",agent:"Codex",issue:1,status:"working",state:"observed",observed_at:at}],

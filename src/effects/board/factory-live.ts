@@ -1,6 +1,11 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { BbsHomeV1, FactoryLiveV1, FactoryPmV1, FactoryWorkerV1 } from '../../core/board/bbs';
+import type { BbsHomeV1, FactoryLiveV2, FactoryPmV1, FactoryRepositoryV1, FactoryWorkerV1 } from '../../core/board/bbs';
+import { FACTORY_LIVE_PROTOCOL } from '../../core/board/bbs/factory';
+import { MAX_REPOSITORIES } from '../../core/board/bbs/contract';
+import { githubRemoteRepository } from '../../core/board/source';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import { gitExecFile } from '../git/runner';
 import { withGitSlot } from '../process-budget';
@@ -46,11 +51,12 @@ export function projectFactoryWorkers(
       ? source?.terminals.filter(t => t.address === hc_address) : undefined;
     const exact = terminal?.length === 1 ? terminal[0]! : null;
     const observed = exact !== null && observeTerminal(seat, hc_address!, exact);
+    const safeHost = label(host);
     if (observed && observed.matched && observed.live && exact!.labels[RH_LABEL.service] === undefined) {
-      return { id: seat.assignment_id, seat: label(exact!.labels[RH_LABEL.seat]), agent: label(exact!.status?.app) ?? host,
+      return { id: seat.assignment_id, seat: label(exact!.labels[RH_LABEL.seat]), agent: label(exact!.status?.app) ?? safeHost,
         issue, status: label(observed.statusState), state: 'observed', observed_at: source!.observed_at };
     }
-    return { id: seat.assignment_id, seat: null, agent: host, issue, status: null, state: unbound ? 'assigned' : 'unobserved', observed_at: null };
+    return { id: seat.assignment_id, seat: null, agent: safeHost, issue, status: null, state: unbound ? 'assigned' : 'unobserved', observed_at: null };
   });
 }
 
@@ -64,6 +70,13 @@ function pathIdentity(path: string): string {
     : `entry:${value.dev}:${value.ino}:${value.ctimeNs}:${value.mtimeNs}:${value.size}`;
 }
 const hasCommonPointer = (common: string): boolean => lstatSync(join(common, 'commondir'), { throwIfNoEntry: false }) !== undefined;
+function optionalPathIdentity(path: string): string | null {
+  try { return pathIdentity(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 function rootIdentity(entry: RepoHarnessRegisteredRepo): string {
   if (!registeredRootReadable(entry) || realpathSync(entry.path) !== entry.path) throw new Error('checkout unverified');
   return JSON.stringify([pathIdentity(entry.path), pathIdentity(join(entry.path, '.git'))]);
@@ -73,15 +86,20 @@ interface PmCheckout {
   readonly rootIdentity: string;
   readonly common: string;
   readonly commonIdentity: string;
+  readonly configIdentity: string | null;
+  readonly commonIno: bigint;
+  readonly commonBirthtimeNs: bigint;
+  readonly origin: string | null;
 }
 interface FactoryPmCheckouts {
+  readonly authorizationRevision: number;
   readonly configHome: string | null;
   readonly homeIdentity: string | null;
   readonly checkouts: ReadonlyMap<string, PmCheckout>;
 }
 
-/** Resolve local Git common directories without blocking the Supervisor or taking a write lock.
- * The mailbox checks its BBS grant again after this async phase, before any PM document is read. */
+/** Resolve local Git common directories and origin slugs without blocking the Supervisor or calling GitHub.
+ * The mailbox verifies its grant again after this async phase, before any PM document is read. */
 export async function readFactoryPmCheckouts(home: BbsHomeV1, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<FactoryPmCheckouts> {
   signal.throwIfAborted();
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
@@ -90,9 +108,9 @@ export async function readFactoryPmCheckouts(home: BbsHomeV1, env: NodeJS.Proces
   try {
     configHome = realpathSync(repoHarnessHome(env));
     homeIdentity = pathIdentity(configHome);
-  } catch { return { configHome: null, homeIdentity: null, checkouts: new Map() }; }
+  } catch { return { authorizationRevision: registry.authorizationRevision, configHome: null, homeIdentity: null, checkouts: new Map() }; }
   const clean = repoCheckoutProbeEnv(env);
-  const selected = [...new Set(home.repositories.map(card => card.operator_repository_id))];
+  const selected = [...new Set([...home.repositories.map(card => card.operator_repository_id), ...registry.repos.map(entry => entry.id)])].slice(0, MAX_REPOSITORIES);
   const rows = await Promise.all(selected.map(async id => {
     const entry = id === null ? undefined : entries.get(id);
     if (!entry) return null;
@@ -111,43 +129,111 @@ export async function readFactoryPmCheckouts(home: BbsHomeV1, env: NodeJS.Proces
       // A primary common directory has no commondir indirection. If one appears during
       // the probe, the topology is changing and must be re-observed next cycle.
       if (hasCommonPointer(common)) return null;
-      return [entry.id, { entry, rootIdentity: identity, common, commonIdentity: pathIdentity(common) }] as const;
-    } catch { return null; }
+      const commonIdentity = pathIdentity(common);
+      const configIdentity = optionalPathIdentity(join(common, 'config'));
+      const commonStat = statSync(common, { bigint: true });
+      let origin: string | null = null;
+      try {
+        origin = githubRemoteRepository(await withGitSlot(() => gitExecFile(['remote', 'get-url', 'origin'], {
+          cwd: entry.path, env: clean, signal, timeout: 2_000,
+        }), signal));
+      } catch {
+        signal.throwIfAborted();
+      }
+      if (rootIdentity(entry) !== identity || realpathSync(common) !== common
+        || pathIdentity(common) !== commonIdentity || optionalPathIdentity(join(common, 'config')) !== configIdentity
+        || hasCommonPointer(common)) return null;
+      return [entry.id, {
+        entry, rootIdentity: identity, common, commonIdentity, configIdentity,
+        commonIno: commonStat.ino, commonBirthtimeNs: commonStat.birthtimeNs, origin,
+      }] as const;
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
   }));
   signal.throwIfAborted();
-  return { configHome, homeIdentity, checkouts: new Map(rows.flatMap(row => row === null ? [] : [row])) };
+  return { authorizationRevision: registry.authorizationRevision, configHome, homeIdentity, checkouts: new Map(rows.flatMap(row => row === null ? [] : [row])) };
 }
 
-/** Read the latest PM only after the current BBS verification, and fail closed on a rebind. */
-function pmState(store: MailboxStore, card: BbsHomeV1['repositories'][number], current: RepoHarnessRegisteredRepo | undefined,
-  proof: FactoryPmCheckouts, configHome: string | null, at: string): FactoryPmV1 {
+/** Resolve one registered repository's logical id and PM state, failing closed on any rebind or remote mismatch. */
+function resolveRepositoryPm(
+  store: MailboxStore,
+  operator_repository_id: string,
+  card: BbsHomeV1['repositories'][number] | undefined,
+  current: RepoHarnessRegisteredRepo | undefined,
+  proof: FactoryPmCheckouts,
+  configHome: string | null,
+  at: string,
+): { readonly repository_id: string | null; readonly pm: FactoryPmV1 } {
+  const fallback = { repository_id: card?.repository_id ?? null, pm: UNOBSERVED_PM };
   try {
-    const observed = card.operator_repository_id === null ? undefined : proof.checkouts.get(card.operator_repository_id);
+    const observed = proof.checkouts.get(operator_repository_id);
     if (!observed || !configHome || !current || current.path !== observed.entry.path
       || current.registeredAt !== observed.entry.registeredAt || rootIdentity(current) !== observed.rootIdentity
       || realpathSync(observed.common) !== observed.common || pathIdentity(observed.common) !== observed.commonIdentity
-      || hasCommonPointer(observed.common)) return UNOBSERVED_PM;
+      || optionalPathIdentity(join(observed.common, 'config')) !== observed.configIdentity
+      || hasCommonPointer(observed.common)) return fallback;
     const repo_key = hostConfigRepositoryKey(observed.common);
     const doc = readPmDocument({ config_home: configHome, registration_id: current.id, checkout: current.path, repo_key, github: '' });
-    if (doc.pm === null || String(doc.pm.repository_database_id) !== card.repository_id) return UNOBSERVED_PM;
-    return { state: store.readFactoryPmState({ repository_id: card.repository_id, pm_id: doc.pm.pm_id,
-      repo_key, config_revision: doc.config_revision }), observed_at: at };
-  } catch { return UNOBSERVED_PM; }
+    if (doc.pm === null) return fallback;
+    if (doc.pm.repository_database_id === null) {
+      const localId = `local-${sha256Hex(canonicalize([current.id, current.registeredAt, repo_key, String(observed.commonIno), String(observed.commonBirthtimeNs)]))}`;
+      if (card !== undefined || doc.pm.local_repository_id !== localId) return fallback;
+      return {
+        repository_id: localId,
+        pm: { state: store.readFactoryPmState({ repository_id: localId, pm_id: doc.pm.pm_id, repo_key, config_revision: doc.config_revision }), observed_at: at },
+      };
+    }
+    const dbId = String(doc.pm.repository_database_id);
+    if ((card !== undefined && dbId !== card.repository_id) || observed.origin === null || doc.pm.repository.toLowerCase() !== observed.origin) {
+      return fallback;
+    }
+    return {
+      repository_id: dbId,
+      pm: { state: store.readFactoryPmState({ repository_id: dbId, pm_id: doc.pm.pm_id, repo_key, config_revision: doc.config_revision }), observed_at: at },
+    };
+  } catch { return fallback; }
 }
 
 export function projectFactoryHome(store: MailboxStore, home: BbsHomeV1, source: FactoryTerminalObservation | null,
-  env: NodeJS.ProcessEnv, proof: FactoryPmCheckouts, observed_at = new Date().toISOString()): FactoryLiveV1 {
+  env: NodeJS.ProcessEnv, proof: FactoryPmCheckouts, observed_at = new Date().toISOString()): FactoryLiveV2 {
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
+  const revisionMatches = registry.authorizationRevision === proof.authorizationRevision;
   const entries = new Map(registry.repos.map(entry => [entry.id, entry]));
+  const cards = new Map(home.repositories.map(card => [card.operator_repository_id, card]));
+  const bbsOwners = new Map(home.repositories.map(card => [card.repository_id, card.operator_repository_id]));
   let configHome: string | null = null;
   try {
-    if (proof.configHome !== null && realpathSync(repoHarnessHome(env)) === proof.configHome
+    if (revisionMatches && proof.configHome !== null && realpathSync(repoHarnessHome(env)) === proof.configHome
       && pathIdentity(proof.configHome) === proof.homeIdentity) configHome = proof.configHome;
   } catch { /* No PM observation can cross an account home change. */ }
-  return { observed_at, repositories: home.repositories.map(card => {
-    const bindings = store.listFactoryWorkerBindings(card.repository_id);
-    return { repository_id: card.repository_id, operator_repository_id: card.operator_repository_id,
-      pm: pmState(store, card, card.operator_repository_id === null ? undefined : entries.get(card.operator_repository_id), proof, configHome, observed_at),
-      workers: projectFactoryWorkers(bindings, source), workers_observed_at: source?.observed_at ?? null };
-  }) };
+  const operatorIds = [...new Set([...home.repositories.map(card => card.operator_repository_id), ...registry.repos.map(entry => entry.id)])].slice(0, MAX_REPOSITORIES);
+  const candidates = operatorIds.map(operator_repository_id => {
+    const card = cards.get(operator_repository_id);
+    const resolved = resolveRepositoryPm(store, operator_repository_id, card, entries.get(operator_repository_id), proof, configHome, observed_at);
+    return { operator_repository_id, card, resolved };
+  });
+  const unownedCounts = new Map<string, number>();
+  for (const { card, resolved } of candidates) {
+    if (card === undefined && resolved.repository_id !== null) {
+      unownedCounts.set(resolved.repository_id, (unownedCounts.get(resolved.repository_id) ?? 0) + 1);
+    }
+  }
+  const repositories: FactoryRepositoryV1[] = candidates.map(({ operator_repository_id, card, resolved }) => {
+    const colliding = card === undefined && resolved.repository_id !== null
+      && (bbsOwners.has(resolved.repository_id) || (unownedCounts.get(resolved.repository_id) ?? 0) > 1);
+    const repository_id = colliding ? null : resolved.repository_id;
+    const pm = colliding ? UNOBSERVED_PM : resolved.pm;
+    if (repository_id === null) {
+      return { repository_id: null, operator_repository_id, pm: UNOBSERVED_PM, workers: [], workers_observed_at: null };
+    }
+    const bindings = store.listFactoryWorkerBindings(repository_id);
+    return {
+      repository_id, operator_repository_id, pm,
+      workers: projectFactoryWorkers(bindings, source),
+      workers_observed_at: source?.observed_at ?? null,
+    };
+  });
+  return { protocol: FACTORY_LIVE_PROTOCOL, observed_at, repositories };
 }

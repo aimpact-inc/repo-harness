@@ -1,5 +1,5 @@
 import { computed, effect, signal, type Accessor } from "nsh";
-import { decodeFactoryDay, type FactoryDayV1 } from "@rh/core/dev-activity/factory-day";
+import { decodeFactoryDay, type FactoryDayV2 } from "@rh/core/dev-activity/factory-day";
 import { getConditionalJson } from "../../api/client";
 import { localDay } from "../board/day-api";
 import { hasRecords, type HomeDayRead } from "./home-day";
@@ -22,7 +22,7 @@ export interface HomeDayFeed {
 /** The recorded day of all projects. `origin` is null while the local service has no address. `start` is a moment of the day to open, if that day can show. */
 export function createHomeDayFeed(origin: Accessor<string | null>, start: number | null): HomeDayFeed {
   const opening = start === null ? null : localDay(start);
-  const days = signal<ReadonlyMap<string, FactoryDayV1>>(new Map());
+  const days = signal<ReadonlyMap<string, FactoryDayV2>>(new Map());
   const failed = signal(false);
   const earlierFailed = signal(false);
   const today = signal(localDay(Date.now()));
@@ -43,7 +43,7 @@ export function createHomeDayFeed(origin: Accessor<string | null>, start: number
     const ended = new AbortController();
     const etags = new Map<string, string | null>();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = async (date: string): Promise<FactoryDayV1 | null> => {
+    const ask = async (date: string): Promise<FactoryDayV2 | null> => {
       const answer = await getConditionalJson(address, `/api/v1/factory/day?date=${date}`, etags.get(date) ?? null, ended.signal);
       if (ended.signal.aborted) return null;
       if (answer.status === 304) return days().get(date) ?? null;

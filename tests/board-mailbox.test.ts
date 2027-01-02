@@ -160,9 +160,13 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(authority, { kind: 'manage_assignments' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'manage_delivery' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'grant_factory_home' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'grant_conversation' })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'grant_factory_home' })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ binding: { kind: 'desktop', repository_ids: ['100'] } }, { kind: 'grant_factory_home' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_conversation' })).toBe('mail_caller_unbound');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_bbs_home' })).toBe('mail_caller_unbound');
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_factory_home' })).toBe('mail_caller_unbound');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'manage_assignments' })).toBe('mail_caller_unbound');
   });
 });

@@ -1,5 +1,5 @@
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
-import type { FactoryDayEventV1, FactoryDayV1 } from "@rh/core/dev-activity/factory-day";
+import type { FactoryDayEventV2, FactoryDayV2 } from "@rh/core/dev-activity/factory-day";
 import type { DayEventKind } from "@rh/core/board/day";
 import { localDay } from "../board/day-api";
 
@@ -24,26 +24,26 @@ const BUSY: readonly Work[] = [
   { project: 2, number: 108, title: "Search that forgives typos", steps: [["15:12", "opened"], ["15:15", "work_started", "agy"]] },
 ];
 
-const SHARED: FactoryDayV1["repositories"][number] = { repository_id: "", merges_complete: true, merges_read_at: null, pull_requests: [], events: [], workers: [] };
+const SHARED: FactoryDayV2["repositories"][number] = { repository_id: "", merges_complete: true, merges_read_at: null, pull_requests: [], events: [], workers: [] };
 
-function build(date: string, to: string, previous: string | null, works: readonly Work[], projects: readonly OperatorRepositoryV1[], unread: readonly number[]): FactoryDayV1 {
+function build(date: string, to: string, previous: string | null, works: readonly Work[], projects: readonly OperatorRepositoryV1[], unread: readonly number[]): FactoryDayV2 {
   const [year, month, day] = date.split("-").map(Number) as [number, number, number];
   const at = (clock: string): string => {
     const [hour, minute] = clock.split(":").map(Number) as [number, number];
     return new Date(year, month - 1, day, hour, minute).toISOString();
   };
   return {
-    kind: "repo-harness.factory-day", protocol: 1, date, from: at("00:00"), to, previous,
+    kind: "repo-harness.factory-day", protocol: 2, date, from: at("00:00"), to, previous,
     repositories: projects.map(({ repository_id }, i) => {
       const own = works.filter(work => work.project === i);
       let head = 0;
-      const events = own.flatMap(work => work.steps.map(([clock, kind, detail], n): FactoryDayEventV1 => {
+      const events = own.flatMap(work => work.steps.map(([clock, kind, detail], n): FactoryDayEventV2 => {
         if (kind === "commit_observed") head += 1;
         const ref = `${work.number}-${n}`;
         return {
           id: `${work.number}:${kind}:${ref}`, at: at(clock), kind, pull_request: work.number, source_ref: ref,
           head_sha: ["opened", "work_started", "merged"].includes(kind) ? null : String(head).padStart(40, "a"), commit_time: null,
-          detail: detail ?? null, timed: !UNTIMED.has(kind),
+          detail: detail ?? null, role: null, model: null, timed: !UNTIMED.has(kind),
         };
       })).filter(event => Date.parse(event.at) <= Date.parse(to)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       const seen = new Set(events.map(event => event.pull_request));
@@ -57,7 +57,7 @@ function build(date: string, to: string, previous: string | null, works: readonl
 export type SampleDay = "usual" | "quiet" | "crowded" | "partial";
 
 /** The day of `date`, seen at `to`. */
-export function sampleDay(kind: SampleDay, date: string, to: string, previous: string | null = null, projects = DAY_PROJECTS): FactoryDayV1 {
+export function sampleDay(kind: SampleDay, date: string, to: string, previous: string | null = null, projects = DAY_PROJECTS): FactoryDayV2 {
   const works = kind === "quiet" ? [] : kind !== "crowded" ? BUSY
     : Array.from({ length: 48 }, (_, n): Work => {
       const minute = (of: number) => `${String(8 + Math.floor((n * 11 + of) / 60)).padStart(2, "0")}:${String((n * 11 + of) % 60).padStart(2, "0")}`;

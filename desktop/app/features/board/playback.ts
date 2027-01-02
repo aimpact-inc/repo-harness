@@ -1,5 +1,5 @@
 import { computed, effect, signal, type Accessor } from "nsh";
-import type { BoardDayV1 } from "@rh/core/board/day";
+import type { BoardDayV2 } from "@rh/core/board/day";
 import { dayReel, MOMENT_MS } from "../home/home-reel";
 import { FLIGHT_MS } from "./MergeRocket";
 
@@ -12,7 +12,7 @@ const STEP_MS = 50;
  * The time that the page shows, on the same reel as Home. Null is the end of what was read, so a new read moves it
  * forward; a chosen time is absolute, so a new read leaves it alone.
  */
-export function createPlayback(day: Accessor<Pick<BoardDayV1, "from" | "to" | "events"> | null>) {
+export function createPlayback(day: Accessor<Pick<BoardDayV2, "from" | "to" | "events"> | null>) {
   /** `after` is the part of the reel that follows the last time of the day, where the last moment ends. */
   const chosen = signal<{ readonly time: number; readonly after: number } | null>(null);
   const playing = signal(false);

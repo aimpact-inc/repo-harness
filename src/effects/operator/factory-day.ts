@@ -6,7 +6,7 @@ import { DEV_ACTIVITY_SHIPPED_WINDOW_MS, type DevActivitySnapshotV2 } from '../.
 import { sha256Hex } from '../../core/evidence/sha256';
 import {
   decodeFactoryRecord, EMPTY_FACTORY_RECORD, mergeFactoryRecords, projectFactoryDay, recordFactoryObservation,
-  type FactoryDayV1, type FactoryLaunch, type FactoryRecord,
+  type FactoryDayV2, type FactoryLaunch, type FactoryRecord,
 } from '../../core/dev-activity/factory-day';
 import { publishFileByRename } from '../atomic-append';
 import { readAdmittedRepositoryIds } from '../board/bbs-cache';
@@ -29,7 +29,7 @@ const KEEP_DAYS = 8;
 const DAY_MS = 86_400_000;
 /** GitHub is asked about a quiet project once an hour. An answer that is clearly older means that GitHub could not be read. */
 const ANSWER_AGE_MS = GITHUB_GAP_MS.quiet * 1.5;
-const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-light', 'reviewer']);
+const REVIEWERS: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer']);
 
 export const factoryRecordPath = (env: NodeJS.ProcessEnv): string => join(operatorStateDir(env), 'factory-record.json');
 
@@ -56,20 +56,20 @@ const content = (record: FactoryRecord): string => JSON.stringify(record.reposit
 /** Only a confirmed start is work. A launch proves no more than a dispatch, except for a review seat of a named pull request. */
 export function factoryLaunches(events: readonly IndexedEvent[]): readonly FactoryLaunch[] {
   const starts = workerStarts(events).map((start): FactoryLaunch => ({
-    id: start.receipt, kind: 'work_started', at: new Date(start.at).toISOString(), seat: start.seat, agent: start.runtime,
+    id: start.receipt, kind: 'work_started', at: new Date(start.at).toISOString(), seat: start.seat, agent: start.runtime, model: start.model,
     issue: start.issues[0] ?? null, pull_request: start.pull_request,
     ...(start.linked_at !== undefined && { linked_at: new Date(start.linked_at).toISOString() }),
   }));
   return [...starts, ...events.flatMap((event): FactoryLaunch[] => {
     if (event.kind !== 'seat.lifecycle') return [];
     const base = { at: new Date(event.at).toISOString(), seat: event.seat, issue: event.issues[0] ?? null, pull_request: event.pr };
-    if (event.phase === 'launch' && event.pr !== null && REVIEWERS.has(event.seat)) return [{ ...base, id: `launch:${event.at}:${event.seat}`, kind: 'review_started', agent: event.model }];
+    if (event.phase === 'launch' && event.pr !== null && REVIEWERS.has(event.seat)) return [{ ...base, id: `launch:${event.at}:${event.seat}`, kind: 'review_started', agent: event.model, model: event.model }];
     return [];
   })];
 }
 
 export interface FactoryDaySource {
-  readonly read: (date: string) => FactoryDayV1;
+  readonly read: (date: string) => FactoryDayV2;
   readonly close: () => void;
 }
 
@@ -113,7 +113,7 @@ export function createFactoryDay(options: {
     }));
   };
 
-  const read = (date: string): FactoryDayV1 => {
+  const read = (date: string): FactoryDayV2 => {
     const at = now();
     const { from, to, finished } = dayWindow(date, at);
     const current = observe();
@@ -162,7 +162,7 @@ export function createFactoryDayRead(source: FactoryDaySource): (read: OperatorR
       sendRefusal(request, response, 400, errorBody('day_date_invalid', 'The factory day needs one calendar day.', 'Use ?date=YYYY-MM-DD.'), headOnly);
       return true;
     }
-    let day: FactoryDayV1;
+    let day: FactoryDayV2;
     try { day = source.read(date); } catch (error) {
       if (error instanceof BoardCollectError) sendRefusal(request, response, 400, errorBody('day_date_invalid', 'The day must be one of the last seven days.', 'Use ?date=YYYY-MM-DD.'), headOnly);
       else sendRefusal(request, response, 503, errorBody('factory_day_unavailable', 'The records of this day are not readable.', 'Reload the page.'), headOnly);

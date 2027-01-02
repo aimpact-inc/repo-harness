@@ -34,7 +34,7 @@ const day = (record: FactoryRecord, launches: readonly FactoryLaunch[] = [], com
   date: '2027-01-02', from: at(0), to: at(18), previous: null, record, repositories: [{ repository_id: REPO, merges_complete: complete, merges_read_at: null, launches }],
 });
 
-const launch = (fields: Partial<FactoryLaunch>): FactoryLaunch => ({ id: 'w', kind: 'work_started', at: at(10), seat: 'worker-1', agent: 'codex', issue: 7, pull_request: null, ...fields });
+const launch = (fields: Partial<FactoryLaunch>): FactoryLaunch => ({ id: 'w', kind: 'work_started', at: at(10), seat: 'worker-1', agent: 'codex', model: null, issue: 7, pull_request: null, ...fields });
 
 describe('the local record of the factory day', () => {
   test('each change between two observations is one event, and the same observation adds nothing', () => {
@@ -187,6 +187,29 @@ describe('the local record of the factory day', () => {
     expect(factoryLaunches([{ ...base, phase: 'launch', seat: 'gatekeeper', pr: 4, model: 'gpt-6' }])).toMatchObject([{ kind: 'review_started', pull_request: 4 }]);
   });
 
+  test('Campus replay preserves confirmed Worker and exact fallback review roles across the actual wire projection', () => {
+    const record = observe(snapshot(at(9, 30), [pull(1)]));
+    const stored = JSON.stringify({ protocol: 1, ...record });
+    const base = { kind: 'seat.lifecycle' as const, terminal: null, issues: [7], pr: 1, duration_ms: null, transcript_path: null };
+    const launches = factoryLaunches([
+      { ...base, phase: 'started', seat: 'worker-claude-high', model: null, at: at(10),
+        start_receipt: { id: `sha256:${'c'.repeat(64)}`, runtime: 'claude' } },
+      { ...base, phase: 'launch', seat: 'gatekeeper-fallback', model: 'opus', at: at(11) },
+    ]);
+    const projected = decodeFactoryDay(JSON.parse(JSON.stringify(day(record, launches))));
+    const repo = projected.repositories[0]!;
+    expect(projected.protocol).toBe(2);
+    expect(repo.events.find(event => event.kind === 'opened')).toMatchObject({ role: null, model: null });
+    expect(repo.events.find(event => event.kind === 'work_started')).toMatchObject({ role: 'worker', model: null, detail: 'claude' });
+    expect(repo.events.find(event => event.kind === 'review_started')).toMatchObject({ role: 'gatekeeper-fallback', model: 'opus', detail: 'opus' });
+    expect(dayLine(repo, repo.events.length)).toMatchObject([{ stage: 'review', role: 'gatekeeper-fallback', model: 'opus', maker: 'claude', maker_role: 'worker', maker_model: null }]);
+    expect(JSON.stringify({ protocol: 1, ...record })).toBe(stored);
+    expect(decodeFactoryRecord(JSON.parse(stored))).toEqual(record);
+    expect(() => decodeFactoryDay({ ...projected, protocol: 1 })).toThrow();
+    const withoutRole = repo.events.map(({ role, ...event }) => event);
+    expect(() => decodeFactoryDay({ ...projected, repositories: [{ ...repo, events: withoutRole }] })).toThrow();
+  });
+
   test('the document and the record decode strictly', () => {
     const record = observe(snapshot(at(9, 30), [pull(1)]));
     expect(decodeFactoryDay(JSON.parse(JSON.stringify(day(record))))).toEqual(day(record));
@@ -286,7 +309,8 @@ describe('the operator source of the factory day', () => {
       const events = source.read('2027-01-02').repositories[0]!.events;
       expect(events.filter(e => e.kind === 'check_failed' || e.kind === 'check_passed').map(e => e.kind)).toEqual(['check_failed', 'check_passed']);
       const persisted = decodeFactoryRecord(JSON.parse(readFileSync(path, 'utf8')));
-      expect(persisted.repositories[repository]!.events).toEqual(events);
+      expect(events).toEqual(persisted.repositories[repository]!.events.map(event => ({ ...event, role: null, model: null })));
+      expect(persisted.repositories[repository]!.events.every(event => !Object.hasOwn(event, 'role') && !Object.hasOwn(event, 'model'))).toBe(true);
     } finally { source.close(); }
   });
 

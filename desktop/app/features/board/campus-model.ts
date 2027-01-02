@@ -1,4 +1,4 @@
-import type { BoardDayV1, DayEventV1 } from "@rh/core/board/day";
+import type { BoardDayV2, DayEventV1 } from "@rh/core/board/day";
 import { dayLine, eventsUntil, type LineCard } from "@rh/core/board/day-line";
 import type { BoardRepositoryOption } from "./board-api";
 import type { DayRead } from "./day-api";
@@ -13,7 +13,11 @@ export function stationOf(card: LineCard): Station | null {
 }
 
 /** The records of one project that a picture of a day needs. */
-export type CampusDay = Pick<BoardDayV1, "from" | "events" | "pull_requests">;
+export type CampusDay = {
+  readonly from: string;
+  readonly events: readonly DayEventV1[];
+  readonly pull_requests: BoardDayV2["pull_requests"];
+};
 
 /** One project in the picture. `day` is null while nothing was read. */
 export type CampusScene = BoardRepositoryOption & {

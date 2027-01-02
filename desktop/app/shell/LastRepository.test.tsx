@@ -80,3 +80,17 @@ test("failed registry reads may retry, but an explicit address wins", async () =
   await app.waitFor(`text:home:${A}:none`);
   expect(app.texts()).toContain(`saved:${B}`);
 });
+
+test("selecting a repository updates board and replay location items instead of staying pinned", async () => {
+  const app = await openFixture(() => ({ body: registry(A, B) }));
+  await app.press("id:start");
+  await app.waitFor(`text:home:${A}:none`);
+  await app.press("id:open-board-a");
+  await app.waitFor(`text:item:${A}`);
+  await app.press("id:select-b");
+  await app.waitFor(`text:item:${B}`);
+  await app.press("id:open-replay-a");
+  await app.waitFor(`text:item:replay/${A}/1798800000000`);
+  await app.press("id:select-b");
+  await app.waitFor(`text:item:replay/${B}/1798800000000`);
+});

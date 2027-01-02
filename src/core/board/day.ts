@@ -1,12 +1,16 @@
 import { parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from './protocol-comments';
 
 export const BOARD_DAY_KIND = 'repo-harness.board-day';
+export const BOARD_DAY_PROTOCOL = 2 as const;
 
 export const DAY_EVENT_KINDS = [
   'opened', 'work_started', 'commit_observed', 'check_started', 'check_failed', 'check_passed',
   'review_started', 'review_returned', 'review_passed', 'merged', 'closed',
 ] as const;
 export type DayEventKind = (typeof DAY_EVENT_KINDS)[number];
+
+export const DAY_ROLES = ['worker', 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
+export type DayRole = (typeof DAY_ROLES)[number];
 
 /** One fact with the time at which its source recorded it. */
 export interface DayEventV1 {
@@ -22,6 +26,16 @@ export interface DayEventV1 {
   readonly commit_time: string | null;
   /** The failed checks, or the model or runtime that worked. Null when the source names none. */
   readonly detail: string | null;
+  /** The responsible brain role explicitly recorded by the source; null when unrecorded. */
+  readonly role?: DayRole | null;
+  /** The model explicitly recorded by the source; null when unrecorded. */
+  readonly model?: string | null;
+}
+
+/** One BoardDay fact with explicit nullable role and model fields. */
+export interface BoardDayEventV2 extends DayEventV1 {
+  readonly role: DayRole | null;
+  readonly model: string | null;
 }
 
 export interface DayCheckV1 {
@@ -87,16 +101,16 @@ const time = (at: string): number => Date.parse(at);
 const byTime = (a: DayEventV1, b: DayEventV1): number =>
   time(a.at) - time(b.at) || a.pull_request - b.pull_request || DAY_EVENT_KINDS.indexOf(a.kind) - DAY_EVENT_KINDS.indexOf(b.kind);
 
-function makeEvent(pr: number, kind: DayEventKind, at: string, source_ref: string, rest: Partial<Pick<DayEventV1, 'head_sha' | 'commit_time' | 'detail'>> = {}): DayEventV1 {
-  return { id: `${pr}:${kind}:${source_ref}`, at, kind, pull_request: pr, source_ref, head_sha: null, commit_time: null, detail: null, ...rest };
+function makeEvent(pr: number, kind: DayEventKind, at: string, source_ref: string, rest: Partial<Pick<BoardDayEventV2, 'head_sha' | 'commit_time' | 'detail' | 'role' | 'model'>> = {}): BoardDayEventV2 {
+  return { id: `${pr}:${kind}:${source_ref}`, at, kind, pull_request: pr, source_ref, head_sha: null, commit_time: null, detail: null, role: null, model: null, ...rest };
 }
 
 /** The checks of one commit are one test round: it starts with the first check and ends with the first failure or the last pass. */
-function checkEvents(pr: number, commit: DayCommitV1): DayEventV1[] {
+function checkEvents(pr: number, commit: DayCommitV1): BoardDayEventV2[] {
   const started = commit.checks.flatMap(check => check.started_at ?? check.completed_at ?? []).sort((a, b) => time(a) - time(b))[0];
   if (started === undefined) return [];
   const round = `${commit.oid}:${commit.checks.map(check => check.id).sort().join(',')}`;
-  const event = (kind: DayEventKind, at: string, detail: string | null = null): DayEventV1 => makeEvent(pr, kind, at, round, { head_sha: commit.oid, detail });
+  const event = (kind: DayEventKind, at: string, detail: string | null = null): BoardDayEventV2 => makeEvent(pr, kind, at, round, { head_sha: commit.oid, detail });
   const events = [event('check_started', started)];
   const failed = commit.checks.filter(check => check.result === 'failed' && check.completed_at !== null)
     .sort((a, b) => time(a.completed_at!) - time(b.completed_at!));
@@ -106,12 +120,18 @@ function checkEvents(pr: number, commit: DayCommitV1): DayEventV1[] {
 }
 
 /** A claim comment is often published with its record, so it does not prove when a review started. */
-function reviewEvents(pr: DayPullRequestV1): DayEventV1[] {
+function reviewEvents(pr: DayPullRequestV1): BoardDayEventV2[] {
   return [
     ...pr.reviews.map(review => makeEvent(pr.number, review.state === 'approved' ? 'review_passed' : 'review_returned', review.submitted_at, review.id, { head_sha: review.head_sha })),
     ...protocolComments(pr.comments, 'repo-harness acceptance record').flatMap(comment => (parseAcceptanceRecord(comment) ?? []).map((row, index) => makeEvent(
-      pr.number, row.verdict === 'PASS' ? 'review_passed' : 'review_returned', comment.created_at, `${comment.url}:${index}`, { head_sha: row.subject_sha, detail: row.harness }))),
+      pr.number, row.verdict === 'PASS' ? 'review_passed' : 'review_returned', comment.created_at, `${comment.url}:${index}`, { head_sha: row.subject_sha, detail: row.harness ?? row.model, role: row.seat, model: row.model }))),
   ];
+}
+
+const REVIEW_ROLES: ReadonlySet<string> = new Set(['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer']);
+export function launchRole(launch: Pick<DayLaunchV1, 'kind' | 'seat'>): DayRole | null {
+  if (launch.kind === 'worker') return 'worker';
+  return REVIEW_ROLES.has(launch.seat) ? (launch.seat as DayRole) : null;
 }
 
 /**
@@ -119,7 +139,7 @@ function reviewEvents(pr: DayPullRequestV1): DayEventV1[] {
  * proves local work began, but a day-filtered list cannot establish its PR.
  * Keep it out of PR coverage until actual linkage is observed.
  */
-function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
+function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): BoardDayEventV2[] {
   return launches.flatMap((launch) => {
     if (launch.pull_request === null) return [];
     const matches = pulls.filter(pr => pr.number === launch.pull_request
@@ -127,11 +147,11 @@ function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly Day
     const pr = matches.length === 1 ? matches[0]! : null;
     const end = pr?.merged_at ?? pr?.closed_at ?? null;
     if (pr === null || (end !== null && (time(launch.at) > time(end) || (launch.linked_at !== undefined && time(launch.linked_at) > time(end))))) return [];
-    return [makeEvent(pr.number, launch.kind === 'worker' ? 'work_started' : 'review_started', launch.at, launch.receipt, { detail: launch.model ?? launch.runtime })];
+    return [makeEvent(pr.number, launch.kind === 'worker' ? 'work_started' : 'review_started', launch.at, launch.receipt, { detail: launch.runtime ?? launch.model, role: launchRole(launch), model: launch.model })];
   });
 }
 
-export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
+export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): BoardDayEventV2[] {
   return [
     ...launchEvents(pulls, launches),
     ...pulls.flatMap(pr => [
@@ -228,16 +248,16 @@ export type DayCoverageV1 =
     readonly complete: number | null;
   };
 
-export interface BoardDayV1 {
+export interface BoardDayV2 {
   readonly kind: typeof BOARD_DAY_KIND;
-  readonly protocol: 1;
+  readonly protocol: typeof BOARD_DAY_PROTOCOL;
   readonly repository: string;
   readonly from: string;
   readonly to: string;
   readonly observed_at: string;
   readonly pull_requests: readonly { readonly number: number; readonly title: string; readonly issues: readonly number[] }[];
   /** Events up to `to`. Those before `from` give the state at the start of the day. */
-  readonly events: readonly DayEventV1[];
+  readonly events: readonly BoardDayEventV2[];
   /** The cards at `to`. */
   readonly cards: readonly DayCardV1[];
   readonly coverage: DayCoverageV1;
@@ -252,7 +272,7 @@ export function projectBoardDay(input: {
   /** The pull requests of the separate search, or null when it was cut. */
   readonly merged: readonly number[] | null;
   readonly day_finished: boolean;
-}): BoardDayV1 {
+}): BoardDayV2 {
   const from = time(input.from), to = time(input.to);
   const pulls = input.pulls.filter((pr) => {
     const end = pr.merged_at ?? pr.closed_at;
@@ -283,7 +303,7 @@ export function projectBoardDay(input: {
     };
   };
   return {
-    kind: BOARD_DAY_KIND, protocol: 1, repository: input.repository, from: input.from, to: input.to, observed_at: input.observed_at,
+    kind: BOARD_DAY_KIND, protocol: BOARD_DAY_PROTOCOL, repository: input.repository, from: input.from, to: input.to, observed_at: input.observed_at,
     pull_requests: pulls.map(({ number, title, issues }) => ({ number, title, issues })).sort((a, b) => a.number - b.number),
     events, cards: dayCards(events, input.to),
     coverage: coverage(),
