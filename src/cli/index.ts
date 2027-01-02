@@ -598,6 +598,10 @@ export function buildProgram(): Command {
       const { startPmNoteWake } = await import('../effects/operator/pm-note-wake');
       return startPmNoteWake(input);
     } : undefined,
+    pluginSelected(recordedSelection, 'operator') ? async env => {
+      const { createMachinesReader } = await import('../effects/operator/machines');
+      return createMachinesReader(env);
+    } : undefined,
   ));
   program.addCommand(buildAskCommand());
   program.addCommand(buildPageCommand());

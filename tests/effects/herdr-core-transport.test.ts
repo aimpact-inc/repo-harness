@@ -16,7 +16,8 @@ import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
   hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
-import { createMachinesReader } from '../../src/effects/operator/machines';
+import { createMachinesReader, createOperatorMachinesReader } from '../../src/effects/operator/machines';
+import { createPmResourcesReader } from '../../src/effects/operator/pm-resources';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
@@ -2173,16 +2174,30 @@ process.stdin.once('data', chunk => {
   const set = (hosts: readonly string[], cores: number | null, ms = 0) => {
     writeFileSync(list, JSON.stringify(hosts)); writeFileSync(load, JSON.stringify({ cores, ms }));
   };
-  const reader = createMachinesReader({ PATH: `${bin}:/bin:/usr/bin` });
+  const env = { PATH: `${bin}:/bin:/usr/bin`, HOME: root, USERPROFILE: root, REPO_HARNESS_HOME: join(root, 'rh') };
+  const reader = createMachinesReader(env);
+  const browser = createOperatorMachinesReader(env, createMachinesReader(env), () => 'owner-key', async (_env, key, op) => {
+    expect(key).toBe('owner-key');
+    return { ok: true, result: op.op === 'machine_report' ? await reader.report() : await reader.load(String(op.name)) };
+  });
+  const pm = createPmResourcesReader(env, reader.report);
+  let standaloneCalls = 0;
+  const unavailable = createOperatorMachinesReader(env, {
+    report: reader.report, load: name => { standaloneCalls++; return reader.load(name); },
+  }, () => 'owner-key', async () => ({ ok: false, error: 'mailbox_client_timeout' }));
+  await expect(unavailable.load('mini')).rejects.toThrow('machines_observation_unavailable');
+  expect(standaloneCalls).toBe(0);
   const shown = async () => {
     const { herdr } = await reader.report();
     return herdr.state === 'ready' ? herdr.machines.map(machine => [machine.host, machine.load?.cores ?? null]) : herdr.state;
   };
   set(['a'], 16);
+  expect(await browser.report().then(r=>r.herdr.state)).toBe('ready');
   expect(await shown()).toEqual([['a', null]]);
-  const [one, two] = await Promise.all([reader.load('mini'), reader.load('mini')]);
+  const [one, two] = await Promise.all([browser.load('mini'), reader.load('mini')]);
   expect(one).toBe(two);
   expect(await shown()).toEqual([['a', 16]]);
+  expect((await pm(new AbortController().signal))?.machines?.herdr.machines[0]?.load?.cores).toBe(16);
   // A reading that fails keeps the one before it.
   set(['a'], null);
   expect((await reader.load('mini')).reading).toBeNull();
