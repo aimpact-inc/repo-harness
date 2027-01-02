@@ -329,7 +329,10 @@ describe("NSH desktop shell rendering", () => {
 
   test("renders shell, navigates across workspaces, and switches locale/theme", async () => {
     // The window's minimum size (nsh.json `window.minSize`): the narrowest title bar the console has.
-    const app = await open("./test-entries/ReadyShell.tsx", { width: 920, height: 620 });
+    const app = await open("./test-entries/ReadyShell.tsx", {
+      width: 920, height: 620,
+      network: { "http://127.0.0.1:43210/api/v1/repositories": { status: 503, body: {} } },
+    });
     expect(app.shows("id:console-shell")).toBe(true);
     expect(app.shows("id:nav-item-system")).toBe(false);
     expect(app.shows("id:nav-item-tests")).toBe(false);
@@ -348,7 +351,14 @@ describe("NSH desktop shell rendering", () => {
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);
     await app.press("id:nav-item-chat");
-    expect(app.shows("id:conversation-no-repository")).toBe(true);
+    // The registry is unavailable in this shell smoke test, not known empty.
+    // Selected-repository PM and explicit Worker Threads are covered with real
+    // registry fixtures in Conversation.test.tsx and NavRail.test.tsx.
+    await app.waitFor("id:project-pm-unavailable");
+    expect(app.texts()).toContain(translate("en","pm.unread"));
+    expect(app.shows("id:project-pm-page")).toBe(false);
+    expect(app.shows("id:whiteboard-no-repository")).toBe(false);
+    expect(app.shows("id:conversation-page")).toBe(false);
 
     await app.press("id:locale-toggle");
     expect(app.texts()).toContain("文档");
@@ -1080,15 +1090,19 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain("posts:2");
   });
 
-  test("settings that the app cannot read show the version mismatch and no empty runtime menu", async () => {
+  test("unreadable RH agent settings show the fault but do not block explicitly requested repair", async () => {
     const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:probe-unreadable-settings");
     await app.press("id:check-repair-status.adapter.claude");
     expect(app.shows("id:environment-chat-settings-failure")).toBe(true);
     expect(app.texts()).toContain(translate("en", "settings.reason.settings_invalid"));
     expect(app.texts()).not.toContain(translate("en", "environment.chat.noRuntime"));
-    expect(app.accessibility("id:environment-chat-runtime")?.disabled).toBe(true);
-    expect(app.accessibility("id:environment-chat-send")?.disabled).toBe(true);
+    expect(app.accessibility("id:environment-chat-runtime")?.disabled ?? false).toBe(false);
+    expect(app.accessibility("id:environment-chat-send")?.disabled ?? false).toBe(false);
+    expect(app.texts()).toContain("posts:0");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-turn-22222222-2222-4222-8222-222222222222");
+    expect(app.texts()).toContain("posts:1");
   });
 });
 

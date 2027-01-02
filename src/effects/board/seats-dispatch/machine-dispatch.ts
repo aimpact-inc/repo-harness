@@ -6,7 +6,8 @@ import { execFile } from 'node:child_process';
 import { isRecord } from '../../../core/evidence/is-record';
 import { DispatchError } from '../../../core/board/seats-dispatch/dispatch';
 import { rankMachines, type MachineCandidate } from '../../../core/board/seats-dispatch/machine-choice';
-import { githubRemoteRepository } from '../../../core/board/source';
+import { commentId, githubRemoteRepository } from '../../../core/board/source';
+import { isWorkerSeat } from '../../../core/board/seats-settings';
 import { decodePosixLoad, decodeWindowsLoad, POSIX_LOAD_ARGV, WINDOWS_LOAD_ARGV, type MachineLoad } from '../../../core/terminal/machine-load';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable, repoHarnessCheckoutRejection, isRepoHarnessAdoptedPath } from '../../repo-registry';
@@ -62,7 +63,6 @@ export function registeredCheckout(repository: string, env: NodeJS.ProcessEnv = 
     ? 'The project has no readable registered checkout on this machine. Clone it, then run there: rh fleet register <path>'
     : 'The project has more than one registered checkout on this machine. Keep exactly one.');
   const entry=found[0]!;
-  if(entry.accessMode!=='read_write')throw new DispatchError('The registered checkout on this machine is read only. Register it there: rh fleet register <path>');
   if(!isRepoHarnessAdoptedPath(entry.path)||repoHarnessCheckoutRejection(entry.path,env)!==null)
     throw new DispatchError('The registered checkout is not an adopted primary checkout; repair its registration before remote dispatch.');
   return entry.path;
@@ -113,13 +113,28 @@ function refusalText(run: HcMachineRun): string {
   return run.stderr.trim().split(/\r?\n/u).at(-1) || `rh there ended with code ${run.code}`;
 }
 
-function decodeResult(run: HcMachineRun): { readonly text: string; readonly started: readonly MachineStartedV1[]; readonly checkout: string | null } | null {
+/** An exact remote command result. The selected machine and registered repository are echoed by
+ * the receiver, rather than inferred from arbitrary login-shell text. */
+function decodeResult(run: HcMachineRun, repository: string, machine: string): {
+  readonly text: string; readonly started: readonly MachineStartedV1[]; readonly ready: readonly number[]; readonly checkout: string | null;
+} | null {
   const result = run.code === 0 ? lastObject(run.stdout) : null;
-  if (result?.kind !== 'repo-harness.dispatch-result' || typeof result.text !== 'string' || !Array.isArray(result.started)) return null;
+  if (result?.kind !== 'repo-harness.dispatch-result' || result.repository !== repository || result.machine !== machine
+    || typeof result.text !== 'string' || !Array.isArray(result.started) || !Array.isArray(result.ready)) return null;
   const started = result.started.filter((row): row is MachineStartedV1 =>
-    isRecord(row) && typeof row.issue === 'number' && typeof row.seat === 'string' && typeof row.claim_url === 'string');
-  return started.length === result.started.length
-    ? { text: result.text, started, checkout: typeof result.checkout === 'string' ? result.checkout : null } : null;
+    isRecord(row) && typeof row.issue === 'number' && Number.isSafeInteger(row.issue) && row.issue > 0
+    && typeof row.seat === 'string' && isWorkerSeat(row.seat)
+    && typeof row.claim_url === 'string' && commentId(row.claim_url) !== null
+    && row.claim_url.toLowerCase().startsWith(`https://github.com/${repository}/issues/${row.issue}#issuecomment-`));
+  const ready = result.ready.filter((issue): issue is number => typeof issue === 'number' && Number.isSafeInteger(issue) && issue > 0);
+  return started.length === result.started.length && new Set(started.map(row => row.issue)).size === started.length
+    && new Set(started.map(row => row.claim_url)).size === started.length && new Set(started.map(row => row.seat)).size <= 1
+    && ready.length === result.ready.length && new Set(ready).size === ready.length
+    ? { text: result.text, started, ready, checkout: typeof result.checkout === 'string' && result.checkout.trim() !== '' ? result.checkout : null } : null;
+}
+
+function sameUnit(actual: readonly number[], requested: readonly number[]): boolean {
+  return actual.length === requested.length && new Set(requested).size === requested.length && requested.every(issue => actual.includes(issue));
 }
 
 interface MachineAnswer { readonly ready: boolean; readonly text: string; readonly checkout?: string | null }
@@ -143,9 +158,9 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
   const ask = async (name: string): Promise<MachineAnswer> => {
     try {
       const run = await ports.exec(name, argv(name, '--dry-run'), DRY_RUN_TIMEOUT_S);
-      const plan = decodeResult(run);
+      const plan = decodeResult(run, repository, name);
       if (plan === null) return { ready: false, text: refusalText(run) };
-      return { ready: input.issues.every(issue => new RegExp(`^#${issue} ready on `, 'mu').test(plan.text)), text: plan.text.trim(), checkout: plan.checkout };
+      return { ready: plan.started.length === 0 && sameUnit(plan.ready, input.issues) && plan.checkout !== null, text: plan.text.trim(), checkout: plan.checkout };
     } catch (error) {
       if (error instanceof HerdrCoreError) return { ready: false, text: error.reason === 'timeout' ? 'no answer in time' : error.kind === 'spawn_failed' ? 'it has no sh, and rh starts no seat on Windows for another machine yet' : error.message };
       throw error;
@@ -190,9 +205,9 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
     run = await ports.exec(name, argv(name, ...(space === null ? [] : ['--space', space])), HC_MACHINE_EXEC_MAX_S);
   } catch (error) {
     if (error instanceof HerdrCoreError) throw unknown(error.reason === 'timeout' ? 'no answer in time' : error.message);
-    throw error;
+    throw unknown('transport returned no complete result');
   }
-  const result = decodeResult(run);
+  const result = decodeResult(run, repository, name);
   if (result === null) {
     // A generic JSON error may be printed after a claim or terminal was created.
     // Only RH's explicit pre-execution disposition can prove there was no start.
@@ -201,6 +216,9 @@ export async function dispatchOnMachine(input: MachineDispatchInput): Promise<Ma
       &&typeof refusal.error==='string'&&typeof refusal.message==='string'
       &&Object.keys(refusal).sort().join() === 'disposition,error,kind,message,ok';
     throw beforeStart?new DispatchError(`${name}: ${refusal.message}`):unknown(`rh there ended with code ${run.code} and no proven start or refusal`);
+  }
+  if (!sameUnit(result.started.map(row => row.issue), input.issues) || !sameUnit(result.ready, input.issues)) {
+    throw unknown('no complete receipt for the requested unit');
   }
   const hidden = space === null ? `\nHerdr.app here has no space for the project on ${name}, so it does not show the seat; hc ls lists it.` : '';
   return { machine: name, text: result.text.trim() + hidden, started: result.started };

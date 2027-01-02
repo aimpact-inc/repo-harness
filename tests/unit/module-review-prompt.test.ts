@@ -9,7 +9,7 @@ import { sha256Hex } from '../../src/core/evidence/sha256';
 import type { JsonValue } from '../../src/core/evidence/types';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { reviewPacket } from '../../src/core/board/acceptance-gate/review';
-import { extractIssueReviewSections, renderReviewInputDocument, reviewInputRelativePath } from '../../src/core/board/acceptance-gate/review-input';
+import { renderReviewInputDocument, reviewInputRelativePath } from '../../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../../src/core/security/review-input-redaction';
 import { containsSecret, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { applyRedactionSpans } from '../../src/core/security/secret-text-utils';
@@ -602,7 +602,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
             'demo_secret_goal=top-secret-goal',
             '',
             '## Current state',
-            'Should be omitted from Part 1.',
+            'Original non-template context must remain.',
             '',
             '## Do',
             'Write .repo-harness/review-input/42-2.md.',
@@ -669,12 +669,12 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     });
 
     expect(doc).not.toContain('codegraph:');
-    expect(doc).toContain('## 1. Closed Issues');
-    expect(doc).toContain('#### Goal\nKeep reviewers offline.');
-    expect(doc).toContain('#### Do\nWrite .repo-harness/review-input/42-2.md.');
-    expect(doc).toContain('#### Acceptance\nNo secrets leaked.');
-    expect(doc).toContain('#### Out of scope\nModel routing.');
-    expect(doc).not.toContain('Should be omitted from Part 1.');
+    expect(doc).toContain('## 1. Linked Issues');
+    expect(doc).toContain('## Goal\nKeep reviewers offline.');
+    expect(doc).toContain('## Do\nWrite .repo-harness/review-input/42-2.md.');
+    expect(doc).toContain('## Acceptance\nNo secrets leaked.');
+    expect(doc).toContain('## Out of scope\nModel routing.');
+    expect(doc).toContain('Original non-template context must remain.');
     expect(doc).toContain('### Issue #102\n\nunavailable: gh issue view #102 failed: HTTP 502');
     expect(doc).toContain('## 2. PR Body');
     expect(doc).toContain('Rollback: git revert <sha>');
@@ -715,7 +715,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(packet).not.toContain('codegraph:');
   });
 
-  test('redacts .netrc passwords cleanly without mangling password prose and parses AST section headings (#3861 F3/F7)', () => {
+  test('redacts .netrc passwords without mangling prose and preserves complete source headings', () => {
     const netrcDoc = renderReviewInputDocument({
       pr: 43,
       round: 1,
@@ -763,23 +763,8 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(netrcDoc).toContain('machine pr.example.test login alice password [REDACTED]');
     expect(netrcDoc).toContain('default login bob password [REDACTED]');
     expect(netrcDoc).toContain('the password check fails and Change your login password when ready prose intact.');
-    expect(netrcDoc).toContain('#### Acceptance\n- Real AST acceptance item');
-    expect(netrcDoc).not.toContain('FAKE_FENCED_ACCEPTANCE');
-
-    const extracted = extractIssueReviewSections([
-      '## Goal ##',
-      'Top goal.',
-      '```md',
-      '## Acceptance',
-      'Fake fenced.',
-      '```',
-      '',
-      'Acceptance',
-      '---',
-      '- Real item.',
-    ].join('\n'));
-    expect(extracted.Goal).toContain('Top goal.');
-    expect(extracted.Acceptance).toBe('- Real item.');
+    expect(netrcDoc).toContain('Acceptance\n---\n- Real AST acceptance item');
+    expect(netrcDoc).toContain('FAKE_FENCED_ACCEPTANCE');
 
     // Line-wrapped `.netrc` password and linear-time scan over repeated quoted `login` tokens (`O(n)`).
     const wrapped = redactReviewInputText('machine example.invalid\nlogin example-user\npassword\n  wrapped-netrc-secret');
@@ -800,7 +785,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     );
   });
 
-  test('redacts escaped quotes and blank-line wrapped .netrc passwords and avoids catastrophic emphasis parsing (#3861 R2-1/R2-2)', () => {
+  test('redacts escaped quotes and blank-line wrapped .netrc passwords', () => {
     const escapedDq = redactReviewInputText('machine example.invalid login alice password "abc\\"secret"');
     expect(escapedDq).toBe('machine example.invalid login alice password [REDACTED]');
     expect(escapedDq).not.toContain('secret');
@@ -1862,133 +1847,6 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(packetDoc).toContain('> password [REDACTED]\n> ```');
     expect(packetDoc).toContain('password [REDACTED]login bob');
 
-    const buildAdversarialBody = (n: number) => [
-      `## ${'*a **b *c **d '.repeat(n)}`,
-      '',
-      '## **Goal**',
-      'Formatted goal body.',
-      '',
-      '## [Do](https://example.test)',
-      '- Do item.',
-      '',
-      '## Acceptance ##',
-      '- Fast extraction item.',
-    ].join('\n');
-    const smallAdversarialBody = buildAdversarialBody(1100);
-    const adversarialBody = buildAdversarialBody(4400);
-    const sections = extractIssueReviewSections(adversarialBody);
-    expect(sections.Goal).toBe('Formatted goal body.');
-    expect(sections.Do).toBe('- Do item.');
-    expect(sections.Acceptance).toBe('- Fast extraction item.');
-    assertLinearRedactionScaling(
-      'emphasis-heading [extractIssueReviewSections]',
-      () => { extractIssueReviewSections(smallAdversarialBody); },
-      () => { extractIssueReviewSections(adversarialBody); },
-    );
-
-    // PRRT_kwDORrcbFc6_bZtg (F5): deeply nested block containers and 2000-line staircases scale linearly and keep sections verbatim.
-    const heavyIssueBody = (prefix: string) => [
-      prefix,
-      '',
-      '## Goal',
-      'Exact goal text.',
-      '',
-      '## Do',
-      '- Exact do text.',
-      '',
-      '## Acceptance',
-      '- Exact acceptance text.',
-      '',
-      '## Out of scope',
-      '- Exact out of scope text.',
-    ].join('\n');
-    const staircase = (levels: number) => Array.from({ length: levels }, (_, idx) => `${'  '.repeat(idx)}- s${idx}`).join('\n');
-    const quoteListStaircase = (levels: number) => Array.from({ length: levels }, (_, idx) => `${'  '.repeat(idx)}> - s${idx}`).join('\n');
-    for (const [label, smallPrefix, largePrefix] of [
-      ['nested list markers (- )', '- '.repeat(2000), '- '.repeat(8000)],
-      ['nested blockquotes (> )', '> '.repeat(2000), '> '.repeat(8000)],
-      ['indented staircase (- s)', staircase(100), staircase(200)],
-      ['quote-list staircase (> - s)', quoteListStaircase(100), quoteListStaircase(200)],
-      ['alternating nested list (- a\\n  - b)', '- a\n  - b\n'.repeat(250), '- a\n  - b\n'.repeat(1000)],
-    ] as const) {
-      const smallBody = heavyIssueBody(smallPrefix);
-      const largeBody = heavyIssueBody(largePrefix);
-      assertLinearRedactionScaling(
-        `${label} [extractIssueReviewSections]`,
-        () => { extractIssueReviewSections(smallBody); },
-        () => { extractIssueReviewSections(largeBody); },
-      );
-      const heavySections = extractIssueReviewSections(largeBody);
-      expect(heavySections.Goal, label).toBe('Exact goal text.');
-      expect(heavySections.Do, label).toBe('- Exact do text.');
-      expect(heavySections.Acceptance, label).toBe('- Exact acceptance text.');
-      expect(heavySections['Out of scope'], label).toBe('- Exact out of scope text.');
-    }
-
-    const nestedHeadingsOnly = [
-      '> ## Acceptance',
-      '> Fake quoted acceptance.',
-      '',
-      '> > ## Acceptance',
-      '> > Fake doubly quoted acceptance.',
-      '',
-      '- ## Acceptance',
-      '  Fake list acceptance.',
-      '',
-      '    ## Acceptance',
-      '    Fake 4-space indented acceptance.',
-      '',
-      '```markdown',
-      '## Acceptance',
-      'Fake fenced acceptance.',
-      '```',
-      '',
-      '   ## Goal',
-      'Top-level 3-space ATX goal.',
-      '',
-      'Do',
-      '---',
-      '- Top-level Setext do.',
-    ].join('\n');
-    const nestedSections = extractIssueReviewSections(nestedHeadingsOnly);
-    expect(nestedSections.Goal).toBe('Top-level 3-space ATX goal.');
-    expect(nestedSections.Do).toBe('- Top-level Setext do.');
-    expect(nestedSections.Acceptance).toBeNull();
-
-    // Flattening nested list continuations must never fabricate top-level Setext headings or flush sections early.
-    const noFalseSetextFlush = [
-      '## Goal',
-      'Goal start.',
-      '',
-      '- a',
-      '  - b',
-      '  ## Fake',
-      '---',
-      'After nested fake heading.',
-      '',
-      '  - a',
-      '---',
-      'Goal end.',
-      '',
-      '## Acceptance',
-      '- Real acceptance.',
-    ].join('\n');
-    const flushChecked = extractIssueReviewSections(noFalseSetextFlush);
-    expect(flushChecked.Goal).toBe([
-      'Goal start.',
-      '',
-      '- a',
-      '  - b',
-      '  ## Fake',
-      '---',
-      'After nested fake heading.',
-      '',
-      '  - a',
-      '---',
-      'Goal end.',
-    ].join('\n'));
-    expect(flushChecked.Acceptance).toBe('- Real acceptance.');
-
     // PRRT_kwDORrcbFc6_dUjP: nested markdown->netrc, direct netrc, inline code blockquoted stanzas, and continuation '>' preservation.
     const nestedMdNetrc = [
       '````markdown',
@@ -2090,80 +1948,6 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(nestedNetrcDoc).toContain('Issue goal after template comment.');
     expect(nestedNetrcDoc).toContain('- Pass check.');
 
-    // PRRT_kwDORrcbFc6_dUjU: indented HTML block terminators stay intact across 4-space HTML types and deep comment lists.
-    for (const htmlOpenClose of [
-      ['<!--', 'template directions', '    -->'],
-      ['<!--', '- note', '    - note -->'],
-      ['<pre>', 'indented pre body', '    </pre>'],
-      ['<?xml', 'processing instruction', '    ?>'],
-      ['<![CDATA[', 'cdata body', '    ]]>'],
-      ['<!DOCTYPE html', 'doctype declaration', '    >'],
-    ] as const) {
-      const htmlIssueBody = [
-        ...htmlOpenClose,
-        '',
-        '## Goal',
-        'Goal intact.',
-        '',
-        '## Do',
-        '- Do intact.',
-        '',
-        '## Acceptance',
-        '- Acceptance intact.',
-        '',
-        '## Out of scope',
-        '- Scope intact.',
-      ].join('\n');
-      const extracted = extractIssueReviewSections(htmlIssueBody);
-      expect(extracted.Goal, htmlOpenClose.join(' | ')).toBe('Goal intact.');
-      expect(extracted.Do, htmlOpenClose.join(' | ')).toBe('- Do intact.');
-      expect(extracted.Acceptance, htmlOpenClose.join(' | ')).toBe('- Acceptance intact.');
-      expect(extracted['Out of scope'], htmlOpenClose.join(' | ')).toBe('- Scope intact.');
-    }
-
-    const deepCommentListBody = `<!--\n${'- '.repeat(8000)}-->\n\n## Goal\nAfter comment.`;
-    expect(extractIssueReviewSections(deepCommentListBody).Goal).toBe('After comment.');
-
-    // PRRT_kwDORrcbFc6_d2mQ (F3): HTML declaration '>' terminators stay intact inside open lists (with or without nested marker).
-    for (const htmlOpenClose of [
-      ['<!DOCTYPE html', '- list line', '    >'],
-      ['<!DOCTYPE html', '- list line', '    - >'],
-    ] as const) {
-      const listHtmlBody = [
-        ...htmlOpenClose,
-        '',
-        '## Goal',
-        'Goal after list HTML.',
-        '',
-        '## Do',
-        '- Do after list HTML.',
-        '',
-        '## Acceptance',
-        '- Acceptance after list HTML.',
-        '',
-        '## Out of scope',
-        '- Scope after list HTML.',
-      ].join('\n');
-      const extracted = extractIssueReviewSections(listHtmlBody);
-      expect(extracted.Goal, htmlOpenClose.join(' | ')).toBe('Goal after list HTML.');
-      expect(extracted.Do, htmlOpenClose.join(' | ')).toBe('- Do after list HTML.');
-      expect(extracted.Acceptance, htmlOpenClose.join(' | ')).toBe('- Acceptance after list HTML.');
-      expect(extracted['Out of scope'], htmlOpenClose.join(' | ')).toBe('- Scope after list HTML.');
-
-      const docAfterHtml = renderReviewInputDocument({
-        pr: 46,
-        round: 1,
-        head_sha: HEAD,
-        closed_issues: [106],
-        issue_reads: [{ status: 'observed', issue: 106, title: 'List HTML terminator', body: listHtmlBody }],
-        pr_body: { status: 'observed', text: 'Closes #106' },
-        required_check: { status: 'success', completed_at: '2026-12-03T10:15:00Z', contexts: [] },
-      });
-      expect(docAfterHtml).toContain('Goal after list HTML.');
-      expect(docAfterHtml).toContain('- Acceptance after list HTML.');
-    }
-
-    // PRRT_kwDORrcbFc6_d2mM (F2): Chinese issue-flow template headings match while unrelated headings stay excluded.
     const zhBody = [
       '## 现状（main@sha）',
       'Excluded status line.',
@@ -2186,13 +1970,6 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       '## 不做',
       '- 不做无关变更。',
     ].join('\n');
-    const zhSections = extractIssueReviewSections(zhBody);
-    expect(zhSections).toEqual({
-      Goal: '实现中文标题提取。',
-      Do: '- 支持要做的段落。',
-      Acceptance: '- 验收条件通过。',
-      'Out of scope': '- 不做无关变更。',
-    });
     const zhDoc = renderReviewInputDocument({
       pr: 47,
       round: 1,
@@ -2205,22 +1982,8 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(zhDoc).toContain('实现中文标题提取。');
     expect(zhDoc).toContain('- 验收条件通过。');
     for (const excluded of ['Excluded status line.', 'Excluded module line.', 'Excluded boundary line.']) {
-      expect(zhDoc).not.toContain(excluded);
+      expect(zhDoc).toContain(excluded);
     }
-
-    expect(extractIssueReviewSections('## 目标 / Goal\nG1.').Goal).toBe('G1.');
-    expect(extractIssueReviewSections('## Goal / 目标\nG2.\n\n## 1.2 / 要做的\nD1.\n\n## **验收**\nA1.\n\n## 不做\nO1.')).toEqual({
-      Goal: 'G2.',
-      Do: 'D1.',
-      Acceptance: 'A1.',
-      'Out of scope': 'O1.',
-    });
-    expect(extractIssueReviewSections('## **目标**\nBold zh goal.')).toEqual({
-      Goal: 'Bold zh goal.',
-      Do: null,
-      Acceptance: null,
-      'Out of scope': null,
-    });
 
     // PRRT_kwDORrcbFc6_d2mK (F1): non-main base_ref / base_sha render in reviewInputDocument and reviewPacket (full & delta).
     const BASE_SHA = 'e'.repeat(40);

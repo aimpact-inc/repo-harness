@@ -11,7 +11,6 @@ import { isBlockingSeverity, type ReviewSeverity } from './finding-severity';
 import { isReviewRuntimeId, type ReviewRuntimeId } from './review-runtimes';
 
 export { canonicalize as stableJson } from '../evidence/canonical-json';
-export { authorityFingerprint, contractCarriesArchiveProjection } from './archive-projection';
 export { assertUserWaiverGrant, validateUserWaiverAuthorization, waiverGrantFingerprint } from './waiver-grant';
 export type { UserWaiverAuthorizationSubject, UserWaiverAuthorization, UserWaiverGrant } from './waiver-grant';
 

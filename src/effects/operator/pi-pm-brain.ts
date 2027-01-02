@@ -1,3 +1,6 @@
+import { readVerifiedPmAttachment, verifyPmAttachments } from '../board/pm-attachment-files';
+import { sha256Prefixed } from '../../core/evidence/sha256';
+import { pmAttachmentImageMime } from '../../core/board/pm-attachment';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -50,7 +53,7 @@ export class PiPmTurnObservation {
   private ended = false;
   private stopped = false;
   private last: { stop: string; text: string } | null = null;
-  constructor(private readonly request: string, private readonly context: string) {}
+  constructor(private readonly request: string, private readonly context: string, private readonly images: readonly {sha256:string;mimeType:string}[]=[]) {}
   invoke(): void { this.invoked = true; }
   record(record: Record<string, unknown>): 'waiting' | 'completed' | 'unknown' {
     if (record.type === 'extension_ui_request' && ['confirm', 'select', 'input', 'editor'].includes(String(record.method))) this.stopped = true;
@@ -67,8 +70,11 @@ export class PiPmTurnObservation {
       const message = record.message;
       if (message.role === 'user') {
         const content = message.content;
-        const text = typeof content === 'string' ? content : Array.isArray(content) && content.every(item => isRecord(item) && item.type === 'text' && typeof item.text === 'string') ? content.map(item => (item as Record<string, unknown>).text).join('') : null;
-        if (!this.invoked || this.matching || text !== this.context) this.stopped = true;
+        const parts=Array.isArray(content)?content:[];
+        const text=typeof content==='string'&&this.images.length===0?content: Array.isArray(content)&&parts.every(item=>isRecord(item)&&((item.type==='text'&&typeof item.text==='string')||(item.type==='image'&&typeof item.data==='string'&&typeof item.mimeType==='string')))?parts.filter(item=>item.type==='text').map(item=>item.text).join(''):null;
+        const images=parts.filter(item=>item?.type==='image');
+        const exactImages=images.length===this.images.length&&images.every((item,index)=>isRecord(item)&&typeof item.data==='string'&&item.mimeType===this.images[index]!.mimeType&&sha256Prefixed(Buffer.from(item.data,'base64'))===this.images[index]!.sha256);
+        if (!this.invoked || this.matching || text !== this.context || !exactImages) this.stopped = true;
         else this.matching = true;
       } else if (message.role === 'assistant') {
         if (!this.matching || !Array.isArray(message.content) || typeof message.stopReason !== 'string') this.stopped = true;
@@ -103,6 +109,21 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
   const env = input.env ?? process.env;
   const target = resolvePiPathTarget(env, { repoRoot: input.cwd, requireDirectLaunch: true });
   if (target === null || target.launchError) return prior('pi_unavailable');
+  // Pi's LF RPC decoder has a 4 MiB bound and echoes the full base64 image.
+  // This transport-specific limit must not constrain snapshots or OAR.
+  const estimatedImageBytes=(input.attachments??[]).filter(file=>pmAttachmentImageMime(file.name)!==null).reduce((n,file)=>n+4*Math.ceil(file.bytes/3),0);
+  if(estimatedImageBytes>MAX_LINE-4096)return prior('pi_image_input_too_large');
+  const images:{type:'image';mimeType:string;data:string}[]=[];
+  const expected:{sha256:string;mimeType:string}[]=[];
+  try {
+    for(const descriptor of input.attachments??[]){
+      const mime=pmAttachmentImageMime(descriptor.name);
+      const file=readVerifiedPmAttachment(env,descriptor,mime!==null);
+      if(mime!==null){images.push({type:'image',mimeType:mime,data:file.bytes!.toString('base64')});expected.push({sha256:descriptor.sha256,mimeType:mime});}
+    }
+    if(images.length&&Buffer.byteLength(JSON.stringify({message:input.context,images}))>MAX_LINE-4096)return prior('pi_image_input_too_large');
+  }catch{return prior('pm_attachment_unavailable');}
+  const documentsCurrent=()=>{try{verifyPmAttachments(env,(input.attachments??[]).filter(file=>pmAttachmentImageMime(file.name)===null));return true;}catch{return false;}};
   const name = `rh_pm_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   let directory: string | null = null;
   let served: Awaited<ReturnType<typeof serveHostTools>> | null = null;
@@ -121,7 +142,7 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
     const { server } = served;
     const promptId = input.attempt_id;
     const stateId = randomUUID();
-    const observed = new PiPmTurnObservation(promptId, input.context);
+    const observed = new PiPmTurnObservation(promptId, input.context,expected);
     const lines = new PiPmRpcLines();
     const state = Promise.withResolvers<Record<string, unknown> | null>();
     const finished = Promise.withResolvers<'completed' | 'unknown'>();
@@ -165,10 +186,11 @@ export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
       if (!startup.aborted && served.listed() && !child.killed && child.exitCode === null) {
         const early = await Promise.race([finished.promise, Promise.resolve('waiting' as const)]);
         if (unexpected || early !== 'waiting') result = { ...prior('native_activity_before_prompt'), outcome: 'unknown' };
+        else if (!documentsCurrent()) result=prior('pm_attachment_unavailable');
         else if (input.before_submit !== undefined && !input.before_submit()) result = prior('pm_scope_changed');
         else {
           invoked = true; observed.invoke(); // Before writing: transport failure cannot prove non-submission.
-          send({ id: promptId, type: 'prompt', message: input.context });
+          send({ id: promptId, type: 'prompt', message: input.context, ...(images.length?{ images }:{}) });
           const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeout_ms ?? DEFAULT_TURN_MS)]);
           const outcome = await Promise.race([finished.promise, pending(deadline)]);
           result = { outcome: outcome === 'completed' ? 'completed' : 'unknown', cleanup: 'unknown', reply: publicPmText(observed.reply), reason: outcome === 'completed' ? 'native_settled' : 'native_outcome_unknown' };

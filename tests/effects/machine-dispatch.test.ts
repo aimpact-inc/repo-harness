@@ -33,9 +33,9 @@ describe('machine ranking', () => {
 
 const CLAIM = 'https://github.com/o/r/issues/7#issuecomment-1';
 const ok = (text: string, rest: Record<string, unknown> = {}): HcMachineRun =>
-  ({ code: 0, stderr: '', stdout: `welcome back\n${JSON.stringify({ kind: 'repo-harness.dispatch-result', text, started: [], ...rest })}\n` });
-const READY = ok('#7 ready on worker-a: route\n', { checkout: '/home/p/r' });
-const STARTED = ok('#7 started on worker-a: route\n', { started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] });
+  ({ code: 0, stderr: '', stdout: `welcome back\n${JSON.stringify({ kind: 'repo-harness.dispatch-result', text, repository: 'o/r', machine: 'box', ready: [], started: [], ...rest })}\n` });
+const READY = ok('#7 ready on worker-a: route\n', { checkout: '/home/p/r', ready: [7] });
+const STARTED = ok('#7 started on worker-a: route\n', { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] });
 const refused = (message: string): HcMachineRun => ({ code: 1, stdout: '', stderr: `${JSON.stringify({ ok: false, error: 'DispatchError', message })}\n` });
 const machine = (name: string, state: 'connected' | 'unreachable' = 'connected') => ({ name, host: name, state, version: '0.1.23', since_ms: null, seats: 0 });
 
@@ -101,7 +101,7 @@ describe('dispatch on another machine', () => {
   });
 
   test('auto keeps the unit here while this machine can take it, and else asks the others in turn', async () => {
-    const answers = { big: { plan: refused('no seat is free') }, mid: { plan: READY, start: STARTED } };
+    const answers = { big: { plan: refused('no seat is free') }, mid: { plan: ok('#7 ready on worker-a: route\n', { machine: 'mid', checkout: '/home/p/r', ready: [7] }), start: ok('#7 started on worker-a: route\n', { machine: 'mid', ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] }) } };
     const next = await dispatch({ machine: 'auto', answers, localRefusal: 'no seat is free', free: { big: 50, mid: 30, local: 10 } });
     expect(next.calls.map(call => call.name)).toEqual(['big', 'mid', 'mid']);
     expect(next.result).toMatchObject({ machine: 'mid' });
@@ -118,9 +118,34 @@ describe('dispatch on another machine', () => {
     })).toEqual({ machine: null });
   });
 
+  test('a ready-looking text or mismatched dry-run receipt never starts a unit', async () => {
+    for (const rest of [{}, { ready: [8] }, { ready: [7], repository: 'other/repo' }, { ready: [7], machine: 'wrong' }, { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }] }]) {
+      const result = await dispatch({ machine: 'box', answers: { box: { plan: ok('#7 ready on worker-a', { checkout: '/home/p/r', ...rest }) } } });
+      expect(result.calls).toHaveLength(1);
+      expect(result.result).toBeInstanceOf(Error);
+    }
+  });
+
+  test('a start receipt must identify the exact machine, repository, unit and issue claim, not merely valid JSON', async () => {
+    for (const rest of [
+      { ready: [7], started: [] },
+      { ready: [7], started: [{ issue: 8, seat: 'worker-a', claim_url: CLAIM }] },
+      { ready: [7], started: [{ issue: 7, seat: 'reviewer', claim_url: CLAIM }] },
+      { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: 'https://github.com/o/r/issues/8#issuecomment-1' }] },
+      { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: 'https://github.com/other/repo/issues/7#issuecomment-1' }] },
+      { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }], machine: 'another' },
+      { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }], repository: 'other/repo' },
+      { ready: [7], started: [{ issue: 7, seat: 'worker-a', claim_url: CLAIM }, { issue: 7, seat: 'worker-a', claim_url: CLAIM }] },
+    ]) {
+      const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start: ok('#7 started on worker-a', rest) }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 1 } });
+      expect((lost.result as Error).message).toContain('launch_unknown on box');
+      expect(lost.calls.map(call => call.name)).toEqual(['box', 'box']);
+    }
+  });
+
   test('a lost answer after the start request is unknown, not a refusal', async () => {
     const ended = (code: number, stderr = '', stdout = ''): HcMachineRun => ({ code, stdout, stderr });
-    for (const start of [new HerdrCoreError('hc', 'timeout'), ended(143), ended(1, 'Killed: 9\n'), ended(1, '{"message":"unrelated shell output"}\n'), refused('ambiguous failure'), ended(0, '', 'no result')]) {
+    for (const start of [new HerdrCoreError('hc', 'timeout'), new Error('transport interrupted'), ended(143), ended(1, 'Killed: 9\n'), ended(1, '{"message":"unrelated shell output"}\n'), refused('ambiguous failure'), ended(0, '', 'no result')]) {
       const lost = await dispatch({ machine: 'auto', answers: { box: { plan: READY, start }, next: { plan: READY, start: STARTED } }, free: { box: 50, next: 40, local: 1 } });
       expect((lost.result as Error).message).toContain('launch_unknown on box');
       expect(lost.calls.map(call => call.name)).toEqual(['box', 'box']);
@@ -130,7 +155,7 @@ describe('dispatch on another machine', () => {
   });
 });
 
-(process.platform === 'win32' ? test.skip : test)('remote receiver admits only its own writable registration; actual machine.exec never replays an unknown launch', async () => {
+(process.platform === 'win32' ? test.skip : test)('remote receiver admits only its own registered checkout; actual machine.exec never replays an unknown launch', async () => {
   const target = registeredReposFixture(join(root, 'remote'));
   const local = registeredReposFixture(join(root, 'local'));
   const make = (f: ReturnType<typeof registeredReposFixture>) => {
@@ -143,14 +168,14 @@ describe('dispatch on another machine', () => {
     return repo;
   };
   const here = make(local), there = make(target);
-  const setWritable = () => {const doc = JSON.parse(readFileSync(target.registry,'utf8')); doc.repos[0].accessMode='read_write'; writeFileSync(target.registry, JSON.stringify(doc));};
-  expect(() => registeredCheckout('o/r', target.env)).toThrow('read only');
-  expect(() => registeredCheckout('o/r', local.env)).toThrow('read only');
   expect(originRepository(there, {...target.env, GIT_DIR: join(here,'.git')})).toBe('o/r');
-  setWritable();
   expect(registeredCheckout('o/r', target.env)).toBe(there);
-  expect(() => registeredCheckout('o/r', local.env)).toThrow('read only');
-  writeRegistry(target,[there]);
+  expect(registeredCheckout('o/r', local.env)).toBe(here);
+  // Explicit registration on the target is the authorization. The asking
+  // machine's registration is never substituted for a missing remote one.
+  writeRegistry(target, []);
+  expect(() => registeredCheckout('o/r', target.env)).toThrow('no readable registered checkout');
+  expect(registeredCheckout('o/r', local.env)).toBe(here);
   const bin = join(root,'mock-hc'); mkdirSync(bin); const log=join(bin,'calls.jsonl');
   const module = join(import.meta.dir,'../../src/effects/board/seats-dispatch/machine-dispatch.ts');
   const env = {HOME:local.env.HOME, PATH: `${bin}:/usr/bin:/bin`, REPO_HARNESS_HOME: local.env.REPO_HARNESS_HOME, CF_ACCESS_CLIENT_SECRET:'fixture-secret-never-wire'};
@@ -168,7 +193,7 @@ process.stdin.on('data',chunk=>{
  let code=0,stdout='',stderr='';
  try {
    const checkout=registeredCheckout(argv[argv.indexOf('--repository')+1],${JSON.stringify(targetEnv)});
-   if(argv.includes('--dry-run')) stdout=JSON.stringify({kind:'repo-harness.dispatch-result',text:'#7 ready on worker-a: route\\n',started:[],checkout});
+   if(argv.includes('--dry-run')) stdout=JSON.stringify({kind:'repo-harness.dispatch-result',text:'#7 ready on worker-a: route\\n',started:[],ready:[7],repository:argv[argv.indexOf('--repository')+1],machine:argv[argv.indexOf('--as-machine')+1],checkout});
    else {code=1;stderr=JSON.stringify({message:'unrelated shell output after possible start'});}
  }catch(e){code=1;stderr=JSON.stringify({ok:false,error:'DispatchError',message:e.message,kind:'repo-harness.dispatch-refusal',disposition:'not_started'});}
  const val={code,stdout:Buffer.from(stdout).toString('base64'),stderr:Buffer.from(stderr).toString('base64'),timed_out:false,truncated:false,ms:1};
@@ -180,10 +205,10 @@ process.stdin.on('end',()=>process.exit(0));
   const ports: MachineDispatchPorts={machines:async()=>({local_seats:0,machines:[machine('box'),machine('next')]}),
     load:async name=> load(name===null?1:name==='box'?50:40), exec:(name,argv,t)=>hcMachineExecAsync(name,argv,t,{env}),space:()=>null};
   const input:MachineDispatchInput={repo_root:here,machine:'box',issues:[7],args:['--parent','5','--issues','7'],dry_run:false,localRefusal:async()=>null,env,ports};
-  await expect(dispatchOnMachine(input)).rejects.toThrow('read only');
+  await expect(dispatchOnMachine(input)).rejects.toThrow('no readable registered checkout');
   const calls=()=>readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line));
   expect(calls().map(call=>[call.method,call.params.on,call.params.argv.includes('--dry-run')])).toEqual([['machine.exec','box',true]]);
-  setWritable();
+  writeRegistry(target, [there]);
   await expect(dispatchOnMachine({...input,machine:'auto'})).rejects.toThrow('launch_unknown on box');
   expect(calls().map(call=>[call.method,call.params.on,call.params.argv.includes('--dry-run')])).toEqual([['machine.exec','box',true],['machine.exec','box',true],['machine.exec','box',false]]);
   expect(readFileSync(log,'utf8')).not.toContain('fixture-secret-never-wire');

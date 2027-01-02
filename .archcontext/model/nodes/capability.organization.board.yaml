@@ -28,7 +28,6 @@
       "src/cli/commands/board.ts",
       "src/cli/commands/board/**",
       "src/cli/commands/quota.ts",
-      "src/cli/commands/seats-input.ts",
       "src/cli/commands/seats-labels.ts",
       "src/cli/commands/seats-launch.ts",
       "src/cli/commands/seats-runtime.ts",

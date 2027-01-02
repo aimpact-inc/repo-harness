@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test";
 import {
   fingerprintVerificationCheck,
   hashVerificationPlan,
-  parseVerificationPlanFromContractText,
   validateVerificationPlan,
   VerificationPlanValidationError,
 } from "../../src/core/evidence/verification-plan";
@@ -23,9 +22,7 @@ const currentCheck = {
 describe("Verification Plan schema", () => {
   test("accepts an explicit empty plan without treating a missing plan as equivalent", () => {
     expect(validateVerificationPlan({ protocol: 1, checks: [] })).toEqual({ protocol: 1, checks: [] });
-    const empty = `## Verification Plan\n\n\`\`\`json\n{"protocol":1,"checks":[]}\n\`\`\`\n`;
-    expect(parseVerificationPlanFromContractText(empty).checks).toEqual([]);
-    expect(() => parseVerificationPlanFromContractText("# no Verification Plan\n")).toThrow("exactly one");
+    expect(() => validateVerificationPlan(undefined)).toThrow(VerificationPlanValidationError);
   });
 
   test("validates current exact and explicit baseline plus delta descriptors", () => {
@@ -74,6 +71,22 @@ describe("Verification Plan schema", () => {
     })).toThrow("forbidden evidence producer");
     expect(() => validateVerificationPlan({
       protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "repo-harness install" }],
+    })).toThrow("forbidden evidence producer");
+    expect(() => validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "rh init" }],
+    })).toThrow("forbidden evidence producer");
+    expect(validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "npm install --no-audit" }],
+    }).checks).toHaveLength(1);
+    expect(validateVerificationPlan({
+      protocol: 1,
+      checks: [{ ...currentCheck, kind: "command", path: undefined, command: "bun install --frozen-lockfile" }],
+    }).checks).toHaveLength(1);
+    expect(() => validateVerificationPlan({
+      protocol: 1,
       checks: [
         { ...currentCheck, id: "later", phase: "verification" },
         {
@@ -88,19 +101,4 @@ describe("Verification Plan schema", () => {
     })).toThrow("may not depend on verification-phase delta check later");
   });
 
-  test("extracts exactly one JSON block and rejects mixed legacy executable authority", () => {
-    const json = JSON.stringify({ protocol: 1, checks: [currentCheck] }, null, 2);
-    expect(parseVerificationPlanFromContractText(`## Verification Plan\n\n\`\`\`json\n${json}\n\`\`\`\n`).checks[0]!.id)
-      .toBe("focused");
-    expect(() => parseVerificationPlanFromContractText(
-      `## Verification Plan\n\n\`\`\`json\n${json}\n\`\`\`\n\n\`\`\`yaml\nexit_criteria:\n  tests_pass:\n    - path: tests/old.test.ts\ncriterion_reuse:\n  tests_pass: []\n\`\`\`\n`,
-    )).toThrow("mixes Verification Plan");
-    expect(() => parseVerificationPlanFromContractText(
-      `## Verification Plan\n\n\`\`\`json\n${json}\n\`\`\`\n\n\`\`\`yaml\nexit_criteria:\n  tests_pass: [tests/old.test.ts]\n\`\`\`\n`,
-    )).toThrow("mixes Verification Plan");
-    expect(() => parseVerificationPlanFromContractText(
-      `## Verification Plan\n\n\`\`\`json\n${json}\n\`\`\`\n\ncriterion_reuse: { tests_pass: [focused] }\n`,
-    )).toThrow("mixes Verification Plan");
-    expect(() => parseVerificationPlanFromContractText("# no plan\n")).toThrow("exactly one");
-  });
 });

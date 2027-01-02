@@ -22,8 +22,9 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
 
 1. Read the goal on the whiteboard and the user needs of the tree. Then open
    only the branch of your feature. Do not load the other branches.
-2. Find your feature by the label `feature:<id>` of your issue. No label on
-   work that a user can see: ask the PM, and do not guess.
+2. Use the existing `feature:<id>` when the issue names one. For Greenfield or
+   a new authorized outcome without an ID, use the current Issue Brief and Work Intent;
+   notify the PM to link the settled feature. Do not invent IDs or stop for missing linkage.
 3. Read four things: the scenarios and `excludes` of the feature; the modules
    that the issue names, in the architecture model and declared contracts; the ADRs of these modules; the open entries of the
    whiteboard that touch the feature.
@@ -45,7 +46,7 @@ than reporting a write that did not happen.
 
 ## Finish
 
-1. Verify the affected behavior with evidence appropriate to its risk. Cite stable feature/scenario IDs and exact tested source; a paper journey is not real-app acceptance.
+1. Verify the affected behavior with evidence appropriate to its risk. Cite existing feature/scenario IDs when available and exact tested source; a paper journey is not real-app acceptance. Report the real result before the PM links later evidence to the committed definition.
 2. Use independent real-app checks when they add actual evidence. Do not impose a fixed number of reviewers or tests.
 3. When a module boundary changed, update the architecture model.
 4. Do not write a state. It follows from the merge and the release.

@@ -9,7 +9,7 @@ import { createHookEventTelemetry } from './event-telemetry';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
 import { HookPayloadError, hookIdentity, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
-import { FORMER_OPT_IN_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS, formerMarkerRefusal } from '../../core/adoption/minimum-harness-version';
+import { WORKFLOW_MARKER_GATE_EVENTS } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { gitExecFileSync } from '../../effects/git/runner';
@@ -125,12 +125,6 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   if (!route && opts.event === 'PreToolUse' && ['bash', 'edit', 'question', 'seat-tools'].includes(opts.routeId)) {
     return early(0, 'retired-route', null);
   }
-  const refuseFormerMarker = (root: string): { readonly early: RunHookResult } => {
-    if (route?.silentOnError) return early(0, 'former-marker', root);
-    const message = formerMarkerRefusal(root);
-    return early(1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`);
-  };
-
   let repoRoot: string;
   let payload: HookPayload | undefined;
   if (antigravity) {
@@ -141,7 +135,6 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
     }
     try {
       const repository = resolveAntigravityRepository(payload);
-      if (repository.status === 'former-marker') return refuseFormerMarker(repository.repoRoot);
       if (repository.status !== 'opted-in') return early(0, repository.status, repository.repoRoot);
       repoRoot = repository.repoRoot;
       payload = { ...payload, cwd: repository.cwd };
@@ -152,7 +145,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
     const resolved = resolveHookRepoRoot(opts.cwd ?? process.cwd(), env);
     if (!resolved) return early(0, 'not-in-git-repo', null);
     if (!isOptIn(resolved)) {
-      return fs.existsSync(path.join(resolved, FORMER_OPT_IN_MARKER_PATH)) ? refuseFormerMarker(resolved) : early(0, 'non-opt-in', resolved);
+      return early(0, 'non-opt-in', resolved);
     }
     repoRoot = resolved;
   }

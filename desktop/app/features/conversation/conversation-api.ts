@@ -1,4 +1,5 @@
 import { OperatorHost } from "repo-harness-native";
+import type { RepositoryOnboardingToolAction } from "@rh/core/operator/repository-onboarding";
 import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
 import { t } from "../../i18n";
@@ -139,8 +140,8 @@ async function act(route: "feedback" | "focus" | "shell-end", body: object, done
 }
 
 /** Opens a login shell in the checkout of the repository. Null: no shell is known to be open. */
-export async function openShell(repositoryId: string): Promise<{ readonly threadId: string | null; readonly refusal: ConversationRefusal | null }> {
-  const { status, value } = await post("shell-open", { repository_id: repositoryId, request_id: OperatorHost.randomUuid() });
+export async function openShell(repositoryId: string, toolAction?: RepositoryOnboardingToolAction): Promise<{ readonly threadId: string | null; readonly refusal: ConversationRefusal | null }> {
+  const { status, value } = await post("shell-open", { repository_id: repositoryId, request_id: OperatorHost.randomUuid(), ...(toolAction?{tool_action:toolAction}:{}) });
   const threadId = status === 200 && isRecord(value) && value.status === "opened" && typeof value.thread_id === "string" ? value.thread_id : null;
   return { threadId, refusal: threadId === null ? refusalOf(value) : null };
 }

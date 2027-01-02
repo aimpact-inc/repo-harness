@@ -120,7 +120,9 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
           // The existing result owns these operational receipts; do not expose local worktree paths.
           process.stdout.write(JSON.stringify({ kind: 'repo-harness.dispatch-result', text: display, started: result.started.map(({ issue, seat, claim_url }) => ({ issue, seat, claim_url })),
             // The asking machine finds the Herdr.app space of this folder before it starts the seat.
-            ...(options.asMachine !== undefined && options.dryRun === true ? { checkout: repoRoot } : {}) }) + '\n');
+            ...(options.asMachine !== undefined ? { machine: options.asMachine, repository: options.repository!.toLowerCase(),
+              ready: result.plan.decisions.filter(decision => decision.action === 'dispatch').map(decision => decision.issue),
+              ...(options.dryRun === true ? { checkout: repoRoot } : {}) } : {}) }) + '\n');
         } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: repoRoot }), dispatchEvents(result), process.env);
       } catch (error) {

@@ -31,25 +31,14 @@ test('only known non-submission and confirmed cleanup can schedule deferral', ()
   expect(decodePmInputSettlement({ ...value, pending: {} })).toBeNull();
 });
 
-test('mailbox route projection rejects contradictory, missing and malformed counts', () => {
-  const active = {state:'logical_active',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
-  expect(decodePmMailboxRouteStatus(active)).toEqual(active);
-  expect(decodePmMailboxRouteStatus({...active,legacy_queued:1})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending'})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',legacy_acknowledged:2,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0})).not.toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,state:'identity_mismatch',legacy_active:2})).not.toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,legacy_active:-1})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,legacy_active:0.5})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,legacy_queued:undefined})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,state:'unknown'})).toBeNull();
-  for(const key of ['legacy_slots','legacy_wakes','legacy_relaunches'] as const){
-    expect(decodePmMailboxRouteStatus({...active,[key]:1})).toBeNull();
-    expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',[key]:1})).not.toBeNull();
-    expect(decodePmMailboxRouteStatus({...active,[key]:undefined})).toBeNull();
-    expect(decodePmMailboxRouteStatus({...active,[key]:-1})).toBeNull();
-  }
+test('current mailbox route projection accepts only current inbox identity state', () => {
+  for(const state of ['logical_active','logical_not_activated','identity_mismatch'] as const)
+    expect(decodePmMailboxRouteStatus({state})).toEqual({state});
+  expect(decodePmMailboxRouteStatus({state:'legacy_reconciliation_pending'})).toBeNull();
+  expect(decodePmMailboxRouteStatus({state:'logical_active',legacy_active:0})).toBeNull();
+  expect(decodePmMailboxRouteStatus({})).toBeNull();
+  expect(decodePmMailboxRouteStatus({state:'unknown'})).toBeNull();
 });
-
 
 test('actual fallback identities are strict operational evidence, temporary; no native session or permission metadata',()=>{
   const fallback={from:{harness:'claude',model:'haiku'},to:{harness:'pi',model:'fixture/model'},reason:'preferred_unavailable'};

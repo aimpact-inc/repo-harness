@@ -18,7 +18,7 @@ import { receiptSkeleton, validateReviewPublishReceipt } from '../src/core/revie
 import { prepareChangeAssessment } from '../src/effects/review/change-assessment';
 import { applyReviewerDisagreement, assessChange, buildReviewSelectionPacket } from '../src/core/review/change-assessment';
 import { executeAdmittedVerification, evaluateAdmittedVerification, materializeVerificationExecutionReport } from '../src/effects/evidence/verification-execution';
-import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceReceiptRecordPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
+import { acceptanceContext, acceptanceReceiptPath, acceptanceReceiptRecordPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
 import { reviewResultPath } from '../src/effects/review/acceptance-receipt-store';
 import { assertionThenPassedEvidence, productFailureEvidence } from './helpers/required-check-evidence-fixture';
 import { installFakeGh, passingScenario, POLICY_COVERAGE, PR, REPOSITORY, REPOSITORY_ID } from './helpers/publication-merge-fake-gh';
@@ -576,7 +576,8 @@ describe('AcceptanceReceipt', () => {
     expect(projection).not.toContain('> **Disposition**: unavailable');
     expect(projection).toContain('> **Model Relation**: unknown');
     expect(projection).toContain('## Summary\n\n- pending');
-    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('verification evidence is stale');
+    // Operational review paths (tasks/reviews/*) are excluded from the verification snapshot.
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).resolves.toBeDefined();
 
     writeFileSync(join(root, 'feature.txt'), 'semantic change\n');
     await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('semantic subject is stale');

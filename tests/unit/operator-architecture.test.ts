@@ -1485,7 +1485,7 @@ describe('operator architecture refactor decisions', () => {
       const repoId = repoHarnessRepoIdFor(repo), at = '2026-11-21T08:00:00.000Z';
       writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({
         version: 1, authorizationRevision: 1,
-        repos: [{ id: repoId, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: at, lastSeenAt: at }],
+        repos: [{ id: repoId, path: repo, source: 'adopt', registeredAt: at, lastSeenAt: at }],
       }));
       const server = await startOperatorServer({ port: 0, env: { REPO_HARNESS_HOME: home } });
       try {

@@ -60,8 +60,7 @@ export type BoardGatekeeperReviewV1 = 'pass' | 'fail' | 'none' | 'unknown';
 /**
  * The comment time of the newest acceptance record with a row of each review seat, any subject SHA; null when no record has one.
  * `head` marks the seats with a row for the current PR head.
- * A row belongs to a seat only when GitHub facts on the record, its cited claim, or an unambiguous start marker establish `gatekeeper`
- * or `reviewer` (`acceptanceRowSeat`). Unestablished legacy rows without `Seat:` belong to no seat (`null`).
+ * Only an explicit `gatekeeper` or `reviewer` seat in the acceptance record attributes review completion. Start markers and model family are not completion evidence.
  * `unknown`: an older comment outside the read, or a record without a table row, can hold a row of any seat.
  */
 export type BoardReviewRecordsV1 =
@@ -187,7 +186,7 @@ export interface BoardPullRequestV1 {
   readonly dual_review: boolean;
   /**
    * `pending`: an open dual-review pull request whose head does not meet the dual acceptance rule and has no acceptance row
-   * from the reviewer seat (`acceptanceRowSeat(row) === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a dual head that meets the rule without such a row.
+   * from the reviewer seat (`row.seat === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a dual head that meets the rule without such a row.
    */
   readonly second_review: BoardSecondReviewV1;
   /** `gatekeeperReview`: the verdict of the rows of the head that belong to the gatekeeper, which opens the relay of the second review. */
@@ -356,10 +355,6 @@ export interface BoardToolingV1 {
   readonly herdr_app: { readonly status: 'not_pinned' };
 }
 
-export type BoardIssueBodyStateV1 =
-  | { readonly status: 'observed'; readonly body: string; readonly labels?: readonly string[] }
-  | { readonly status: 'unavailable'; readonly reason: string };
-
 export interface BoardV1 {
   readonly protocol: typeof BOARD_PROTOCOL;
   readonly kind: typeof BOARD_KIND;
@@ -389,8 +384,6 @@ export interface BoardV1 {
   readonly review_i3_paths?: readonly string[] | null;
   /** Declared `publication.generated_artifacts.paths` globs excluded from product-line counts. */
   readonly generated_artifact_paths?: readonly string[];
-  /** Linked-issue bodies read on demand for open non-Low PRs without current-head acceptance. */
-  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 
 export type BoardDailyRunInputV1 =
@@ -428,7 +421,6 @@ export interface BoardInputV1 {
   readonly hold_comments?: ReadonlyMap<number, BoardCommentPageV1>;
   readonly review_i3_paths?: readonly string[] | null;
   readonly generated_artifact_paths?: readonly string[];
-  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 /** Whether a bare `#n` link of a board pull request names the parent: never when the parent is in another repository. */
 export function isParentLink(parent: { readonly number: number; readonly repository?: string | undefined }, number: number): boolean {

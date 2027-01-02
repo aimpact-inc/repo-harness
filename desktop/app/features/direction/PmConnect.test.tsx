@@ -1,5 +1,5 @@
 import {expect,open,test} from "nsh/test";
-import {projectPmConfigRevision,type ProjectPmSettingsView} from "@rh/core/board/pm-configuration";
+import {localProjectPmId,projectPmConfigRevision,type ProjectPmSettingsView} from "@rh/core/board/pm-configuration";
 import {translate} from "../../i18n";
 
 const PATH="/api/v1/repositories/repo_0123456789abcdef/pm-configuration";
@@ -59,4 +59,75 @@ test("unknown outcome keeps the original request id and later live configuration
   present=true;
   await app.press("id:pm-connect");await app.waitUntil(()=>app.texts("id:pm-connected-count").includes("1"));
   expect(calls).toEqual([{path:`${PATH}/read`,id:null},{path:`${PATH}/apply`,id:first},{path:`${PATH}/read`,id:null},{path:`${PATH}/apply`,id:first},{path:`${PATH}/read`,id:null}]);
+});
+
+test("local setup is explicit, uses the owner-selected brain, and cannot replace a GitHub-bound PM",async()=>{
+  const localId="local-"+ "a".repeat(64);
+  const localPm={kind:"local" as const,repository:null,repository_database_id:null,local_repository_id:localId,pm_id:localProjectPmId(localId),bot_id:null,brains:[{harness:brain.harness,model:brain.model}]};
+  const localInitial:ProjectPmSettingsView={...initial,repository_id:localId,github:null,pm:null,pm_config_revision:null};
+  const localConfigured:ProjectPmSettingsView={...localInitial,pm:localPm,pm_config_revision:projectPmConfigRevision(localPm)};
+  let present=false, existingRemote=true;
+  const calls:{path:string;body:Record<string,unknown>}[]=[];
+  const app=await open("./PmConnect.fixture.tsx",{width:920,height:620,modules:{"repo-harness-native":{
+    "OperatorHost.postWrite":(path:string,body:string)=>{
+      const request=JSON.parse(body);calls.push({path,body:request});
+      if(path===`${PATH}/read`){
+        if(!request.local_only)return refused("project_unverified",503);
+        if(existingRemote)return refused("pm_identity_conflict",409);
+        expect(request).toEqual({discover_brains:true,local_only:true});
+        return ok({settings:present?localConfigured:localInitial,choices:[brain],default_brain:null});
+      }
+      expect(path).toBe(`${PATH}/apply`);expect(request.expected_revision).toBe(localInitial.config_revision);
+      expect(request.local_only).toBe(true);expect(request.brains).toEqual([{harness:brain.harness,model:brain.model}]);
+      present=true;
+      return ok({...localConfigured,changed:true});
+    },
+  }}});
+  await app.press("id:pm-connect");
+  await app.waitFor(`text:${translate("en","pm.connect.failed")}`);
+  expect(calls.map(call=>call.path)).toEqual([`${PATH}/read`]);
+  await app.press("id:pm-connect-local");await app.waitFor(`text:${translate("en","pm.connect.configInvalid")}`);
+  expect(calls.map(call=>call.path)).toEqual([`${PATH}/read`,`${PATH}/read`]);
+  existingRemote=false;
+  await app.press("id:pm-connect-local");
+  await app.waitFor("id:pm-connect-scope");
+  expect(app.texts("id:pm-connect-scope")).toEqual([translate("en","pm.scope.local")]);
+  await app.press("id:pm-connect-brain-claude-claude-sonnet");
+  await app.waitUntil(()=>app.texts("id:pm-connected-count").includes("1"));
+  expect(calls.map(call=>call.path)).toEqual([`${PATH}/read`,`${PATH}/read`,`${PATH}/read`,`${PATH}/apply`]);
+  expect(calls[3]?.body.request_id).toMatch(UUID_V4);
+});
+
+test("local conversation reads and sends only through the selected project, labels GitHub actions unavailable",async()=>{
+  const path="/api/v1/repositories/repo_0123456789abcdef/pm-chat";
+  const repository_id="local-"+ "a".repeat(64),pm_id=localProjectPmId(repository_id);
+  const moment="2027-01-01T00:00:00.000Z",prompt="Read the local project";
+  const calls:string[]=[];
+  let requestId:string|null=null;
+  const app=await open("./PmLocalConversation.fixture.tsx",{width:920,height:620,modules:{"repo-harness-native":{
+    "OperatorHost.postWrite":(url:string,body:string)=>{
+      calls.push(url);const request=JSON.parse(body);
+      if(url===`${path}/messages`){
+        expect(request.text).toBe(prompt);expect(request.quotes).toEqual([]);
+        expect(request.request_id).toMatch(UUID_V4);
+        requestId=request.request_id;
+        return ok({protocol:1,kind:"operator_pm_chat_accepted",turn_id:requestId});
+      }
+      expect(url).toBe(`${path}/read`);
+      const receipt=requestId===null?null:{seq:1,repository_id,pm_id,request_id:requestId,state:"completed",
+        attempt_id:"00000000-0000-4000-8000-000000000001",config_revision:`sha256:${"0".repeat(64)}`,
+        blocked_reason:null,settlement:{state:"completed",reply:"Local project read.",cleanup:"confirmed",effects:{kind:"none"},distillation:{kind:"no_change"}},
+        settled_at:moment,stop_requested_at:null};
+      return ok({thread:{repository_id,pm_id,thread_id:"main",mailbox_route:{state:"logical_active"},
+        registered_workers:null,entries:receipt?[{receipt,created_at:moment,source:"typed",prompt,worker_thread_id:null,quotes:[]}]:[],
+        first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null},approvals:[],...(request.pending?{pending_receipt:receipt}:{})});
+    },
+  }}});
+  await app.waitFor("id:pm-local-scope");
+  expect(app.texts("id:pm-local-scope")).toEqual([translate("en","pm.scope.local")]);
+  expect(app.shows("id:pm-connect-local")).toBe(false);
+  await app.type("id:pm-input",prompt);await app.press("id:pm-send");
+  await app.waitFor("text:Local project read.");
+  expect(calls.filter(url=>url===`${path}/messages`)).toHaveLength(1);
+  expect(calls.every(url=>url===`${path}/messages`||url===`${path}/read`)).toBe(true);
 });

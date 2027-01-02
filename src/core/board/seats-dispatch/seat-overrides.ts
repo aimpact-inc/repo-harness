@@ -3,7 +3,7 @@
 // in the single seat resolver without widening tool authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
-import { hasRetiredOverrideNote, isHistoricalControlSeat, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
+import { hasRetiredOverrideNote, isHistoricalControlSeat, isRetiredGeminiPiProvider, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
   ROLE_SEAT_IDS,
@@ -14,8 +14,8 @@ import {
   agyEffortValid,
   agySeatTools,
   decodeSeatsConfig,
+  retiredSeatsReset,
   isAgyToolsValid,
-  isCouncilSeat,
   isReviewSeat,
   isRoleSeatId,
   isWorkerSeat,
@@ -292,6 +292,7 @@ function decodeOverrideModel(id: SeatId, runtime: SeatRuntime, raw: unknown, cod
     return raw;
   }
   if (raw === null) return null;
+  if (typeof raw === 'string' && (runtime === 'pi' || (runtime === 'codex' && isRetiredSeatModel(raw)))) requireCurrentRoute(raw, `${prefix}.model`);
   if (overrideModelShapeValid(runtime, raw)) return raw;
   invalid(code, `${prefix}.model`);
 }
@@ -332,14 +333,21 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
   });
 }
 
-/** Decode stored or wire `seat_overrides`. Absent (`undefined`) reads as no active overrides. */
-export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
-  if (value === undefined) return Object.freeze({});
-  if (!isRecord(value)) invalid(code, 'seat_overrides');
-  if (Object.hasOwn(value, 'advisor')) throw new SeatsConfigMigrationRequiredError('seat_overrides.advisor', 'the product has no advisor seat');
-  const worker = Object.keys(value).find(id => id === 'worker' || isWorkerSeat(id));
-  if (worker !== undefined) throw new SeatsConfigMigrationRequiredError(`seat_overrides.${worker}`, 'the id of a worker seat states its route');
-  migrateStoredOverrides(value, requireCurrentRoute);
+const isRetiredOverrideSeat = (key: string): boolean => key === 'advisor' || key === 'gatekeeper-deep' || key === 'worker' || isWorkerSeat(key);
+
+/** Explicit-reset candidate, never a decoded active override. */
+export function retiredOverridesReset(overrides: Record<string, unknown>): Record<string, unknown> | null {
+  const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
+    && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model))));
+  const cleaned=Object.fromEntries(Object.entries(overrides).filter(([key,value]) => !isHistoricalControlSeat(key) && !isRetiredOverrideSeat(key) && !(isCurrentRoleSeatId(key) && retiredRoute(value))));
+  for (const [key,value] of Object.entries(cleaned)) if (isCurrentRoleSeatId(key) && hasRetiredOverrideNote(value)) {
+    const {instruction: _retired,...current}=value;
+    cleaned[key]=current;
+  }
+  return JSON.stringify(cleaned)===JSON.stringify(overrides)?null:cleaned;
+}
+
+function decodeCurrentOverrideEntries(value: Record<string, unknown>, code: string): SeatOverridesV1 {
   const overrides: { [seat in RoleSeatId]?: SeatRouteOverrideV1 } = {};
   for (const key of Object.keys(value)) {
     if (isHistoricalControlSeat(key)) continue;
@@ -347,6 +355,22 @@ export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_inval
     overrides[key] = decodeSeatOverrideEntry(key, value[key], code);
   }
   return Object.freeze(overrides);
+}
+
+/** Decode stored or wire overrides. Absent reads as no active overrides. */
+export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
+  if (value === undefined) return Object.freeze({});
+  if (!isRecord(value)) invalid(code, 'seat_overrides');
+  try {
+    const retired = Object.keys(value).find(isRetiredOverrideSeat);
+    if (retired !== undefined) throw new SeatsConfigMigrationRequiredError(`seat_overrides.${retired}`, 'the seat is retired or no longer accepts an override');
+    return decodeCurrentOverrideEntries(value, code);
+  } catch (error) {
+    if (!(error instanceof SeatsConfigMigrationRequiredError)) throw error;
+    const reset=retiredOverridesReset(value);
+    if (reset!==null) decodeCurrentOverrideEntries(reset,code);
+    throw error;
+  }
 }
 
 export function decodeSeatOverridesResponse(value: unknown): SeatOverridesResponseV1 {
@@ -507,12 +531,12 @@ function assertRuntimePreservesRestrictions(id: SeatId, base: SeatConfigV1, targ
   }
 
   // Claude, Codex, and agy block direct Edit/Write tools when `edit` is omitted.
-  // Pi passes `--exclude-tools edit,write` only for review and council seats.
-  if (targetRuntime === 'pi' && !base.tools.includes('edit') && !isReviewSeat(id) && !isCouncilSeat(id)) {
+  // Pi passes `--exclude-tools edit,write` only for review seats.
+  if (targetRuntime === 'pi' && !base.tools.includes('edit') && !isReviewSeat(id)) {
     throw new SeatOverrideValidationError(
       'seat_tool_not_allowed',
       `seat_overrides.${id}.runtime`,
-      `The ${id} seat omits edit, which pi does not block with --exclude-tools outside review and council seats. Choose a runtime that blocks direct edits or update the seat tools in Settings.`,
+      `The ${id} seat omits edit, which pi does not block with --exclude-tools outside review seats. Choose a runtime that blocks direct edits or update the seat tools in Settings.`,
     );
   }
 }
@@ -580,8 +604,31 @@ export function decodeEffectiveSeatsWithBase(
  * Single authoritative seat resolver (#3641): decodes `config.seats` with `decodeSeatsConfig`
  * and overlays valid `config.seat_overrides` without creating a second seat parser.
  */
+/** Exact explicit reset proposal shared by diagnostics and the installer. It must be acceptable
+ * to the complete runtime resolver, including overrides, before any repair can be offered. */
+export function retiredEffectiveSeatsReset(config: Readonly<Record<string, unknown>>): Record<string, unknown> | null {
+  const next = { ...config };
+  if (isRecord(config.seats)) {
+    const reset=retiredSeatsReset(config.seats);
+    if (reset?.kind==='flat') delete next.seats;
+    else if (reset?.kind==='current') next.seats=reset.section;
+  }
+  if (isRecord(config.seat_overrides)) {
+    const reset=retiredOverridesReset(config.seat_overrides);
+    if (reset!==null) next.seat_overrides=reset;
+  }
+  if (JSON.stringify(next)===JSON.stringify(config)) return null;
+  decodeEffectiveSeatsWithBase(next, decodeSeatsConfig(next.seats,false));
+  return next;
+}
+
 export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>, forEditing = false): EffectiveSeatsDocumentV1 {
-  return decodeEffectiveSeatsWithBase(config, decodeSeatsConfig(config.seats, forEditing));
+  try { return decodeEffectiveSeatsWithBase(config, decodeSeatsConfig(config.seats, forEditing)); }
+  catch (error) {
+    if (!(error instanceof SeatsConfigMigrationRequiredError)) throw error;
+    retiredEffectiveSeatsReset(config);
+    throw error;
+  }
 }
 
 export function seatOverrideIds(overrides: SeatOverridesV1): readonly CurrentRoleSeatId[] {

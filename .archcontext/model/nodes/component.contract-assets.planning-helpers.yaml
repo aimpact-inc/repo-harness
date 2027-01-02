@@ -13,6 +13,5 @@ responsibilities:
   - Own the explicit checksum-verified optional Cargo fork install helper.
 source:
   include:
-    - scripts/new-*.sh
     - scripts/check-deploy-sql-order.sh
     - scripts/install-huacnlee-cargo.ts

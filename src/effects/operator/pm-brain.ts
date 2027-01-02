@@ -1,3 +1,4 @@
+import type { PmAttachment } from '../../core/board/pm-attachment';
 import type { PmConfiguredBrain } from '../../core/board/pm-configuration';
 import type { PmApprovalOffer, PmApprovalReceipt } from '../../core/board/pm-native-approval';
 import type { PmApprovalLive } from '../board/pm-approval-relay';
@@ -9,6 +10,7 @@ import { runOarPmBrain } from './oar-pm-brain';
 export interface PmBrainInput extends PmConfiguredBrain {
   readonly cwd: string;
   readonly context: string;
+  readonly attachments?: readonly PmAttachment[];
   readonly system_prompt: string;
   readonly attempt_id: string;
   readonly tools: readonly HostTool[];

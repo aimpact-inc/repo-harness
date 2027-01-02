@@ -1,3 +1,6 @@
+import { projectPmConfigRevision } from "@rh/core/board/pm-configuration";
+import { unavailableSetupSnapshot } from "@rh/core/setup/decode";
+import { SETUP_REPAIR_PATH } from "@rh/core/setup/repair";
 import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from "@rh/core/board/seats-dispatch/quota";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
@@ -16,11 +19,11 @@ const ORIGIN = "http://127.0.0.1:43210";
 const FIRST = "repo_0123456789abcdef";
 const SECOND = "repo_fedcba9876543210";
 const REPOSITORIES = [
-  { repository_id: SECOND, display_name: "repo-harness-page", access_mode: "read_only" },
-  { repository_id: FIRST, display_name: "repo-harness", access_mode: "read_write" },
+  { repository_id: SECOND, display_name: "repo-harness-page" },
+  { repository_id: FIRST, display_name: "repo-harness" },
 ];
 const MANY = Array.from({ length: 20 }, (_, n) => ({
-  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`, access_mode: "read_only",
+  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`,
 }));
 const TERMINALS = {
   projection_version: RUNTIME_OVERLAY_VERSION, status: "ready", reason: null, observed_at: "2026-12-20T03:15:00.000Z",
@@ -42,7 +45,7 @@ async function openShell(
   {
     repositories = REPOSITORIES as readonly object[] | (() => readonly object[]), replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
-    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request", chosen = () => ({ ok: false, cancelled: true }) as object,
+    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null|Promise<{status:number;body:string}|null> => null, nativeUuid="request" as string|null, chosen = () => ({ ok: false, cancelled: true }) as object,
   } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
@@ -69,7 +72,7 @@ async function openShell(
             ? { status: 503, body: JSON.stringify({ error: { code: reply, message: "private", next_action: "private" } }) }
             : { status: 200, body: JSON.stringify(reply) };
         },
-        "OperatorHost.randomUuid": nativeUuid,
+        ...(nativeUuid===null?{}:{"OperatorHost.randomUuid":nativeUuid}),
         "OperatorHost.chooseRepository": chosen,
         "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
       },
@@ -102,7 +105,7 @@ const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text
 
 describe("Open repository", () => {
   const path = "/work/existing app";
-  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app", access_mode: "read_only" };
+  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app" };
   const pickFolder = async (app: App) => {
     await openSwitch(app);
     await app.press("id:repository-open-folder");
@@ -560,7 +563,7 @@ describe("Sidebar", () => {
       if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{
         repository_id:path.includes(FIRST)?"101":"202",pm_id:"pm",thread_id:"main",registered_workers:null,
         entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,
-        mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}
+        mailbox_route:{state:"logical_active"}
       },approvals:[]})};
       if(path.endsWith("/messages"))return {status:200,body:JSON.stringify({protocol:1,kind:"operator_pm_chat_accepted",turn_id:request.request_id})};
       return {status:503,body:"{}"};
@@ -602,6 +605,79 @@ describe("Sidebar", () => {
       body:{request_id:"00000000-0000-4000-8000-000000000001",text:"Draft A",quotes:[]}}]);
   });
 
+  const repairPmConfig=(path:string,configured:boolean)=>{
+    const id=path.includes(FIRST)?FIRST:SECOND, repository_id=id===FIRST?"101":"202";
+    const github="example/pm";
+    const pm=configured?{repository:github,repository_database_id:Number(repository_id),pm_id:"pm",bot_id:null,brains:[{harness:"pi",model:"fixture/model"}]}:null;
+    return {status:200,body:JSON.stringify({registration_id:id,repository_id,github,pm,pm_config_revision:pm?projectPmConfigRevision(pm):null,config_revision:"sha256:"+"a".repeat(64)})};
+  };
+  test("Environment's complex repair sends an ordinary input to the current PM without consuming the separate draft",async()=>{
+    const writes:{path:string;body:Record<string,unknown>}[]=[];
+    let refused=false;
+    const check={id:"status.adapter.claude",status:"needs_agent",title:"Claude adapter mismatch",detail:"Current local installation has drift",command:null};
+    const setup={...unavailableSetupSnapshot(),status:"ready",reason:null,collected_at:"2027-01-02T00:00:00Z",setup_status:"attention",summary:{ok:0,warn:0,fail:0,na:0,needs_agent:1},checks:[check],hosts:["claude","codex","pi","antigravity"].map(host=>({host,reported:false,adapter_check:null,detected:null,adapter:null,cli_version:null,...(host==="pi"?{package_check:null}:{})}))};
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:null,replies:{setup},nativeWrite:(path,body)=>{
+      if(path.endsWith("/pm-configuration/read"))return repairPmConfig(path,true);
+      if(path!==SETUP_REPAIR_PATH&&!path.includes("/pm-chat/"))return null;
+      const request=JSON.parse(body);writes.push({path,body:request});
+      if(path===SETUP_REPAIR_PATH)return {status:200,body:JSON.stringify({check_id:check.id,outcome:"not_deterministic",observation:check,collected_at:setup.collected_at})};
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:path.includes(FIRST)?"101":"202",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active"}},approvals:[],...(request.pending?{pending_receipt:null}:{})})};
+      if(!refused){refused=true;return {status:503,body:JSON.stringify({error:{code:"supervisor_unavailable_before_request",message:"Not ready",next_action:"Retry"}})};}
+      return {status:200,body:JSON.stringify({protocol:1,kind:"operator_pm_chat_accepted",turn_id:request.request_id})};
+    }});
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitFor("id:pm-input");await app.type("id:pm-input","Unrelated draft A");
+    await app.press("id:nav-item-environment");await app.waitFor(`id:check-repair-${check.id}`);await app.press(`id:check-repair-${check.id}`);
+    await app.waitFor("id:pm-repair-retry");expect(app.value("id:pm-input")).toBe("Unrelated draft A");
+    await app.press("id:pm-repair-retry");
+    await app.waitUntil(()=>writes.filter(row=>row.path.endsWith("/messages")).length===2);
+    await app.waitUntil(()=>!app.shows("id:pm-repair-waiting"));
+    expect(app.value("id:pm-input")).toBe("Unrelated draft A");
+    const repair=writes.filter(row=>row.path===SETUP_REPAIR_PATH),messages=writes.filter(row=>row.path.endsWith("/messages"));
+    expect(repair).toHaveLength(1);expect(messages).toHaveLength(2);
+    expect(messages[0]!.body.text).toBe(messages[1]!.body.text);
+    expect(messages[0]!.body.request_id).not.toBe(messages[1]!.body.request_id);
+    expect(messages[1]!.path).toBe(`/api/v1/repositories/${FIRST}/pm-chat/messages`);
+    expect(messages[0]!.body.text).toContain(check.detail);expect(messages[0]!.body.quotes).toEqual([]);
+    expect(messages[0]!.body.request_id).not.toBe(repair[0]!.body.request_id);
+  });
+
+  test("registered project without configured PM retains the Environment bootstrap repair input",async()=>{
+    const writes:string[]=[];
+    const check={id:"status.adapter.claude",status:"needs_agent",title:"Adapter mismatch",detail:"Bootstrap local drift",command:null};
+    const setup={...unavailableSetupSnapshot(),status:"ready",reason:null,collected_at:"2027-01-02T00:00:00Z",setup_status:"attention",summary:{ok:0,warn:0,fail:0,na:0,needs_agent:1},checks:[check],hosts:["claude","codex","pi","antigravity"].map(host=>({host,reported:false,adapter_check:null,detected:null,adapter:null,cli_version:null,...(host==="pi"?{package_check:null}:{})}))};
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:null,replies:{setup},nativeWrite:(path)=>{
+      if(path===SETUP_REPAIR_PATH)return {status:200,body:JSON.stringify({check_id:check.id,outcome:"not_deterministic",observation:check,collected_at:setup.collected_at})};
+      if(path.endsWith("/pm-configuration/read")){writes.push(path);return repairPmConfig(path,false);}
+      if(path.includes("/pm-chat/"))writes.push(path);return null;
+    }});
+    await chooseRepository(app,FIRST);await app.press("id:nav-item-environment");
+    await app.waitFor(`id:check-repair-${check.id}`);await app.press(`id:check-repair-${check.id}`);
+    await app.waitFor("id:environment-chat-input");
+    expect(app.value("id:environment-chat-input")).toContain(check.detail);
+    expect(writes).toEqual([`/api/v1/repositories/${FIRST}/pm-configuration/read`]);
+    expect(app.shows("id:project-pm-page")).toBe(false);
+  });
+
+  test("late Environment repair observation from project A never triggers project B's PM",async()=>{
+    const writes:string[]=[];let resolveReply!:(value:{status:number;body:string})=>void;
+    const reply=new Promise<{status:number;body:string}>(resolve=>{resolveReply=resolve;});
+    const check={id:"status.adapter.claude",status:"needs_agent",title:"Adapter mismatch",detail:"Local drift",command:null};
+    const setup={...unavailableSetupSnapshot(),status:"ready",reason:null,collected_at:"2027-01-02T00:00:00Z",setup_status:"attention",summary:{ok:0,warn:0,fail:0,na:0,needs_agent:1},checks:[check],hosts:["claude","codex","pi","antigravity"].map(host=>({host,reported:false,adapter_check:null,detected:null,adapter:null,cli_version:null,...(host==="pi"?{package_check:null}:{})}))};
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:null,replies:{setup},nativeWrite:(path)=>{
+      if(path===SETUP_REPAIR_PATH){writes.push(path);return reply;}
+      if(path.includes("/pm-chat/")){writes.push(path);return {status:503,body:"{}"};}return null;
+    }});
+    await chooseRepository(app,FIRST);await app.press("id:nav-item-environment");
+    await app.waitFor(`id:check-repair-${check.id}`);await app.press(`id:check-repair-${check.id}`);
+    await app.waitUntil(()=>writes.includes(SETUP_REPAIR_PATH));
+    await chooseRepository(app,SECOND);
+    resolveReply({status:200,body:JSON.stringify({check_id:check.id,outcome:"not_deterministic",observation:check,collected_at:setup.collected_at})});
+    await app.waitUntil(()=>!app.shows(`id:check-recheck-${check.id}`));
+    expect(writes.filter(path=>path.endsWith("/messages"))).toEqual([]);
+    expect(app.shows("id:pm-repair-waiting")).toBe(false);
+  });
+
   test("architecture drift drafts for the same project without replacing or sending a message", async () => {
     const capability = "capability.runtime.operator";
     const finding: PublicArchitectureDriftFindingV1 = { id:"drift_1234567890abcdef",kind:"intent-forbidden-runtime-import",visual_lens:"topology",affected_nodes:[capability],
@@ -619,7 +695,7 @@ describe("Sidebar", () => {
       if(path.includes("/architecture/repairs")) oldRepairWrites.push(path);
       if(!path.includes("/pm-chat/"))return null;
       writes.push(path);
-      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}},approvals:[]})};
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{repository_id:"101",pm_id:"pm",thread_id:"main",registered_workers:null,entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,mailbox_route:{state:"logical_active"}},approvals:[]})};
       return {status:503,body:"{}"};
     }});
     await app.press(`id:rail-project-${FIRST}-pm`);

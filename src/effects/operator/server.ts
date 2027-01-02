@@ -36,7 +36,7 @@ import { createBoundedTaskReadHandler, repositoryWorkerEnvironment } from './sup
 import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
-import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute } from './repository-open-route';
+import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, OPERATOR_REPOSITORY_CREATE_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute, repositoryCreateWriteRoute } from './repository-open-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
 import { pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
@@ -46,6 +46,8 @@ import { pmDefaultBrainWriteRoute, readPmDefaultBrainRoute } from './pm-default-
 import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
 import { NATIVE_SUBAGENTS_GLOBAL_PATH, NATIVE_SUBAGENTS_PROJECT_ROUTE } from '../../core/setup/native-subagents';
 import { createNativeSubagentsRead } from './native-subagents-route';
+import { REPOSITORY_ONBOARDING_FACTS_ROUTE } from '../../core/operator/repository-onboarding';
+import { createRepositoryOnboardingRead } from './repository-onboarding-route';
 import { createProjectToolsRead } from './project-tools-route';
 import { mcpRemovalWriteRoute, OPERATOR_MCP_REMOVE_ROUTE } from './mcp-removal-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
@@ -54,10 +56,11 @@ import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPER
 import { pmChatWriteRoutes, readPmThread, readPmApprovals, readPmUnknownDisposition, admitPmApprovalChannel } from './pm-chat-route';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
+import { SETUP_REPAIR_ROUTE } from '../../core/setup/repair';
+import { setupRepairWriteRoute } from './setup-repair-route';
 import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { sharedSettingsRefusal } from './global-cli';
-import { readAgentsConfiguration } from '../configuration/agents-configuration';
 import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
 import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute } from './seats-settings-route';
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
@@ -117,8 +120,10 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   Object.freeze({ id: 'native_subagents_global', method: 'GET', pattern: NATIVE_SUBAGENTS_GLOBAL_PATH, write: false }),
   Object.freeze({ id: 'native_subagents_project', method: 'GET', pattern: NATIVE_SUBAGENTS_PROJECT_ROUTE.source, write: false }),
+  Object.freeze({ id: 'repository_onboarding_facts', method: 'GET', pattern: REPOSITORY_ONBOARDING_FACTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'project_tool_declarations', method: 'GET', pattern: PROJECT_TOOLS_ROUTE.source, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
+  Object.freeze({ id: 'setup_repair', method: 'POST', pattern: SETUP_REPAIR_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_history', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, write: false }),
@@ -159,6 +164,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   // It adds one row to the repository registry; the chosen folder stays unchanged.
   Object.freeze({ id: 'repository_open', method: 'POST', pattern: OPERATOR_REPOSITORY_OPEN_ROUTE.source, write: true }),
   // It runs `rh init` in the folder that the user confirmed.
+  Object.freeze({ id: 'repository_create', method: 'POST', pattern: OPERATOR_REPOSITORY_CREATE_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_setup', method: 'POST', pattern: OPERATOR_REPOSITORY_SETUP_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),
@@ -372,6 +378,7 @@ export async function startOperatorServer(
     return match ? match.path : null;
   };
   const readNativeSubagents = createNativeSubagentsRead(options.env);
+  const readRepositoryOnboarding = createRepositoryOnboardingRead(options.env);
   const readProjectTools = createProjectToolsRead(options.env);
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment, queue: options.pm_queue });
@@ -394,15 +401,16 @@ export async function startOperatorServer(
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
+    setupRepairWriteRoute(options.environment_chat?.tools ?? environmentChatToolPorts(options.env), () => setup?.wake(), options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       read_setup: readSetupCache,
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
     mcpRemovalWriteRoute(options.env, () => setup?.wake()),
     reportingLanguageWriteRoute(options.language_settings),
     repositoryOpenWriteRoute(options.env, repositoryRegistered),
+    repositoryCreateWriteRoute(options.env, repositoryRegistered),
     repositorySetupWriteRoute(options.env, repositoryRegistered),
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
@@ -413,7 +421,6 @@ export async function startOperatorServer(
     seatOverridesRevokeWriteRoute(options.env),
     architectureDocsRunsWriteRoute({
       host: architectureDocsHost,
-      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
     questions.write_route,
@@ -584,6 +591,7 @@ export async function startOperatorServer(
       || readFeatureTree(read)
       || readProjectTools(read)
       || readNativeSubagents(read)
+      || await readRepositoryOnboarding(read)
       || await readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;

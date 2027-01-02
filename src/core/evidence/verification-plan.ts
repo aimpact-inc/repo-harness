@@ -1,5 +1,4 @@
 import { canonicalize } from "./canonical-json";
-import { parseJsonText } from "./file-syntax";
 import { isRecord } from "./is-record";
 import { sha256Prefixed } from "./sha256";
 import type { JsonValue } from "./types";
@@ -49,7 +48,7 @@ export interface VerificationPlan {
 }
 
 export class VerificationPlanValidationError extends Error {
-  constructor(message: string, readonly reason: "missing_plan" | "invalid_plan" = "invalid_plan") {
+  constructor(message: string) {
     super(message);
     this.name = "VerificationPlanValidationError";
   }
@@ -99,9 +98,8 @@ function validateInputs(value: unknown, context: string): VerificationCheckInput
 function isForbiddenEvidenceProducerCommand(command: string): boolean {
   if (command.includes("benchmark:harness") || command.includes("run-harness-profile-benchmark")) return true;
   if (/(^|\s)codex\s+exec(?:\s|$)/.test(command) || /(^|\s)claude\s+-p(?:\s|$)/.test(command)) return true;
-  if (!command.includes("--dry-run")
-    && /(^|\s)(?:repo-harness|(?:\S*\/)?index\.ts)\s+init(?:\s|$)/.test(command)) return true;
-  return !command.includes("--dry-run") && /(^|\s)install(?:\s|$)/.test(command);
+  return !command.includes("--dry-run")
+    && /(^|\s)(?:repo-harness|rh|(?:\S*\/)?(?:src\/cli\/)?index\.ts)\s+(?:init|install)(?:\s|$)/.test(command);
 }
 
 function validateBaseline(value: unknown, context: string): VerificationBaselineReference {
@@ -195,40 +193,6 @@ export function validateVerificationPlan(value: unknown): VerificationPlan {
     }
   }
   return { protocol: VERIFICATION_PLAN_PROTOCOL, checks };
-}
-
-const PLAN_BLOCK = /^## Verification Plan\s*\r?\n\s*```json\s*\r?\n([\s\S]*?)\r?\n```\s*$/gm;
-
-function hasNonEmptyLegacyExecutableLists(contractText: string): boolean {
-  const legacyKeyCount = (key: string): number =>
-    [...contractText.matchAll(new RegExp(`(?:^|\\n)\\s*${key}:`, "g"))].length;
-  return legacyKeyCount("tests_pass") > 1
-    || legacyKeyCount("commands_succeed") > 1
-    || legacyKeyCount("criterion_reuse") > 1
-    || /(?:^|\n)\s*(?:tests_pass|commands_succeed):\s*\r?\n\s*-\s+\S/m.test(contractText)
-    || /(?:^|\n)\s*(?:tests_pass|commands_succeed):\s*\[[^\]\s][^\]]*\]/m.test(contractText)
-    || /(?:^|\n)criterion_reuse:\s*\{\s*[^}\s][^}]*\}/m.test(contractText)
-    || /(?:^|\n)criterion_reuse:\s*\r?\n(?:\s{2,}[^\n]*\r?\n)*?\s{2,}(?:tests_pass|commands_succeed):\s*(?:\r?\n\s{4,}-\s+\S|\[[^\]\s][^\]]*\])/m.test(contractText);
-}
-
-export function parseVerificationPlanFromContractText(contractText: string): VerificationPlan {
-  const matches = [...contractText.matchAll(PLAN_BLOCK)];
-  if (matches.length === 0 && !/^## Verification Plan\s*$/m.test(contractText) && !hasNonEmptyLegacyExecutableLists(contractText)) {
-    throw new VerificationPlanValidationError("contract Verification Plan is missing; contract must contain exactly one ## Verification Plan fenced json block (found 0)", "missing_plan");
-  }
-  if (matches.length !== 1) {
-    fail(`contract must contain exactly one ## Verification Plan fenced json block (found ${matches.length})`);
-  }
-  if (hasNonEmptyLegacyExecutableLists(contractText)) {
-    fail("contract mixes Verification Plan with non-empty legacy tests_pass, commands_succeed, or criterion_reuse executable lists");
-  }
-  let parsed: unknown;
-  try {
-    parsed = parseJsonText(matches[0]![1]!, null);
-  } catch {
-    fail("Verification Plan block is invalid JSON");
-  }
-  return validateVerificationPlan(parsed);
 }
 
 export function hashVerificationPlan(plan: VerificationPlan): string {

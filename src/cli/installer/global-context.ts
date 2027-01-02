@@ -1,14 +1,14 @@
 /**
  * The reporting language belongs to Global Working Rules. Both host blocks
  * share one file transaction, but each has its own marker range and record.
- * Outside those ranges, only released legacy sections may be removed.
+ * Text outside those ranges belongs to the user.
  */
 
 import { accessSync, constants, lstatSync, readFileSync, statSync, type Stats } from 'fs';
 import { join } from 'path';
 import { HostConfigError, type FragmentEdit, type FragmentRecord, type HostConfigStrategy } from '../../core/host-config/types';
 import { REPORTING_LANGUAGES, REPORTING_PRESETS, type ReportingPreset } from '../../core/host-config/reporting-languages';
-import { HOST_RULES_SELECTORS, insertMarkedBlock, markedBlock, markedBlockLayout, markedBlockMarkers, removeMarkedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
+import { HOST_RULES_SELECTORS, markedBlock, markedBlockLayout, markedBlockMarkers, removeMarkedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import {
   AntigravityHooksPathError,
   openHostConfigGate,
@@ -23,7 +23,7 @@ import {
 } from '../../effects/host-config/gate';
 import { blockRecovery } from '../../effects/host-config/block-recovery';
 import { hostConfigPaths } from '../../effects/host-config/store';
-import { isReleasedGlobalRulesBlock, isReleasedGlobalRulesSection } from '../../effects/upgrade/released-values';
+import { isReleasedGlobalRulesBlock } from '../../effects/upgrade/released-values';
 
 export const GLOBAL_RULES_SELECTOR = 'global-working-rules';
 export const WORKFLOW_SELECTOR = 'harness-workflow';
@@ -62,36 +62,12 @@ export function globalRuntimeContextHosts(target: 'codex' | 'claude' | 'both', p
 export type GlobalContextState =
   | 'missing-file'
   | 'no-rules'
-  | 'legacy-unmanaged'
   | 'unbalanced'
   | 'managed-stale'
   | 'managed-current';
 
 export const GLOBAL_RULES_FLAG_HINT = 'run `rh update --report-language follow|zh-CN|en`';
 export const GLOBAL_RULES_UNBALANCED = 'unbalanced repo-harness markers; repair the markers manually, then re-run';
-
-/**
- * Every section title that repo-harness ever shipped in
- * `docs/reference-configs/global-working-rules.md`. Outside the markers, a
- * section with one of these titles is replaced on sync only when its text
- * equals a released section. Every other section is user content and is kept.
- */
-export const SHIPPED_GLOBAL_RULES_H1 = 'Global Working Rules';
-export const SHIPPED_GLOBAL_RULES_SECTIONS: readonly string[] = [
-  'Sufficiency and Stop Boundaries',
-  'Progressive Due Diligence',
-  'Code Optimization Principles',
-  'Code Ownership',
-  'No Compatibility Fallbacks in Product Code',
-  'Test Budget',
-  'Reporting',
-  'Artifact Hygiene',
-  'Completion Summary Rule',
-  'Research Delegation',
-  'Sub-agent Delegation',
-  'Peer Harness Collaboration',
-  'Review Trigger Discipline',
-];
 
 export function languageInstruction(preset: ReportingLanguagePreset, custom?: string): string {
   if (preset === 'custom') return custom?.trim() || DEFAULT_REPORTING_INSTRUCTION;
@@ -190,113 +166,11 @@ export function renderHarnessWorkflowBlock(sourceRoot: string): string {
   return [begin, GLOBAL_RULES_SELF_NOTE, template, end, ''].join('\n');
 }
 
-function splitLines(text: string): string[] {
-  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-}
-
-interface LegacyScan {
-  /** Line indexes of the legacy repo-harness span. */
-  readonly removed: ReadonlySet<number>;
-  /** Index of the legacy H1, else of the first removed line; null for no span. */
-  readonly anchor: number | null;
-  readonly replaced: readonly string[];
-  readonly kept: readonly string[];
-  /** Shipped titles whose text differs from every released section; they are kept. */
-  readonly edited: readonly string[];
-}
-
-/**
- * Finds the legacy repo-harness span in text outside the markers: the shipped
- * H1 with its preamble up to the next heading, and each shipped `##` section
- * with its subsections up to the next `#` or `##` heading. Headings inside
- * fenced code do not count.
- */
-function scanLegacySpan(lines: readonly string[]): LegacyScan {
-  const removed = new Set<number>();
-  const replaced: string[] = [];
-  const kept: string[] = [];
-  const edited: string[] = [];
-  let h1Anchor: number | null = null;
-  let mode: 'keep' | 'h1-preamble' | 'section' = 'keep';
-  // A shipped section leaves only when its text equals a released section.
-  let section: { readonly heading: string; readonly title: string; readonly lines: number[] } | null = null;
-  const close = (): void => {
-    if (section === null) return;
-    const text = section.lines.map((index) => lines[index]!.replace(/\r?\n$/, '')).join('\n').replace(/\n+$/, '');
-    if (isReleasedGlobalRulesSection(section.heading, text)) {
-      for (const index of section.lines) removed.add(index);
-      if (section.heading.startsWith('# ')) h1Anchor ??= section.lines[0]!;
-      replaced.push(section.title);
-    } else {
-      edited.push(section.title);
-    }
-    section = null;
-  };
-  // CommonMark: a fence closes only on the same character with at least the
-  // opening length and nothing after it.
-  let fence: { readonly char: string; readonly length: number } | null = null;
-  // A pasted legacy section inside the sibling block belongs to that
-  // selector. Only its own strategy may replace it after recovery.
-  const workflow = markedBlockLayout(lines.join(''), WORKFLOW_SELECTOR);
-  let offset = 0;
-  lines.forEach((line, index) => {
-    offset += line.length;
-    if (workflow.kind === 'balanced' && offset > workflow.start && offset - line.length < workflow.end) {
-      close();
-      mode = 'keep';
-      return;
-    }
-    const bare = line.replace(/\r?\n$/, '');
-    const marker = bare.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    let fenceLine = false;
-    if (fence === null && marker) {
-      fence = { char: marker[1][0], length: marker[1].length };
-      fenceLine = true;
-    } else if (fence !== null && marker && marker[1][0] === fence.char && marker[1].length >= fence.length && marker[2].trim() === '') {
-      fence = null;
-      fenceLine = true;
-    }
-    const heading = fence === null && !fenceLine ? bare.match(/^(#{1,6}) (.+?)\s*$/) : null;
-    if (heading) {
-      const level = heading[1].length;
-      const title = heading[2];
-      if (level === 1 && title === SHIPPED_GLOBAL_RULES_H1) {
-        close();
-        mode = 'h1-preamble';
-        section = { heading: `# ${title}`, title, lines: [] };
-      } else if (level === 2 && SHIPPED_GLOBAL_RULES_SECTIONS.includes(title)) {
-        close();
-        mode = 'section';
-        section = { heading: `## ${title}`, title, lines: [] };
-      } else if (level <= 2 || mode === 'h1-preamble') {
-        close();
-        mode = 'keep';
-        if (level <= 2) kept.push(title);
-      }
-    }
-    if (mode !== 'keep') section!.lines.push(index);
-  });
-  close();
-  const first = removed.size > 0 ? Math.min(...removed) : null;
-  return { removed, anchor: h1Anchor ?? first, replaced: [...new Set(replaced)], kept, edited: [...new Set(edited)] };
-}
-
-function keptText(lines: readonly string[], scan: LegacyScan, from: number, to: number): string {
-  return lines.slice(from, to).filter((_, offset) => !scan.removed.has(from + offset)).join('');
-}
-
 export type ManagedBlockStatus = 'written' | 'blocked-unbalanced';
-
 export interface MergedManagedBlock {
   readonly content: string;
   readonly status: ManagedBlockStatus;
   readonly editedBlock?: true;
-  /** Shipped titles removed from outside the markers. */
-  readonly replaced: readonly string[];
-  /** User section titles kept outside the markers. */
-  readonly kept: readonly string[];
-  /** Shipped section titles kept outside the markers because their text differs from every released section. */
-  readonly edited: readonly string[];
 }
 
 /** The note can change between releases. A single valid language line supplies the render inputs. */
@@ -315,70 +189,23 @@ function managedBlockProved(block: string, sourceRoot: string): boolean {
 /** The ledger's text of rh's block in one file; null when the ledger has no record of it. */
 export type GlobalRulesRecord = string | null;
 
-/**
- * Sync replaces a balanced block in place. An identity match only exempts
- * the write from recovery. Outside the block, only released sections go.
- */
+/** Refresh only the explicit managed marker range; preserve all user prose. */
 export function mergeManagedBlock(current: string, renderedBlock: string, sourceRoot: string, recorded: GlobalRulesRecord = null): MergedManagedBlock {
-  // A CRLF file keeps CRLF: the block is written in the file's line ending,
-  // so the current/stale compare is byte-exact and a second sync is a no-op.
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
   const block = eol === '\n' ? renderedBlock : renderedBlock.replace(/\r?\n/g, eol);
   const layout = markedBlockLayout(current, GLOBAL_RULES_SELECTOR);
   if (layout.kind === 'unbalanced' || markedBlockLayout(current, WORKFLOW_SELECTOR).kind === 'unbalanced') {
-    return { content: current, status: 'blocked-unbalanced', replaced: [], kept: [], edited: [] };
+    return { content: current, status: 'blocked-unbalanced' };
   }
-  if (layout.kind === 'balanced') {
-    const raw = current.slice(layout.start, layout.end);
-    const editedBlock = raw !== block.trimEnd() && (recorded !== null ? raw !== recorded
-      : !managedBlockProved(raw.replaceAll('\r\n', '\n'), sourceRoot));
-    const beforeLines = splitLines(current.slice(0, layout.start));
-    const afterLines = splitLines(current.slice(layout.end));
-    const before = scanLegacySpan(beforeLines);
-    const after = scanLegacySpan(afterLines);
-    const merged = `${keptText(beforeLines, before, 0, beforeLines.length)}${block.trimEnd()}${
-      keptText(afterLines, after, 0, afterLines.length)}`;
-    return {
-      content: merged,
-      status: 'written',
-      ...(editedBlock && { editedBlock: true }),
-      replaced: [...new Set([...before.replaced, ...after.replaced])],
-      kept: [...before.kept, ...after.kept],
-      edited: [...new Set([...before.edited, ...after.edited])],
-    };
-  }
-  const lines = splitLines(current);
-  const scan = scanLegacySpan(lines);
-  if (scan.anchor === null) {
-    const edit = insertMarkedBlock(current, block.trimEnd());
-    return { content: applyEdit(current, edit), status: 'written', replaced: [], kept: scan.kept, edited: scan.edited };
-  }
-  const before = keptText(lines, scan, 0, scan.anchor);
-  const after = keptText(lines, scan, scan.anchor, lines.length);
-  return {
-    content: `${before}${block}${after ? `${eol}${after}` : ''}`,
-    status: 'written',
-    replaced: scan.replaced,
-    kept: scan.kept,
-    edited: scan.edited,
-  };
+  const raw = layout.kind === 'balanced' ? current.slice(layout.start, layout.end) : null;
+  const editedBlock = raw !== null && raw !== block.trimEnd() && (recorded !== null ? raw !== recorded
+    : !managedBlockProved(raw.replaceAll('\r\n', '\n'), sourceRoot));
+  const edit = markedBlock.apply(current, GLOBAL_RULES_SELECTOR, block.trimEnd());
+  return { content: applyEdit(current, edit), status: 'written', ...(editedBlock && { editedBlock: true }) };
 }
 
 function applyEdit(content: string, edit: FragmentEdit): string {
   return content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length);
-}
-
-/** True when text outside the markers holds a legacy repo-harness span. */
-function hasLegacySpan(content: string): boolean {
-  const layout = markedBlockLayout(content, GLOBAL_RULES_SELECTOR);
-  if (layout.kind === 'unbalanced') return false;
-  if (layout.kind === 'none') return scanLegacySpan(splitLines(content)).anchor !== null;
-  return scanLegacySpan(splitLines(content.slice(0, layout.start))).anchor !== null
-    || scanLegacySpan(splitLines(content.slice(layout.end))).anchor !== null;
-}
-
-export function formatMigratedLegacy(path: string, merged: MergedManagedBlock): string {
-  return `migrated-legacy:${path} (replaced: ${merged.replaced.join(', ')}; kept user sections: ${merged.kept.join(', ') || 'none'})`;
 }
 
 interface HostBlocks extends MergedManagedBlock {
@@ -408,7 +235,6 @@ function mergeHostBlocks(current: string, sourceRoot: string, language: Reportin
 export interface GlobalContextInspection {
   readonly state: GlobalContextState;
   readonly language: ReportingLanguage | null;
-  readonly legacySpan: boolean;
   readonly missing: readonly HostSelector[];
   readonly synced: HostBlocks | null;
 }
@@ -420,15 +246,14 @@ export function inspectGlobalContext(content: string | null, sourceRoot: string,
   const missing: HostSelector[] = [];
   if (layout.kind === 'none') missing.push(GLOBAL_RULES_SELECTOR);
   if (workflow.kind === 'none') missing.push(WORKFLOW_SELECTOR);
-  const legacySpan = hasLegacySpan(text);
-  const unsynced = (state: GlobalContextState): GlobalContextInspection => ({ state, language: null, legacySpan, missing, synced: null });
+  const unsynced = (state: GlobalContextState): GlobalContextInspection => ({ state, language: null, missing, synced: null });
   if (content === null) return unsynced('missing-file');
   if (layout.kind === 'unbalanced' || workflow.kind === 'unbalanced') return unsynced('unbalanced');
-  if (layout.kind === 'none') return unsynced(legacySpan ? 'legacy-unmanaged' : 'no-rules');
+  if (layout.kind === 'none') return unsynced('no-rules');
   const language = blockLanguage(content.slice(layout.start, layout.end)) ?? blockLanguage(recorded[GLOBAL_RULES_SELECTOR] ?? '');
   if (!language) return unsynced('managed-stale');
   const synced = mergeHostBlocks(content, sourceRoot, language, recorded);
-  return { state: synced.content === content ? 'managed-current' : 'managed-stale', language, legacySpan, missing, synced };
+  return { state: synced.content === content ? 'managed-current' : 'managed-stale', language, missing, synced };
 }
 
 export interface GlobalContextFilePlan {
@@ -443,17 +268,9 @@ export interface GlobalContextFilePlan {
   readonly detail: string;
 }
 
-/**
- * The per-file write detail. A removed legacy span is named with the kept user
- * sections; a kept edited shipped section is named too.
- */
 export function formatGlobalContextWrite(path: string, current: string | null, merged: MergedManagedBlock): string {
-  const edited = merged.edited.length > 0
-    ? ` (kept edited sections: ${merged.edited.join(', ')}; they differ from every released section, so sync does not change them)`
-    : '';
-  if (merged.replaced.length > 0) return `${formatMigratedLegacy(path, merged)}${edited}`;
-  if (merged.content === current) return `unchanged:${path}${edited}`;
-  return `${current === null ? 'created' : current.includes(GLOBAL_RULES_BEGIN) ? 'updated' : 'appended'}:${path}${edited}`;
+  if (merged.content === current) return `unchanged:${path}`;
+  return `${current === null ? 'created' : current.includes(GLOBAL_RULES_BEGIN) ? 'updated' : 'appended'}:${path}`;
 }
 
 export const GLOBAL_RULES_EDITED = 'the managed block differs from every released block; sync copies the file to the vault and overwrites edits inside the markers. Keep personal rules outside the markers';
@@ -545,9 +362,7 @@ export function planGlobalContextFile(
     if (inherited === undefined && state === 'managed-stale') {
       return { ...file, detail: `skipped-language:${path} (no readable reporting language in the block or ledger; ${GLOBAL_RULES_FLAG_HINT})` };
     }
-    if (inherited === undefined && state === 'legacy-unmanaged') {
-      return { ...file, detail: `skipped-legacy:${path} (legacy repo-harness rules without markers; ${GLOBAL_RULES_FLAG_HINT}; user sections are kept)` };
-    }
+
     return { ...file, detail: `skipped-not-opted-in:${path} (not opted in; ${GLOBAL_RULES_FLAG_HINT} to install the rules)` };
   } catch (error) {
     return skipped('unreadable', current, `skipped-template:${path} (cannot render the host rules: ${(error as Error).message}; reinstall repo-harness)`);
@@ -605,8 +420,7 @@ export interface GlobalContextRefresh {
  * boundary, so the ledger records the block text that a revert compares.
  * `apply` makes the `mergeManagedBlock` decision on the bytes that the gate
  * read and returns one edit: a plain refresh replaces exactly the old block,
- * so the edit removes the recorded text; a legacy migration spans every
- * changed byte. A file that changed after preflight needs a new plan.
+ * so the edit removes the recorded text. A file that changed after preflight needs a new plan.
  */
 function globalRulesStrategy(sourceRoot: string, file: GlobalContextFilePlan): HostConfigStrategy<string> {
   return {
@@ -656,9 +470,7 @@ export function globalContextFileChange(
 
 /**
  * Writes the preflight plan through the host-config gate. rh's own add and
- * refresh keep no whole-file copy (`overrides-only`, owner C1 on #2849); a
- * legacy migration takes out text that the ledger does not hold, so the gate
- * keeps the file in its vault first. Two host paths that name one file are
+ * refresh keep no whole-file copy (`overrides-only`, owner C1 on #2849). Two host paths that name one file are
  * written once. Status is ok only when every file is current or written,
  * skipped when a file was not synced, and failed only for an error here.
  */

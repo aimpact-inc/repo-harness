@@ -637,14 +637,14 @@
     "projection_target.agent-context.agents.capability-runtime-harness-hook-adapters":
       {"type":"agent-context","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"src/cli/hook/AGENTS.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:712beda0686882cab729613e21fc762ff6b8c375a9f17e5d0295b9b96e0cc9f3"},
     "projection_target.agent-context.agents.capability-workflow-engine-contract-assets":
-      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"assets/AGENTS.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:32f89fd9075a66aa2934dd3e761ec64f0278a803032e8107c3de42ad9ab45198"},
+      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"assets/AGENTS.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:a7d8cca05c3fca8b4d46689c15293a24f17325a162c675a5cef077c0e30fbab4"},
     "projection_target.agent-context.agents.capability-workflow-engine-inspection-migration":
-      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/AGENTS.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:46d7a892c7cd80b791a6ddcaa752788994a61299402def786c0fef70129c8fa0"},
+      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/AGENTS.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:255df54237bfac460e70b4b26980b8b42c341709c6bd9c8a7aad9e7dc5ec9b47"},
     "projection_target.agent-context.claude.capability-runtime-harness-hook-adapters":
       {"type":"agent-context","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"src/cli/hook/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:712beda0686882cab729613e21fc762ff6b8c375a9f17e5d0295b9b96e0cc9f3"},
     "projection_target.agent-context.claude.capability-workflow-engine-contract-assets":
-      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"assets/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:32f89fd9075a66aa2934dd3e761ec64f0278a803032e8107c3de42ad9ab45198"},
+      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"assets/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:a7d8cca05c3fca8b4d46689c15293a24f17325a162c675a5cef077c0e30fbab4"},
     "projection_target.agent-context.claude.capability-workflow-engine-inspection-migration":
-      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:46d7a892c7cd80b791a6ddcaa752788994a61299402def786c0fef70129c8fa0"}
+      {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:255df54237bfac460e70b4b26980b8b42c341709c6bd9c8a7aad9e7dc5ec9b47"}
   }
 }

@@ -27,6 +27,7 @@ export interface BoardCommentPageV1 {
 
 /** Only an account with write access holds a seat (`board.md`, Claims); other protocol comments are requests. */
 export const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+export const PM_INSTRUCTION_HEADER = '**Instruction from the PM**';
 
 /** Phrase marking an orchestrator + gatekeeper joint decision in a PR thread. */
 export const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*gatekeeper\s*\)/iu;
@@ -38,6 +39,10 @@ export function isCloudOrigin(value: unknown): boolean {
   return isRecord(app) && app.slug === 'claude';
 }
 
+/** Observed local write-access protocol source, not proof of the operator's current authority. */
+export const isObservedLocalWriteComment = (comment: BoardCommentV1): boolean =>
+  WRITE_ACCESS.has(comment.author_association) && !isCloudOrigin(comment);
+
 /**
  * Whether a comment can participate in a seat-authority or cloud-origin rule
  * (`protocolComments`, `activeCloudIssueClaim`, or `jointDecisionClears`).
@@ -47,7 +52,7 @@ export function isCloudOrigin(value: unknown): boolean {
 export function commentNeedsAppProvenance(comment: BoardCommentV1): boolean {
   if (!WRITE_ACCESS.has(comment.author_association)) return false;
   const firstLine = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
-  return firstLine.startsWith('repo-harness ') || JOINT_DECISION_MARKER.test(comment.body);
+  return firstLine === PM_INSTRUCTION_HEADER || firstLine.startsWith('repo-harness ') || JOINT_DECISION_MARKER.test(comment.body);
 }
 
 function hasSeatProtocolHeader(comment: BoardCommentV1, header: string): boolean {
@@ -57,7 +62,8 @@ function hasSeatProtocolHeader(comment: BoardCommentV1, header: string): boolean
 
 /** Local protocol comments of one kind from accounts that hold seats. */
 export function protocolComments(page: BoardCommentPageV1, header: string): BoardCommentV1[] {
-  return page.comments.filter(comment => !isCloudOrigin(comment) && hasSeatProtocolHeader(comment, header));
+  return page.comments.filter(comment => isObservedLocalWriteComment(comment)
+    && comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() === header);
 }
 
 function newestComment(comments: readonly BoardCommentV1[], matches: (comment: BoardCommentV1) => boolean): BoardCommentV1 | null {

@@ -1,9 +1,11 @@
 import { computed, Scroll, signal } from "nsh";
 import planMap from "@rh/assets/plan-map.json";
+import { validLocalProjectName } from "@rh/core/operator/project-create";
 import { t } from "../i18n";
 import {
   Alert,
   AlertTitle,
+  Button,
   Dialog,
   DialogDescription,
   DialogHeader,
@@ -49,32 +51,43 @@ export function initProjectCommand(name: string, plan: string): string | null {
 }
 
 /** Picks a stack plan and a project name, then shows the scaffold command to run in the parent folder. */
-export function NewProjectDialog(props: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+export function NewProjectDialog(props: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly createLocal?: (name:string)=>Promise<void> }) {
   const name = signal("my-app");
   const plan = signal(DEFAULT_PLAN);
   const command = computed(() => initProjectCommand(name(), plan()));
+  const local=()=>props.createLocal!==undefined;
+  const valid=()=>local()?validLocalProjectName(name()):validProjectName(name());
+  const creating=signal(false);
+  const create=async()=>{
+    if(!props.createLocal||!valid()||creating())return;
+    creating.set(true);
+    const selected=name();
+    props.onOpenChange(false);
+    try{await props.createLocal(selected);}finally{creating.set(false);}
+  };
 
   return (
     <Dialog testID="new-project-dialog" open={props.open} onOpenChange={props.onOpenChange} class="max-w-2xl">
       <DialogHeader>
         <DialogTitle>{t("newProject.title")}</DialogTitle>
-        <DialogDescription>{t("newProject.body")}</DialogDescription>
+        <DialogDescription>{t(local()?"newProject.localBody":"newProject.body")}</DialogDescription>
       </DialogHeader>
-      <Field invalid={!validProjectName(name())}>
+      <Field invalid={!valid()}>
         <FieldLabel>{t("newProject.name")}</FieldLabel>
         <Input
           testID="new-project-name"
           autoCorrect={false}
           mono
           value={name()}
-          invalid={!validProjectName(name())}
+          invalid={!valid()}
           accessibilityLabel={t("newProject.name")}
           onChange={(e) => name.set(e.value)}
         />
         <FieldError testID="new-project-name-error">
-          {validProjectName(name()) ? null : t("newProject.nameInvalid")}
+          {valid() ? null : t("newProject.nameInvalid")}
         </FieldError>
       </Field>
+      <If when={!local()} else={<Button testID="new-project-create-local" disabled={!valid()||creating()} loading={creating()} onPress={()=>void create()}>{t("newProject.createLocal")}</Button>}>
       <Scroll class="max-h-80" contentClass="w-full">
         <RadioGroup
           testID="new-project-plans"
@@ -100,6 +113,7 @@ export function NewProjectDialog(props: { readonly open: boolean; readonly onOpe
         </Alert>
       </If>
       <If when={command()}>{(cmd) => <CommandLine command={cmd()} />}</If>
+      </If>
     </Dialog>
   );
 }

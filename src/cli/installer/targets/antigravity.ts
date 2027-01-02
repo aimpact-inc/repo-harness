@@ -246,8 +246,6 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
         };
       case 'unbalanced':
         return { id, describe, status: 'fail', detail: `${rulesPath}: ${GLOBAL_RULES_UNBALANCED}` };
-      case 'legacy-unmanaged':
-        return { id, describe, status: 'warn', detail: `${rulesPath} has ${inspection.state} rules. Run rh update --target antigravity --report-language follow|zh-CN|en.` };
       case 'no-rules':
       case 'missing-file':
         if (!hooksPresent && !hasRecordedRules) {

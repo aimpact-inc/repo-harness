@@ -776,13 +776,11 @@ function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => re
     try { retired = planCleanReinstall(env).length > 0; } catch { /* no safe retirement */ }
     return { id: retired ? 'install-profile-retired' : id, describe, status: 'fail', detail: (error as Error).message, profile: null };
   }
-  if (profile === null) {
-    try {
-      if (planCleanReinstall(env).length > 0) return { id: 'install-profile-retired', describe, status: 'fail',
-        detail: 'An obsolete RH ownership ledger remains; repair the installation to archive it and install the current runtime.', profile };
-    } catch { /* no proven retirement */ }
-    return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
-  }
+  try {
+    if (planCleanReinstall(env).length > 0) return { id: 'install-profile-retired', describe, status: 'fail',
+      detail: 'Recognized obsolete RH-private state remains; repair the installation to archive it and install the current runtime.', profile };
+  } catch { /* no proven retirement */ }
+  if (profile === null) return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
   if (profile === 'local') return { id, describe, status: 'ok', detail: 'local: every command runs on this host', profile };
   const remoteOnly = localOnlyCommands();
   return {

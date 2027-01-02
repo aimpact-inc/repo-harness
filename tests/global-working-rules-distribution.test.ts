@@ -1,3 +1,4 @@
+import { legacySections } from "./helpers/released-sections";
 import { describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -13,16 +14,12 @@ import {
   preflightGlobalContextRefresh,
   renderGlobalRulesBlock,
   renderHarnessWorkflowBlock,
-  SHIPPED_GLOBAL_RULES_H1,
-  SHIPPED_GLOBAL_RULES_SECTIONS,
   type ReportingLanguagePreset,
 } from "../src/cli/installer/global-context";
 import { REPORTING_PRESETS } from "../src/core/host-config/reporting-languages";
 import { AntigravityHooksPathError, openHostConfigGate } from "../src/effects/host-config/gate";
-import { legacySections } from "./helpers/released-sections";
 import { releasedRulesBlock } from "./helpers/upgrade-fixtures";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
-import { isReleasedGlobalRulesSection } from "../src/effects/upgrade/released-values";
 import { withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
@@ -73,7 +70,6 @@ describe("global working rules distribution", () => {
   test("the managed block ships all six Test Budget rules without manual volume commands", () => {
     const rendered = renderedManagedBlock("en", "Use English to report to user.");
     const budget = sectionBody(rendered, "Test Budget");
-    expect(SHIPPED_GLOBAL_RULES_SECTIONS).toContain("Test Budget");
     expect(budget).toBe(sectionBody(readFileSync(ASSETS_TEMPLATE, "utf-8"), "Test Budget"));
     expect(budget.match(/^- /gm)).toHaveLength(6);
     expect(rendered).not.toContain("git diff --numstat");
@@ -93,9 +89,8 @@ describe("global working rules distribution", () => {
     const template = raw.match(/```md\n([\s\S]*?)\n```/)?.[1] ?? "";
     const h1 = [...template.matchAll(/^# (.+?)\s*$/gm)].map((match) => match[1]);
     const h2 = [...template.matchAll(/^## (.+?)\s*$/gm)].map((match) => match[1]);
-    expect(h1).toEqual([SHIPPED_GLOBAL_RULES_H1]);
+    expect(h1).toEqual(["Global Working Rules"]);
     expect(h2.length).toBeGreaterThan(0);
-    for (const title of h2) expect(SHIPPED_GLOBAL_RULES_SECTIONS).toContain(title);
   });
 
   test("a heading inside a fence is not a section, and only the same fence closes it", () => {
@@ -103,7 +98,6 @@ describe("global working rules distribution", () => {
     expect(inspectGlobalContext(content, ROOT).state).toBe("no-rules");
     const block = renderGlobalRulesBlock(ROOT, { preset: "en", instruction: "Use English to report to user." });
     const merged = mergeManagedBlock(content, block, ROOT);
-    expect(merged.replaced).toEqual([]);
     expect(merged.content).toBe(`${content.trimEnd()}\n\n${block}`);
   });
 
@@ -132,7 +126,7 @@ describe("global working rules distribution", () => {
     );
   });
 
-  test("the host blocks carry migration, owner, publication and documentation rules", () => {
+  test("the host blocks carry the active contract, owner, publication and documentation rules", () => {
     const global = renderedManagedBlock("en", "Use English to report to user.");
     expect(global).toContain("one-shot migration");
     expect(global).toContain("deletion that git cannot restore");
@@ -192,13 +186,6 @@ describe("global working rules distribution", () => {
   });
 
   const releasedTemplate = readFileSync(join(ROOT, "tests/fixtures/global-rules/released-v0.46.0-template.md"), "utf-8").replace(/\r\n/g, "\n");
-  const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
-
-  test("the tracked v0.46.0 template contains only release-ledger sections", () => {
-    expect(released.has(`# ${SHIPPED_GLOBAL_RULES_H1}`)).toBe(true);
-    for (const [heading, text] of released) expect(isReleasedGlobalRulesSection(heading, text), heading).toBe(true);
-  });
-
   test.each([false, true])("syncs a v0.46.0 file with its original reporting language and copies only edits (edited=%s)", (edited) => {
     withTempRepo("rh-released-global-rules", (fixture) => {
       const templatePath = join(fixture, TEMPLATE_PATH);
@@ -238,23 +225,14 @@ describe("global working rules distribution", () => {
     });
   });
 
-  test("replaces a released legacy rules copy and keeps an edited one", () => {
-    const ownedSections = ["Sufficiency and Stop Boundaries", "Progressive Due Diligence"];
-    const shipped = ["# Global Working Rules", ...ownedSections.map((title) => `## ${title}`)];
+  const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
+  test("preserves a released legacy rules copy as unmarked user prose", () => {
+    const shipped = ["# Global Working Rules", "## Sufficiency and Stop Boundaries", "## Progressive Due Diligence"];
     const existing = `${shipped.map((heading) => released.get(heading)).join("\n\n")}\n`;
     const merged = mergeManagedBlock(existing, zhBlock(), ROOT);
-    expect(formatGlobalContextWrite(AGENTS_PATH, existing, merged)).toBe(
-      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, ${ownedSections.join(", ")}; kept user sections: none)`,
-    );
-    expect(merged.content).toBe(zhBlock());
+    expect(formatGlobalContextWrite(AGENTS_PATH, existing, merged)).toBe(`appended:${AGENTS_PATH}`);
+    expect(merged.content).toBe(`${existing}\n${zhBlock()}`);
     expect(inspectGlobalContext(merged.content + "\n" + workflow, ROOT).state).toBe("managed-current");
-
-    const edited = ["# Global Working Rules", "", "- Custom user-owned rule.", ""].join("\n");
-    const kept = mergeManagedBlock(edited, zhBlock(), ROOT);
-    expect(kept.content).toBe(`${edited}\n${zhBlock()}`);
-    expect(formatGlobalContextWrite(AGENTS_PATH, edited, kept)).toBe(
-      `appended:${AGENTS_PATH} (kept edited sections: Global Working Rules; they differ from every released section, so sync does not change them)`,
-    );
   });
 
   test("replaces an edited block in place and flags it for recovery", () => {
@@ -280,7 +258,7 @@ describe("global working rules distribution", () => {
     }
   });
 
-  test("migrates a mixed legacy file and keeps a custom sentence refreshable", () => {
+  test("preserves a mixed unmarked file and keeps a custom sentence refreshable", () => {
     const userBefore = "## CodeGraph\n\nUse codegraph first.\n\n";
     const userAfter = "## Disk hygiene\n\nKeep the disk clean.\n";
     const existing = [
@@ -293,9 +271,9 @@ describe("global working rules distribution", () => {
     const block = renderGlobalRulesBlock(ROOT, { preset: "custom", instruction });
     const merged = mergeManagedBlock(existing, block, ROOT);
     expect(formatGlobalContextWrite(AGENTS_PATH, existing, merged)).toBe(
-      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, Reporting; kept user sections: CodeGraph, Disk hygiene)`,
+      `appended:${AGENTS_PATH}`,
     );
-    expect(merged.content).toBe(`${userBefore}${block}\n${userAfter}`);
+    expect(merged.content).toBe(`${existing}\n${block}`);
     expect(merged.content).toContain(`- ${instruction}`);
     expect(merged.content).not.toContain('"instruction":"Report in French -->');
     const inspection = inspectGlobalContext(merged.content + "\n" + workflow, ROOT);

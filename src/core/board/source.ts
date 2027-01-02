@@ -378,7 +378,7 @@ export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: u
 
 const REST_ISSUE_URL = new RegExp(`^https://api\\.github\\.com/repos/(${GITHUB_OWNER_PATTERN}/${GITHUB_NAME_PATTERN})/issues/([1-9]\\d*)$`, 'u');
 
-function parseRestIssueUrl(value: unknown, label: string): { readonly repository: string; readonly number: number } {
+export function parseRestIssueUrl(value: unknown, label: string): { readonly repository: string; readonly number: number } {
   const match = REST_ISSUE_URL.exec(str(value, label));
   if (match === null) fail(`${label} is not a GitHub issue API URL`);
   return { repository: match[1]!, number: int(Number(match[2]), `${label} number`) };

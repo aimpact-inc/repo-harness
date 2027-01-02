@@ -96,6 +96,8 @@ const OID = /^[a-f0-9]{40}$/u;
 const MAX_EXTRA_PAGES = 50;
 const MAX_ANCESTRY_CHECKS = 50;
 const MAX_READ_MS = 30_000;
+/** The final branch and release tag checks are mandatory; optional historical ancestry may leave a feature unknown. */
+const CONSISTENCY_RESERVE_MS = 10_000;
 const CONSISTENCY_QUERY = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { branch: defaultBranchRef { name target { oid } } release: latestRelease { id tagName } } }`;
 const invalid = (what: string): never => { throw new Error(what); };
 
@@ -131,8 +133,8 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
   if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
   const [owner, name] = github.split('/') as [string, string];
   const deadline = Date.now() + MAX_READ_MS;
-  const gh = async (argv: readonly string[]): Promise<unknown> => {
-    const left = deadline - Date.now();
+  const gh = async (argv: readonly string[], until = deadline): Promise<unknown> => {
+    const left = until - Date.now();
     if (left <= 0 || signal.aborted) return invalid('read deadline exceeded');
     const result = await run('gh', ['api', ...argv], { cwd: repoHarnessHome(env), env, timeout_ms: Math.min(GH_TIMEOUT_MS, left), signal });
     if (!result.ok) throw new Error('gh failed');
@@ -195,10 +197,10 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
   };
 
   interface Comparison { readonly status: string; readonly ahead: number; readonly behind: number; readonly total: number; readonly base: string; readonly mergeBase: string; readonly commits: readonly string[] }
-  const compare = async (base: string, head: string, perPage: number, page: number): Promise<Comparison> => gh([
+  const compare = async (base: string, head: string, perPage: number, page: number, until = deadline): Promise<Comparison> => gh([
     `repos/${github}/compare/${encodeURIComponent(base)}...${head}?per_page=${perPage}&page=${page}`,
     '--jq', '{status: .status, ahead: .ahead_by, behind: .behind_by, total: .total_commits, base: .base_commit.sha, mergeBase: .merge_base_commit.sha, commits: [.commits[].sha]}',
-  ]) as Promise<Comparison>;
+  ], until) as Promise<Comparison>;
   const forward = (c: Comparison): boolean =>
     OID.test(c.base) && c.base === c.mergeBase && c.behind === 0 && COUNT(c.ahead) && c.total === c.ahead &&
       (c.status === 'ahead' && c.ahead > 0 || c.status === 'identical' && c.ahead === 0);
@@ -229,6 +231,7 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
     // A labelled PR can predate a rewritten branch. Absence from the compare tail
     // is not positive release ancestry. Prove it, within a bounded read budget.
     const included = new Set<string>();
+    const proofDeadline = deadline - CONSISTENCY_RESERVE_MS;
     let checks = 0;
     const attempted = new Set<string>();
     const names = assets.map(asset => asset.name);
@@ -237,13 +240,14 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
       const candidates = (work.get(feature)?.merged ?? []).filter(merge => !missing.has(merge));
       if (candidates.some(merge => included.has(merge))) continue;
       for (const merge of candidates) {
-        if (checks >= MAX_ANCESTRY_CHECKS || Date.now() >= deadline - 1000) break;
+        // Exact equality needs no optional GitHub call, even when the proof budget is exhausted.
+        if (merge === first.base) { included.add(merge); break; }
+        if (checks >= MAX_ANCESTRY_CHECKS || Date.now() >= proofDeadline) continue;
         if (attempted.has(merge)) continue;
         attempted.add(merge);
-        if (merge === first.base) { included.add(merge); break; }
         checks += 1;
         try {
-          const proof = await compare(merge, first.base, 1, 1);
+          const proof = await compare(merge, first.base, 1, 1, proofDeadline);
           if (forward(proof) && proof.base === merge) { included.add(merge); break; }
         } catch {
           if (signal.aborted) return invalid('read cancelled');

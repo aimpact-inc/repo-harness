@@ -114,7 +114,6 @@ const distinctNumbers = (values: readonly number[]): number[] => [...new Set(val
 
 const REPO_PATH_PREFIXES = ['src/', 'scripts/', 'assets/', 'agents/'] as const;
 const INLINE_PATH = /(?:^|[\s([{"'`])((?:\.\/)?(?:src|scripts|assets|agents)\/[A-Za-z0-9._/-]+(?:(?::\d+(?:(?:-\d+)|(?:,\d+))?)|(?:#L\d+(?:-L?\d+)?))?)/gu;
-const SCOPE_PATH_TOKEN = /[A-Za-z0-9._*/-]+(?:(?::\d+(?:(?:-\d+)|(?:,\d+))?)|(?:#L\d+(?:-L?\d+)?))?/gu;
 
 function stripCitedSuffix(raw: string): string {
   return raw.trim()
@@ -130,14 +129,6 @@ function normalizeCitedPath(raw: string): string | null {
   if (stripped.includes('*') || stripped.includes('..') || stripped.includes('{') || stripped.includes('}') || stripped.includes('://')) return null;
   const parts = stripped.split('/').filter(Boolean);
   if (parts.length < 2 || parts.some(part => part === '.' || part === '..')) return null;
-  return parts.join('/');
-}
-
-function normalizeDeclaredScopePath(raw: string): string | null {
-  const stripped = stripCitedSuffix(raw);
-  if (stripped === '' || stripped.includes('..') || stripped.includes('{') || stripped.includes('}') || stripped.includes('://')) return null;
-  const parts = stripped.split('/').filter(Boolean);
-  if (parts.length === 0 || parts.some(part => part === '.' || part === '..')) return null;
   return parts.join('/');
 }
 
@@ -352,26 +343,6 @@ export function extractIssueTargetPaths(body: string): string[] {
   walkPositiveIssueMarkdown(body, ({ text, inlines }) => {
     for (const inline of inlines) add(inline);
     for (const match of text.matchAll(INLINE_PATH)) add(match[1]!);
-  });
-  return [...found].sort();
-}
-
-/** Extracts all repo-relative path or root-filename citations (outside exclusions, negative clauses, code blocks, and quotes) for scope admission checks. */
-export function extractIssueScopePaths(body: string): string[] {
-  const found = new Set<string>();
-  const addTokens = (text: string): void => {
-    for (const match of text.matchAll(SCOPE_PATH_TOKEN)) {
-      const normalized = normalizeDeclaredScopePath(match[0]);
-      if (normalized !== null) found.add(normalized);
-    }
-  };
-  walkPositiveIssueMarkdown(body, ({ text, inlines }) => {
-    for (const value of inlines) {
-      const whole = normalizeDeclaredScopePath(value);
-      if (whole !== null) found.add(whole);
-      else addTokens(value);
-    }
-    addTokens(text);
   });
   return [...found].sort();
 }

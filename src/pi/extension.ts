@@ -12,7 +12,6 @@ import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/ma
 import { isMailboxNonSeatSender } from '../core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
-import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../core/workflow/policy-schema';
 import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
@@ -675,8 +674,7 @@ function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly re
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
     if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };
-    // The hook refuses a repository that has only the former marker, so the extension must call it there.
-    return [POLICY_PATH, FORMER_OPT_IN_MARKER_PATH].some(marker => existsSync(join(root, marker)))
+    return existsSync(join(root, POLICY_PATH))
       ? { status: 'opted-in', repoRoot: root }
       : { status: 'inactive', repoRoot: null };
   } catch (error) {

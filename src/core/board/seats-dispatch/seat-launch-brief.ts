@@ -65,12 +65,12 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?:
 const GUIDED_STEPS = [
   '1. Before you edit, read the affected code. List its entry points, its callers and the owner of the rule.',
   '2. Follow one real input to its output. For a bug, do this before you write the fix.',
-  '3. Make the smallest change at the owner of the rule.',
+  '3. Follow the assigned intent and current contract: make the smallest sufficient fix, or complete the authorized replacement or retirement. Do not preserve obsolete compatibility by default.',
   '4. When the issue does not answer a design question, send a boundary question. Do not guess.',
   '5. After three failed fixes for one problem, stop and report the evidence.',
 ].join('\n');
 
-const LEAN_STEPS = 'Read the owning code and trace one real input before editing; make the smallest fix at the rule owner and prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.';
+const LEAN_STEPS = 'Read the owning code and trace one real input before editing; follow the assigned intent and current contract: make the smallest sufficient fix or complete the authorized replacement or retirement, without presumptive compatibility; prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.';
 
 const KEEP_YOURSELF = {
   common_commands: 'The host refuses only common commands for these limits. Keep them yourself.',

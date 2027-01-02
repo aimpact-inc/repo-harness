@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +32,7 @@ import { readArchitectureNativeContext } from '../architecture/architecture-read
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { serveHostTools, toolInput, type HostTool } from './host-tools';
-import { disposeClaudeSessionBounded, openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
+import { disposeClaudeSessionBounded, openRestrictedClaudeSession, restrictedClaudeAvailable, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const STATUS_COMMAND_TIMEOUT_MS = 30_000;
@@ -65,10 +65,12 @@ export class ArchitectureDocsHostError extends Error {
 }
 
 export interface ArchitectureDocsRuntimePort {
+  readonly available?: (runtime: ArchitectureDocsRuntimeId, env: NodeJS.ProcessEnv, home: string) => Promise<boolean>;
   readonly open: (runtime: ArchitectureDocsRuntimeId, options: ClaudeSessionOptions) => Promise<ClaudeSession>;
 }
 
 export const claudeArchitectureDocsRuntime: ArchitectureDocsRuntimePort = {
+  available: (runtime, env, home) => runtime === 'claude' ? restrictedClaudeAvailable(env, home) : Promise.resolve(false),
   async open(runtime, options) {
     if (runtime !== 'claude') throw new ArchitectureDocsHostError('runtime_not_supported');
     return openRestrictedClaudeSession(options);
@@ -372,6 +374,9 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
       let toOrigin: boolean;
       let baseSha: string;
       try {
+        const env=options.env ?? process.env;
+        if(options.runtime.available && !(await options.runtime.available(input.runtime,env,env.HOME ?? env.USERPROFILE ?? homedir()).catch(()=>false)))
+          throw new ArchitectureDocsHostError('runtime_unavailable');
         const head = readHeadSha(input.repository_path);
         if (head === null) throw new ArchitectureDocsHostError('status_unavailable');
         toOrigin = hasOrigin(input.repository_path);
@@ -421,6 +426,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             worktreePath: worktree.worktreePath, runCli });
           session = await options.runtime.open(input.runtime, {
             cwd: worktree.worktreePath,
+            env: options.env,
             launchArgs: architectureDocsClaudeLaunchArgs(),
             excludeUserSettings: false,
             appendSystemPrompt: SYSTEM_PROMPT,

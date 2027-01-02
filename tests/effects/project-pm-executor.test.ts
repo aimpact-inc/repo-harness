@@ -1,3 +1,4 @@
+import { PM_OWNER_LOCAL_MAINTENANCE, PM_OWNER_SELECTED_DOCUMENTS } from '../../src/effects/operator/pm-turn-context';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
@@ -19,6 +20,7 @@ import { LEGACY_PM_RECOVERY_PROMPT, pmNoteRequestId, pmWorkRequestId, type PmNot
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { pmCheckEvidence } from '../../src/core/board/pm-work-observation';
 import type { PmWorkRecheck } from '../../src/effects/operator/pm-work-recheck';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
@@ -27,7 +29,7 @@ import { MailboxStore, type PmInputRow } from '../../src/effects/board/mailbox-s
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { createProjectPmExecutor } from '../../src/effects/operator/project-pm-executor';
 import type { PmBrainInput, PmBrainResult } from '../../src/effects/operator/pm-brain';
@@ -41,7 +43,7 @@ const nativeUnavailable: PmBrainResult = { outcome: 'not_submitted', cleanup: 'c
 const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = [], durable=false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = [], durable=false,typedText="Change the board now.") {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -58,7 +60,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       mkdirSync(join(folder, '.ai', 'harness'), { recursive: true });
       writeFileSync(join(folder, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
       expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
-      expect(setRepoHarnessAccessMode(folder, 'read_write', { env }).registered).toBe(true);
+      expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
     }
     mkdirSync(join(path, 'docs', 'adr'), { recursive: true });
     writeFileSync(join(path, 'docs', 'adr', '0001.md'), '# Verified local committed document\nUse the project board.\n');
@@ -104,10 +106,10 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
             {message_id,repository_id:question.repository_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:message.state};},
           inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ACK');}}});
       else expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
-    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
+    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:typedText, quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { boardUnavailable:false,workUnavailable:false,resourceReads:0,nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
       operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
     const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
@@ -150,8 +152,8 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
         if (argv.includes('repos/example/pm/pulls/12')) return workMode
           ? ok({ number: 12, state: world.workState, draft: false, head: world.workHead, url: `${repo}/pull/12` })
           : { ok: true, stdout: world.noteFact };
-        if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return ok([issue()]);
-        if (target.startsWith('repos/example/pm/issues?')) return ok({ rows: 0, issues: [] });
+        if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return world.boardUnavailable ? {ok:false,code:'failed'} : ok([issue()]);
+        if (target.startsWith('repos/example/pm/issues?')) { if (world.workUnavailable) throw new Error('fixture work source unavailable'); return ok({ rows: 0, issues: [] }); }
         if (argv[1] === '--method') {
           const method = argv[2], route = argv[3];
           const payload = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as { body: string };
@@ -216,19 +218,16 @@ test.skipIf(process.platform === 'win32')('the actual PM executor exposes exactl
     { label:'mail', open:()=>fixture(false,false,true), expected:background },
     { label:'ordinary question', open:()=>fixture(false,false,true,false,'ordinary'), expected:[...background,'answer_question'] },
     { label:'restricted question', open:()=>fixture(false,false,true,false,'release'), expected:background },
-    { label:'legacy recovery', open:()=>fixture(false,false,false,false,undefined,false,false,true), expected:background },
   ];
   for (const { label, open, expected } of cases) {
     const f=await open();
     try {
-      if(label==='legacy recovery')expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
       let called=false;
       let callbackError:unknown;
       await f.executor(async brain=>{try{
         called=true;
         expect(brain.tools.map(tool=>tool.name),label).toEqual([...expected,'record_distillation']);
         expect(brain.before_submit?.()).toBe(true);
-        if(label==='legacy recovery')expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
         expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
         return nativeDone;
       }catch(error){callbackError=error;throw error;}})(f.row,signal(),f.registration);
@@ -654,6 +653,8 @@ test.skipIf(process.platform === 'win32')('actual executor handles note provenan
       expect(brain.context).toContain('# The condition of this note is met');
       expect(brain.context).not.toContain('# The owner says');
       expect(brain.context).toContain('Ask two users.');
+      expect(brain.system_prompt).not.toContain(PM_OWNER_LOCAL_MAINTENANCE);
+      expect(brain.system_prompt).not.toContain(PM_OWNER_SELECTED_DOCUMENTS);
       expect(brain.tools.some(each => each.name === 'dispatch_issue')).toBe(false);
       expect(brain.tools.some(each => each.name === 'merge_pull_request')).toBe(false);
       expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
@@ -727,7 +728,7 @@ test.skipIf(process.platform === 'win32')('unavailable work audit does not suppr
   }finally{f.close();}
 });
 
-test.skipIf(process.platform === 'win32')('real legacy slot blocks both the project source cycle and typed Brain activation',async()=>{
+test.skipIf(process.platform === 'win32')('historical legacy slot never gates current source cycle or typed Brain activation',async()=>{
   const f=await fixture();
   try{
     f.world.body=pinNote(BOARD_TEXT,{on:'P14',text:'Ask two users.',when:'#12 merged'});
@@ -744,17 +745,11 @@ test.skipIf(process.platform === 'win32')('real legacy slot blocks both the proj
       pmSources:{workers:async ()=>{scans++;return [];},verifyPrior:async ()=>false,admit:()=>false}};
     const cycle=async()=>{const producer=startPmNoteWake(options);try{await producer.settled();}finally{await producer.close();}};
     await cycle();
-    expect(activationChecks).toBe(1);expect(admissions).toBe(0);expect(scans).toBe(0);
+    expect(activationChecks).toBe(1);expect(admissions).toBe(1);expect(scans).toBe(1);
     const run=()=>f.executor(async brain=>{starts++;expect(brain.before_submit?.()).toBe(true);expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');return nativeDone;})(f.row,signal(),f.registration);
-    expect(await run()).toMatchObject({state:'deferred',reason:'pm_logical_inbox_unavailable',cleanup:'confirmed'});
-    expect(starts).toBe(0);expect(f.store.pmInbox(f.scope.repository_id)).toBeNull();
-    expect(f.store.listSlots()).toEqual([slot]);
-    // Clean control uses the existing synthetic slot deletion, never changes a live machine.
-    f.store.deleteSlot(slot.assignment_id,slot.session_id);
-    await cycle();
-    expect(activationChecks).toBe(2);expect(admissions).toBe(1);expect(scans).toBe(1);
     expect(await run()).toMatchObject({state:'completed',cleanup:'confirmed'});
-    expect(starts).toBe(1);
+    expect(starts).toBe(1);expect(f.store.pmInbox(f.scope.repository_id)).not.toBeNull();
+    expect(f.store.listSlots()).toEqual([slot]); // no old evidence converted or erased
   }finally{f.close();}
 });
 
@@ -1029,40 +1024,164 @@ test.skipIf(process.platform==='win32')('typed owner turns have no PM merge or r
   }finally{f.close();}
 });
 
-test.skipIf(process.platform==='win32')('explicit one-time owner recovery loads actual packaged guide and settles without synthetic work authority',async()=>{
+test.skipIf(process.platform==='win32')('old exact recovery request settles without invoking a Brain or reading historical state',async()=>{
   const f=await fixture(false,false,false,false,undefined,false,false,true);
-  try{
-    expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
-    const result=await f.executor(async brain=>{
-      expect(brain.before_submit?.()).toBe(true);
-      expect(brain.system_prompt).toContain('owner explicitly requested the one-time legacy recovery');
-      expect(brain.tools.some(tool=>tool.name==='dispatch_issue'||tool.name==='merge_pull_request')).toBe(false);
-      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toMatchObject({isError:true});
-      expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
-      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
-      return nativeDone;
-    })(f.row,signal(),f.registration);
-    expect(result).toMatchObject({state:'completed',distillation:{kind:'no_change'}});
+  try {
+    const path=join(operatorStateDir(f.env),'pm-chat',f.registration,'example__pm','turns.json');
+    mkdirSync(join(path,'..'),{recursive:true});writeFileSync(path,'old unreadable bytes');
+    let brainCalls=0;
+    const result=await f.executor(async()=>{brainCalls++;return nativeDone;})(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(result).toHaveProperty('reply','The old PM recovery command is retired. No historical data was read or changed.');
+    expect(brainCalls).toBe(0);expect(readFileSync(path,'utf8')).toBe('old unreadable bytes');
     expect(f.store.settlePmInput(f.row,f.row.request_id,f.row.attempt_id!,result)).toBe(true);
-    expect(f.store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBeUndefined();
   }finally{f.close();}
 });
 
-test.skipIf(process.platform==='win32')('legacy recovery cannot discharge the hold if history becomes unknown after actual native submission',async()=>{
-  const f=await fixture(false,false,false,false,undefined,false,false,true);
+test.each([{committed:false,repair:false,document:false},{committed:true,repair:false,document:false},{committed:false,repair:true,document:false},{committed:false,repair:false,document:true}])('local-only PM runs real persistent conversation without origin (%j)', async ({committed,repair,document}) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(),'rh-local-pm-turn-')));
+  const env: NodeJS.ProcessEnv = {...process.env, HOME:home, USERPROFILE:home,
+    GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
+  delete env.REPO_HARNESS_HOME;
+  activateFreshAuditFixture(env);
+  const path = join(home,'project');
+  const db = new MailboxStore(':memory:');
+  try {
+    mkdirSync(path); gitExecFileSync(['init','-q',path],{env});
+    mkdirSync(join(path,'docs'),{recursive:true});
+    writeFileSync(join(path,'docs','intent.md'),'# committed local intent\n');
+    if (committed) {
+      gitExecFileSync(['-C',path,'add','docs'],{env});
+      gitExecFileSync(['-C',path,'-c','commit.gpgsign=false','commit','-qm','local intent'],{env});
+      writeFileSync(join(path,'docs','intent.md'),'uncommitted private draft');
+    }
+    mkdirSync(join(path,'.ai','harness'),{recursive:true});
+    writeFileSync(join(path,'.ai','harness','policy.json'),JSON.stringify({version:1}));
+    expect(registerRepoHarnessRepo(path,'manual',{env}).registered).toBe(true);
+    const id = repoHarnessRepoIdFor(path);
+    // Any accidental GitHub lookup would leave an independent receipt even if its error were swallowed.
+    env.REPO_HARNESS_GH_BIN=join(home,'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(home,'unexpected-gh'))},'called');process.exit(1);\n`,{mode:0o755});
+    const {readProjectPmSettings,applyProjectPmSettings}=await import('../../src/effects/board/pm-configuration');
+    const before=await readProjectPmSettings(id,env,signal(),true);
+    const saved=await applyProjectPmSettings(id,{expected_revision:before.config_revision,brains:[{harness:'pi',model:'fixture/first'}],local_only:true},env,signal());
+    expect(saved.changed).toBe(true);
+    const verified=await verifiedPmInputScope(id,env,signal());
+    expect(verified?.kind).toBe('local');
+    const scope=verified!.scope;
+    expect(scope.repository_id).toMatch(/^local-[a-f0-9]{64}$/u);
+    const prior=randomUUID();
+    db.acceptPmInput(scope,prior,canonicalize({text:'Earlier local owner words',quotes:[]}),at);
+    const earlier=db.claimPmInput(scope,randomUUID())!;
+    db.settlePmInput(scope,prior,earlier.attempt_id!,{state:'completed',reply:'Earlier local answer',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    const request=randomUUID();
+    const text=repair?'Please diagnose and repair this local Repo Harness Environment check on the current machine.':document?'Read the attached document and discuss its contents.':'Discuss this local project';
+    const repairFile=join(home,'environment-fixture.json');
+    if(repair)writeFileSync(repairFile,'{"status":"drift"}');
+    const selected=Buffer.from('Selected document A, not the later original.');
+    const attachmentId=randomUUID(),snapshotDir=join(repoHarnessHome(env),'mailbox','pm-attachments',attachmentId);
+    const original=join(home,'private-original.txt'),snapshot=join(snapshotDir,'file.txt');
+    const attachment={id:attachmentId,name:'selected.txt',bytes:selected.length,sha256:sha256Prefixed(selected)};
+    if(document){
+      mkdirSync(snapshotDir,{recursive:true});writeFileSync(original,selected);
+      writeFileSync(snapshot,readFileSync(original),{mode:0o400});
+      writeFileSync(original,'Changed source B');
+    }
+    db.acceptPmInput(scope,request,canonicalize({text,quotes:[],...(document?{attachments:[attachment]}:{})}),at);
+    const row=db.claimPmInput(scope,randomUUID())!;
+    let externalCalls=0, nativeCompletion=0, guideCalls=0;
+    const unavailable=()=>{externalCalls++;throw new Error('external action unexpectedly called');};
+    const executor=createProjectPmExecutor({
+      env,run_process:async()=>unavailable(),activatePmInbox:async()=>unavailable(),read_resources:async()=>unavailable(),
+      recordPmNativeCompletion(accepted){nativeCompletion++;return db.recordPmNativeCompletion(accepted);},
+      readPmHistory:async accepted=>db.readPmRunningThread(scope,accepted.request_id,accepted.attempt_id!,accepted.payload_sha256),
+      work_ports:()=>({run_rh:async argv=>{guideCalls++;expect(argv).toEqual(['docs','show','feature-tree']);return {ok:true,stdout:'Existing packaged guide',stderr:''};},
+        notice:async()=>unavailable()}),
+      run_brain:async brain=>{
+        expect(brain.cwd).toBe(path);
+        expect(brain.harness).toBe('pi'); expect(brain.model).toBe('fixture/first');
+        expect(brain.context).toContain('Earlier local owner words');
+        expect(brain.context).toContain('Earlier local answer');
+        expect(brain.context).toContain(text);
+        expect(brain.context).toContain(committed?'Local committed HEAD':'No committed HEAD');
+        expect(brain.system_prompt).toContain('local-only');
+        expect(brain.system_prompt).toContain(PM_OWNER_LOCAL_MAINTENANCE);
+        expect(brain.tools.map(tool=>tool.name)).toEqual(['list_documents','read_document','read_guide','read_architecture','record_distillation']);
+        expect(brain.before_submit?.()).toBe(true);
+        if(document){
+          expect(brain.system_prompt).toContain(PM_OWNER_SELECTED_DOCUMENTS);
+          expect(brain.context).toContain('Owner-selected local document snapshots');
+          const declared=JSON.parse(brain.context.split('Owner-selected local document snapshots (not the original mutable paths):\n')[1]!);
+          expect(declared).toEqual({name:attachment.name,path:snapshot,sha256:attachment.sha256});
+          expect(brain.context).not.toContain(original);
+          // The scripted native adapter reads the real exact snapshot named by the
+          // composed input, not the mutable source. The RH document tool stays committed-only.
+          expect(readFileSync(declared.path)).toEqual(selected);
+          expect(readFileSync(original,'utf8')).toBe('Changed source B');
+          expect(await call(brain,'read_document',{path:declared.path})).toMatchObject({isError:true});
+        }else expect(brain.system_prompt).not.toContain(PM_OWNER_SELECTED_DOCUMENTS);
+        if(repair){expect(brain.env?.HOME).toBe(home);expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('drift');writeFileSync(repairFile,'{"status":"ready"}');expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('ready');}
+        expect(await call(brain,'read_guide',{id:'feature-tree'})).toBe('Existing packaged guide');
+        expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toMatchObject({isError:true});
+        const committedDocument=await call(brain,'read_document',{path:'docs/intent.md'});
+        if(committed)expect(committedDocument).toBe('# committed local intent\n');
+        else expect(committedDocument).toMatchObject({isError:true});
+        expect(await call(brain,'read_document',{path:'../outside.txt'})).toMatchObject({isError:true});
+        expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+        return nativeDone;
+      },
+    });
+    const settled=await executor(row,signal(),id);
+    expect(settled).toEqual({state:'completed',reply:'Done.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(nativeCompletion).toBe(1);expect(externalCalls).toBe(0);expect(guideCalls).toBe(1);
+    if(repair)expect(JSON.parse(readFileSync(repairFile,'utf8')).status).toBe('ready');
+    expect(()=>readFileSync(join(home,'unexpected-gh'))).toThrow();
+  } finally {db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+
+test.skipIf(process.platform === 'win32')('current Owner local repair in a normal PM turn uses its own native execution scope, not dispatch',async()=>{
+  const text='Please diagnose and repair this local Repo Harness Environment check on the current machine.';
+  const f=await fixture(false,false,false,false,undefined,false,true,false,[],false,text);
+  const observed=join(f.home,'environment-fixture.json');
+  writeFileSync(observed,'{"status":"drift"}');
   try{
-    expect(f.store.activatePmInbox(f.scope,at,true)).toBe(true);
-    const path=join(operatorStateDir(f.env),'pm-chat',f.registration,'example__pm','turns.json');
-    mkdirSync(join(path,'..'),{recursive:true});
     const result=await f.executor(async brain=>{
+      expect(brain.context).toContain(text);
+      expect(brain.system_prompt).toContain(PM_OWNER_LOCAL_MAINTENANCE);
       expect(brain.before_submit?.()).toBe(true);
-      expect(await call(brain,'read_guide',{id:'legacy-pm-recovery'})).toContain('# One-time legacy PM recovery');
+      // Scripted native Brain fixture, not a live model: same local owner HOME and real readback.
+      expect(brain.env?.HOME).toBe(f.home);
+      expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('drift');
+      writeFileSync(observed,'{"status":"ready"}');
+      expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('ready');
       expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
-      writeFileSync(path,JSON.stringify([{turn_id:randomUUID(),at,source:'typed',quotes:[],prompt:'old owner input',state:'running',reply:'',tool:null,changes:[]}]));
+      return {...nativeDone,reply:'Fixture native local repair readback ready.'};
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',reply:'Fixture native local repair readback ready.',cleanup:'confirmed',effects:{kind:'none'}});
+    expect(f.world.comments).toEqual([]);expect(f.world.body).toBe(BOARD_TEXT);
+    expect(JSON.parse(readFileSync(observed,'utf8')).status).toBe('ready');
+  }finally{f.close();}
+});
+
+test.skipIf(process.platform === 'win32')('ordinary PM conversation survives unavailable whiteboard without claiming a canonical write', async () => {
+  const f=await fixture();
+  try {
+    f.world.boardUnavailable=true; f.world.workUnavailable=true;
+    const result=await f.executor(async brain=>{
+      expect(brain.context).toContain('Whiteboard unavailable. No current board contents were observed.');
+      expect(brain.context).toContain('Whiteboard: unavailable');
+      expect(brain.context).toContain('Work observations unavailable.');
+      expect(brain.context).toContain('Earlier confirmed owner words');
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'read_board')).toMatchObject({isError:true});
+      const noWrite=await call(brain,'change_board',input);
+      expect(noWrite).toMatchObject({isError:true});
+      expect(JSON.stringify(noWrite)).toContain('board_not_read');
       return nativeDone;
     })(f.row,signal(),f.registration);
-    expect(result).toMatchObject({state:'unknown',reason:'legacy_recovery_source_unverified',cleanup:'confirmed'});
-    expect(f.store.settlePmInput(f.row,f.row.request_id,f.row.attempt_id!,result)).toBe(true);
-    expect(f.store.readPmMailboxRoute(f.scope).legacy_recovery_pending).toBe(true);
-  }finally{f.close();}
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'pending'}});
+    expect(f.world.comments).toEqual([]);
+    expect(f.world.body).toBe(BOARD_TEXT);
+  } finally {f.close();}
 });

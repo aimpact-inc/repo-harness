@@ -12,11 +12,10 @@ import { EFFORT_LEVELS, AGY_HELIUM_XHIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MA
 import {
   isRetiredGeminiPiModel,
   isRetiredGeminiPiProvider,
-  migrateStoredSeats,
   isHistoricalControlSeat,
   requireCurrentRoute,
   RETIRED_SECTION_KEYS,
-  SeatsConfigMigrationBlockedError,
+  RETIRED_ROUTING_KEYS,
   SeatsConfigMigrationRequiredError,
 } from './seats-dispatch/seats-settings-migration';
 import { workerSeatId } from './worker-seat-id';
@@ -40,7 +39,7 @@ export const isCurrentSeatId = (id: string): id is CurrentSeatId => isCurrentRol
 /** Retired role IDs remain readable in historical configuration, but cannot launch. The fallback launches as gatekeeper. */
 export const LAUNCH_ROLE_SEAT_IDS = ['gatekeeper','gatekeeper-light','reviewer'] as const;
 export type LaunchSeatId = typeof LAUNCH_ROLE_SEAT_IDS[number] | WorkerSeatId;
-export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead. Obsolete installations require clean reinstall.';
 export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched. Use the configured project PM to coordinate independent judgment.';
 /** The seats that may be null in the section. */
 export type OptionalSeatId = 'gatekeeper-fallback' | 'council';
@@ -310,15 +309,6 @@ export function defaultSeatsConfig(preset: 'native' | 'magpie' = 'native'): Seat
  */
 export const DEFAULT_SEATS_CONFIG: SeatsConfigV1 = defaultSeatsConfig('native');
 
-/** The routing keys that came after the first stored sections (#2630, #2633, #2769, #3366): `rh update` adds each with its default. */
-export const INTRODUCED_ROUTING_DEFAULTS = Object.freeze({
-  codex_credit_mode: DEFAULT_SEATS_CONFIG.routing.codex_credit_mode,
-  codex_credit_floor: DEFAULT_SEATS_CONFIG.routing.codex_credit_floor,
-  claude_hyper_at_or_above_remaining: DEFAULT_SEATS_CONFIG.routing.claude_hyper_at_or_above_remaining,
-  exhausted_at_or_above_used: DEFAULT_SEATS_CONFIG.routing.exhausted_at_or_above_used,
-  unavailable_pi_providers: DEFAULT_SEATS_CONFIG.routing.unavailable_pi_providers,
-}) satisfies Partial<SeatRoutingV1>;
-
 /** One pane runtime as the seat form may offer it. */
 export interface SeatRuntimeRangeV1 {
   readonly id: SeatRuntime;
@@ -490,6 +480,11 @@ export function seatModelShapeValid(runtime: SeatRuntime, model: unknown, forEdi
     : TOKEN.test(model));
 }
 
+/** Historical base-only Pi routes. Explicit Owner overrides retain their own route contract. */
+function isRetiredBasePiRoute(model: string): boolean {
+  return model === 'gemini-app/gemini-neon' || model.startsWith('magpie/google/');
+}
+
 function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false): SeatConfigV1 {
   const at = (name: string | null): never => invalid(code, seatConfigField(id, name ?? undefined));
   // A helper refusal carries no field, so each call names the field it decodes.
@@ -499,6 +494,10 @@ function decodeSeat(id: SeatId, value: unknown, code: string, forEditing = false
     : isWorkerSeat(id) && isWorkerHarness(record.harness) ? record.harness : at('harness');
   if (!SEAT_RUNTIMES.includes(record.runtime as SeatRuntime)) at('runtime');
   const runtime = record.runtime as SeatRuntime;
+  if (code === 'seats_config_invalid' && runtime === 'pi' && typeof record.model === 'string' && isRetiredBasePiRoute(record.model))
+    throw new SeatsConfigMigrationRequiredError(seatConfigField(id, 'model'), 'the base Pi route is retired');
+  if (typeof record.model === 'string' && (runtime === 'pi' || (runtime === 'codex' && isRetiredSeatModel(record.model))))
+    requireCurrentRoute(record.model, seatConfigField(id, 'model'));
   const advisor = record.advisor_model === undefined ? null : field('advisor_model', () => nullableToken(record.advisor_model, code));
   if (advisor !== null && runtime !== 'agy' && (runtime !== 'claude' || !Object.hasOwn(MODEL_FAMILY_LABELS, advisor))) at('advisor_model');
   const tools = field('tools', () => ascending(record.tools, isTool, code));
@@ -561,6 +560,8 @@ function decodeRouting(value: unknown, code: string, workers: Readonly<Record<st
   const exhaustedAtOrAboveUsed = typeof record.exhausted_at_or_above_used === 'number' && Number.isFinite(record.exhausted_at_or_above_used)
     && record.exhausted_at_or_above_used >= EXHAUSTED_AT_OR_ABOVE_USED_RANGE.min
     && record.exhausted_at_or_above_used <= EXHAUSTED_AT_OR_ABOVE_USED_RANGE.max ? record.exhausted_at_or_above_used : invalid(code);
+  if (Array.isArray(record.unavailable_pi_providers)) for (const provider of record.unavailable_pi_providers)
+    if (isRetiredGeminiPiProvider(provider)) throw new SeatsConfigMigrationRequiredError('seats.routing.unavailable_pi_providers');
   const routes = Object.fromEntries(ROUTING_CLASSES.map(task => [task, decodeRoute(record[task], workers, code, `seats.routing.${task}`)])) as Pick<SeatRoutingV1, RoutingClass>;
   return { ...routes, claude_saving_below_remaining: percent(record.claude_saving_below_remaining),
     claude_hyper_at_or_above_remaining: percent(record.claude_hyper_at_or_above_remaining),
@@ -601,22 +602,90 @@ export function retiredSeatModelField(seats: SeatsConfigV1): string | null {
   return null;
 }
 
+/** Candidate for explicit retirement only, never a normal-read result. This keeps the diagnostic and
+ * installer on the same repairability contract; unrelated invalid current settings remain invalid. */
+export function retiredSeatsReset(stored: Record<string, unknown>): { kind: 'flat' } | { kind: 'current'; section: Record<string, unknown> } | null {
+  const strip = (value: Record<string, unknown>, remove: (key: string) => boolean) => Object.fromEntries(Object.entries(value).filter(([key]) => !remove(key)));
+  const retiredSection = (key: string) => isHistoricalControlSeat(key) || RETIRED_SECTION_KEYS.includes(key) || key === 'pi_sub_agent_models';
+  const retiredRoute = (seat: unknown): boolean => isRecord(seat) && typeof seat.model === 'string'
+    && ((seat.runtime === 'codex' && isRetiredSeatModel(seat.model)) || (seat.runtime === 'pi' && (isRetiredSeatModel(seat.model) || isRetiredGeminiPiProvider(seat.model) || isRetiredBasePiRoute(seat.model))));
+  const stripFleet = (value: unknown) => isRecord(value) ? strip(value, key => key === 'fleet') : value;
+  const keys = Object.keys(stored);
+  const oldRouting = isRecord(stored.routing) && Object.keys(stored.routing).some(key => RETIRED_ROUTING_KEYS.includes(key));
+  const flat = !Object.hasOwn(stored, 'workers') && (keys.some(key => RETIRED_SECTION_KEYS.includes(key)) || oldRouting)
+    && keys.every(key => retiredSection(key) || isCurrentRoleSeatId(key) || key === 'routing');
+  const cleaned = strip(stored, retiredSection);
+  for (const key of CURRENT_ROLE_SEAT_IDS) if (Object.hasOwn(cleaned, key))
+    cleaned[key] = retiredRoute(cleaned[key]) ? DEFAULT_SEATS_CONFIG[key] : stripFleet(cleaned[key]);
+  const removed = new Set<string>();
+  if (isRecord(cleaned.workers)) cleaned.workers = Object.fromEntries(Object.entries(cleaned.workers).flatMap(([id, seat]) => {
+    if (retiredRoute(seat)) { removed.add(id); return []; }
+    return [[id, stripFleet(seat)]];
+  }));
+  if (isRecord(cleaned.routing)) {
+    const routing = strip(cleaned.routing, key => RETIRED_ROUTING_KEYS.includes(key));
+    for (const key of ROUTING_CLASSES) if (Array.isArray(routing[key])) routing[key] = routing[key].filter(entry => !isRecord(entry) || typeof entry.seat !== 'string' || !removed.has(entry.seat));
+    if (Array.isArray(routing.unavailable_pi_providers)) routing.unavailable_pi_providers = routing.unavailable_pi_providers.filter(value => !isRetiredGeminiPiProvider(value));
+    cleaned.routing = routing;
+  }
+  // Diagnostic-only probe: documented older layouts lack later fields. Never replace an
+  // explicit current value, or write the probe. Clean reinstall archives the old-only section.
+  const laterRoles = ['gatekeeper-light', 'gatekeeper-fallback'] as const;
+  const laterRouting = ['claude_saving_below_remaining', 'claude_hyper_at_or_above_remaining', 'codex_credit_mode', 'codex_credit_floor', 'exhausted_at_or_above_used', 'unavailable_pi_providers'] as const;
+  const oldCompleteCore = ['gatekeeper','reviewer','workers','routing'].every(key => Object.hasOwn(cleaned,key));
+  const missingLater = oldCompleteCore && (laterRoles.some(key => !Object.hasOwn(cleaned,key)) ||
+    (isRecord(cleaned.routing) && laterRouting.some(key => !Object.hasOwn(cleaned.routing as object,key))));
+  if (flat || oldRouting || missingLater) {
+    const probe = { ...cleaned };
+    let missing = flat;
+    for (const key of flat ? CURRENT_ROLE_SEAT_IDS : laterRoles) if (!Object.hasOwn(probe,key)) { probe[key]=DEFAULT_SEATS_CONFIG[key]; missing=true; }
+    if (flat && !Object.hasOwn(probe,'workers')) probe.workers={};
+    if (flat && !Object.hasOwn(probe,'routing')) probe.routing={...DEFAULT_SEATS_CONFIG.routing};
+    else if (isRecord(probe.routing)) {
+      const routing={...probe.routing};
+      for (const key of flat || oldRouting ? ROUTING_KEYS : laterRouting) if (!Object.hasOwn(routing,key)) {
+        routing[key]=DEFAULT_SEATS_CONFIG.routing[key]; missing=true;
+      }
+      if (isRecord(stored.routing) && ['important_deep','simple_deep','important_fast','simple_fast'].some(key=>Object.hasOwn(stored.routing as object,key))
+          && Array.isArray(routing.frontend) && routing.frontend.length>0 && routing.frontend.every(entry=>typeof entry==='string' && /^worker(?:-[a-z0-9-]+)?$/u.test(entry))) {
+        routing.frontend=[]; missing=true;
+      }
+      probe.routing=routing;
+    }
+    if (missing) {
+      decodeSeatsRecord(probe, 'seats_config_invalid', false);
+      return {kind:'flat'};
+    }
+  }
+  return JSON.stringify(cleaned) === JSON.stringify(stored) ? null : { kind: 'current', section: cleaned };
+}
+
 /** The stored section defaults when absent. Only config editing may display blocked Pi routes. */
 export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
   const stored = object(value, [...SECTION_KEYS, ...RETIRED_SECTION_KEYS], code, []);
-  let section: Record<string, unknown>;
+  const active = Object.fromEntries(Object.entries(stored).filter(([id]) => !isHistoricalControlSeat(id)));
+  const routing = active.routing;
+  const workers = active.workers;
   try {
-    ({ section } = migrateStoredSeats(stored, {}, DEFAULT_SEATS_CONFIG, requireCurrentRoute));
+    if (Object.keys(active).some(id => RETIRED_SECTION_KEYS.includes(id) || id === 'pi_sub_agent_models')
+        || (isRecord(routing) && Object.keys(routing).some(key => RETIRED_ROUTING_KEYS.includes(key)))
+        || Object.values(active).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet'))
+        || (isRecord(workers) && Object.values(workers).some(seat => isRecord(seat) && Object.hasOwn(seat, 'fleet')))) throw new SeatsConfigMigrationRequiredError();
+    return decodeSeatsRecord(stored, code, forEditing);
   } catch (error) {
-    if (error instanceof SeatsConfigMigrationBlockedError) throw new SeatsConfigMigrationRequiredError();
-    if (error instanceof Error && error.message.startsWith(`${code}: `)) invalid(code, error.message.slice(code.length + 2));
+    if (!(error instanceof SeatsConfigMigrationRequiredError) && !(error instanceof SeatsDecodeError)) throw error;
+    const reset = retiredSeatsReset(stored);
+    if (!(error instanceof SeatsConfigMigrationRequiredError)) {
+      if (reset?.kind === 'flat') throw new SeatsConfigMigrationRequiredError();
+      throw error;
+    }
+    // A mixed current/obsolete section may still fail current validation after removing known
+    // obsolete members. Report that error, not an unfulfillable clean-reinstall suggestion.
+    if (reset?.kind === 'current') decodeSeatsRecord(reset.section, code, false);
     throw error;
   }
-  const seats = decodeSeatsRecord(section, code, forEditing);
-  if (section !== stored) throw new SeatsConfigMigrationRequiredError();
-  return seats;
 }
 
 function decodeAgyModels(value: unknown, code: string): readonly AgyCatalogModel[] {

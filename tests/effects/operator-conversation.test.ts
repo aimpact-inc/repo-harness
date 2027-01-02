@@ -20,7 +20,7 @@ import { createOperatorConversationRoute } from '../../src/effects/operator/conv
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { OPERATOR_WRITE_BODY_MAX_BYTES, OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import * as herdr from '../../src/effects/terminal/herdr-core';
-import { codeShellLabels, RH_LABEL, type HcLabels } from '../../src/effects/terminal/herdr-labels';
+import { codeShellLabels, codeToolShellLabels, RH_LABEL, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 
 const repo = 'repo_aa00112233445566';
 const other = 'repo_bb00112233445566';
@@ -55,19 +55,21 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
-function fixture(maxConcurrency = 2, timeoutMs = 3000) {
+function fixture(maxConcurrency = 2, timeoutMs = 3000, fixtureTools=false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'd1-operator-')));
   const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  if(fixtureTools){const bin=join(home,'bin');mkdirSync(bin);for(const name of ['node','npm'])writeFileSync(join(bin,name),'#!/bin/sh\nexit 0\n',{mode:0o700});env.PATH=bin;}
   activateFreshAuditFixture(env);
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
-    registration: { root, generation: 'one', writable: false } as ReturnType<ConversationPorts['registration']>,
-    targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
+    registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
+    targets: [target], keyReads: 0, preparations: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
     /** The live shells of hc, with the labels and the directory of each. */
-    shells: new Map<string, { labels: HcLabels; cwd: string }>(),
+    shells: new Map<string, { labels: HcLabels; cwd: string; state?: 'live'|'finished' }>(),
+    endedShells:new Set<string>(),
     focus: [] as (readonly string[])[],
     /** Newest first, as the service returns them. */
     reports: [] as { message_id: string; thread_id: string; created_at: string }[],
@@ -75,6 +77,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
   const ports: ConversationPorts = {
     registration: (_, id) => id === repo || id === other ? state.registration : null,
     supervisorKey: () => { state.keyReads++; return supervisor; },
+    prepareSupervisor: async () => { state.preparations++; },
     request: async (_, auth, request) => {
       state.calls.push({ key: auth, request });
       switch (request.op) {
@@ -106,10 +109,11 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     },
     terminal: async address => {
       state.terminalReads++;
+      if(state.endedShells.has(address))throw new herdr.HerdrCoreError('hc','failed',3,'not_found');
       const shell = state.shells.get(address);
       if (shell) {
-        return { address, name: null, state: 'live', labels: shell.labels, turn: 0, pid: 70, reason: null, status: null,
-          foreground: { pid: 70, name: 'zsh', argv: ['/bin/zsh'], cwd: shell.cwd } };
+        return { address, name: null, state: shell.state ?? 'live', labels: shell.labels, turn: 0, pid: shell.state === 'finished' ? null : 70, reason: null, status: null,
+          foreground: shell.state === 'finished' ? null : { pid: 70, name: 'zsh', argv: ['/bin/zsh'], cwd: shell.cwd } };
       }
       return { address, name: null, state: 'live', labels: {
         [RH_LABEL.seat]: 'orchestrator', [RH_LABEL.repository]: target.seat.repository_id,
@@ -117,15 +121,16 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       reason: null, status: { state: 'working', app: 'claude-code' } };
     },
     app: args => { state.focus.push(args); return { terminal: target.hc_address }; },
-    listShells: async labels => [...state.shells].filter(([, shell]) => Object.entries(labels).every(([k, v]) => shell.labels[k] === v))
-      .map(([address]) => ({ address, name: null, state: 'live' as const, agent: 'zsh' })),
+    listShells: async (labels, options) => [...state.shells].filter(([, shell]) => Object.entries(labels).every(([k, v]) => shell.labels[k] === v) && (shell.state !== 'finished' || options?.all === true))
+      .map(([address, shell]) => ({ address, name: null, state: shell.state ?? 'live', agent: 'zsh' })),
     openShell: async input => {
       const address = `t${90 + state.shells.size}`;
       state.shells.set(address, input);
       return { address, name: null, state: 'live' };
     },
     // hc removes a shell when it ends, and its kill then finds no terminal.
-    endShell: async address => { state.shells.delete(address); throw new herdr.HerdrCoreError('hc', 'failed', 3, 'not_found'); },
+    endShell: async address => { state.shells.delete(address); state.endedShells.add(address); throw new herdr.HerdrCoreError('hc', 'failed', 3, 'not_found'); },
+    dismissShell: async address => { state.shells.delete(address); state.endedShells.add(address); return address; },
   };
   const route = createOperatorConversationRoute({ env, token, ports, max_concurrency: maxConcurrency, timeout_ms: timeoutMs });
   cleanup.push(async () => { await route.close(); rmSync(home, { recursive: true, force: true }); });
@@ -178,7 +183,15 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   env[SEAT_ENV] = 'worker-opus-high';
   expect((await post('read', openRead)).status).toBe(403);
   expect(state.keyReads).toBe(0);
+  expect(state.preparations).toBe(0);
   expect(state.calls).toEqual([]);
+});
+
+test.each(['grant_conversation','conversation_roster','conversation_reports'] as const)('an offline Supervisor at %s is a service failure, not a revoked grant', async op => {
+  const { ports, post } = fixture();
+  const original=ports.request;
+  Object.assign(ports, { request: async (...args: Parameters<typeof original>) => args[2].op===op ? ({ ok: false, error: 'mailbox_daemon_unavailable' }) : original(...args) });
+  expect(await post('read', openRead)).toMatchObject({ status: 503, data: { error: { code: 'conversation_unavailable' } } });
 });
 
 test('the authenticated read projects only the pinned log and visible pane and holds one private grant', async () => {
@@ -983,7 +996,7 @@ test('a native observer follows only the displayed worker instance while its exa
   expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
   expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
   expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
-  expect((await post('observe', { ...request, interactive: true })).status).toBe(403);
+  expect((await post('observe', { ...request, interactive: true })).data).toEqual({ address: 't5' });
   expect((await post('observe', request)).data).toEqual({ address: 't5' });
   const terminal = {
     address: 't5', state: 'live', turn: 1, pid: 33,
@@ -1006,16 +1019,16 @@ test('a native observer follows only the displayed worker instance while its exa
   expect(state.focus).toHaveLength(0);
 });
 
-test('interactive approval requires the displayed instance and ends on access downgrade', async () => {
+test('interactive approval requires the displayed instance and ends on unregister', async () => {
   const { state, ports, post, display } = fixture();
-  state.registration = { ...state.registration!, writable: true };
+
   const binding = await display();
   const { orchestrator } = decodeOperatorConversation((await post('read', refreshRead)).data);
   const input = { ...selected, binding, thread_id: orchestrator!.thread_id, interactive: true,
     proof: { core: 'local', created_ms: 45, terminal: await ports.terminal('t7k') } };
   expect((await post('observe', input)).data).toEqual({ expires_at: expect.any(Number), interactive: true });
   expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);
-  state.registration = { ...state.registration!, writable: false };
+  state.registration = null;
   expect((await post('observe', input)).status).toBe(403);
 });
 
@@ -1024,12 +1037,7 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   state.targets = [];
   const open = () => post('shell-open', { ...selected, request_id: randomUUID() });
   expect((await open()).status).toBe(403);
-  await post('read', openRead);
-  expect((await open()).data.error.code).toBe('repository_read_only');
-  expect(state.shells.size).toBe(0);
-  await post('close');
 
-  state.registration = { ...state.registration!, writable: true };
   // The shell of another checkout.
   state.shells.set('t80', { labels: codeShellLabels(other), cwd: '/' });
   await post('read', openRead);
@@ -1066,14 +1074,64 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   expect(JSON.stringify(audit())).not.toContain(address);
 });
 
+test.skipIf(process.platform==='win32')('tool launch uses fixed argv, rejects arbitrary command strings and X detach leaves the independent terminal',async()=>{
+  const {state,post}=fixture(2,3000,true);
+  state.targets=[];
+  const open=(tool_action:string)=>post('shell-open',{...selected,tool_action,request_id:randomUUID()});
+  expect((await open('install_cf')).status).toBe(403);
+  await post('read',openRead);
+  expect((await open('rm -rf /')).status).toBe(400);
+  expect(state.shells.size).toBe(0);
+  const launched=await open('install_cf');
+  expect(launched.status).toBe(200);
+  expect([...state.shells.values()][0]).toMatchObject({cwd:expect.stringMatching(/d1-operator-/),argv:[expect.stringMatching(/[/\\]bin[/\\]npm$/u),'install','--global','cf@latest']});
+  await post('close');
+  expect(state.shells.size).toBe(1);
+});
+
+test('shell close needs fresh exact ended/gone readback; a live ACK is not success and cannot be replayed',async()=>{
+  const {state,ports,post}=fixture();
+  state.targets=[];
+  state.shells.set('t90',{labels:codeShellLabels(repo),cwd:state.registration!.root});
+  const {shells}=decodeOperatorConversation((await post('read',openRead)).data);
+  const terminal=ports.terminal;
+  let kills=0,reads=0;
+  Object.assign(ports,{
+    terminal:async(...args:Parameters<ConversationPorts['terminal']>)=>{reads++;return terminal(...args);},
+    endShell:async(address:string)=>{kills++;return {...await terminal(address),state:'finished' as const};},
+  });
+  const input={...selected,binding:shells[0]!.binding,request_id:randomUUID()};
+  const stopped=await post('shell-end',input);
+  expect(stopped.status).toBe(409);expect(stopped.data.error.code).toBe('reconcile_required');
+  expect(kills).toBe(1);expect(reads).toBe(2);expect(state.shells.has('t90')).toBe(true);
+  expect((await post('shell-end',input)).data.error.code).toBe('reconcile_required');
+  expect(kills).toBe(1);
+});
+test('shell close succeeds after post-stop native finished readback even when kill ACK is lost',async()=>{
+  const {state,ports,post}=fixture();
+  state.targets=[];
+  state.shells.set('t90',{labels:codeShellLabels(repo),cwd:state.registration!.root});
+  const {shells}=decodeOperatorConversation((await post('read',openRead)).data);
+  const terminal=ports.terminal;let finished=false,kills=0;
+  Object.assign(ports,{
+    terminal:async(address:string)=>{const result=await terminal(address);return finished?{...result,state:'finished' as const}:result;},
+    endShell:async()=>{kills++;finished=true;throw new Error('lost native receipt');},
+  });
+  const input={...selected,binding:shells[0]!.binding,request_id:randomUUID()};
+  expect((await post('shell-end',input)).data).toEqual({status:'ended'});
+  expect(kills).toBe(1);
+  expect((await post('shell-end',input)).data).toEqual({status:'ended'});
+  expect(kills).toBe(1);
+});
+
 
 for (const operation of ['shell-open', 'shell-end'] as const) {
-  for (const change of ['dismiss', 'switch', 'registration', 'read-only'] as const) {
+  for (const change of ['dismiss', 'switch', 'registration', 'unregister'] as const) {
     test(`${operation} refuses a late proof after ${change}`, async () => {
       const { state, ports, post } = fixture();
       state.targets = [];
-      state.registration = { ...state.registration!, writable: true };
-      state.shells.set('t90', { labels: codeShellLabels(repo), cwd: state.registration.root });
+
+      state.shells.set('t90', { labels: codeShellLabels(repo), cwd: state.registration!.root });
       const { shells } = decodeOperatorConversation((await post('read', openRead)).data);
       const started = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
@@ -1113,7 +1171,7 @@ for (const operation of ['shell-open', 'shell-end'] as const) {
         if (change === 'dismiss') expect((await post('close')).status).toBe(200);
         if (change === 'switch') expect((await post('read', { ...openRead, repository_id: other })).status).toBe(200);
         if (change === 'registration') state.registration = { ...state.registration!, generation: 'replacement' };
-        if (change === 'read-only') state.registration = { ...state.registration!, writable: false };
+        if (change === 'unregister') state.registration = null;
       } finally {
         finish.resolve();
       }
@@ -1123,3 +1181,74 @@ for (const operation of ['shell-open', 'shell-end'] as const) {
     });
   }
 }
+
+test.skipIf(process.platform === 'win32')('a fast fixed tool remains readable after native exit until exact explicit dismissal; no kill or input', async () => {
+  const {state,ports,post}=fixture(2,3000,true);
+  state.targets=[];
+  await post('read',openRead);
+  const open=ports.openShell;
+  Object.assign(ports,{openShell:async(...args:Parameters<ConversationPorts['openShell']>)=>{
+    const result=await open(...args);
+    const row=state.shells.get(result.address)!;
+    state.shells.set(result.address,{...row,state:'finished'});
+    return {...result,state:'finished' as const};
+  }});
+  const launched=await post('shell-open',{...selected,tool_action:'install_cf',request_id:randomUUID()});
+  expect(launched.status).toBe(200);
+  const address=[...state.shells.keys()][0]!;
+  expect(state.shells.get(address)?.labels).toEqual(codeToolShellLabels(repo));
+  // Ordinary exited shells and another checkout's retained tool never join this pane list.
+  state.shells.set('t80',{labels:codeShellLabels(repo),cwd:'/',state:'finished'});
+  state.shells.set('t81',{labels:codeToolShellLabels(other),cwd:'/',state:'finished'});
+  const {shells}=decodeOperatorConversation((await post('read',refreshRead)).data);
+  expect(shells).toEqual([{thread_id:launched.data.thread_id,binding:expect.any(String),finished:true}]);
+  const request={...selected,thread_id:shells[0]!.thread_id,binding:shells[0]!.binding,interactive:false};
+  expect((await post('observe',{...request,proof:null})).data).toEqual({address});
+  const terminal=await ports.terminal(address,{});
+  expect(terminal).toMatchObject({state:'finished',pid:null,foreground:null});
+  const proof={core:'core-test',created_ms:5,terminal};
+  expect((await post('observe',{...request,proof})).data).toEqual({expires_at:expect.any(Number),interactive:false});
+  expect((await post('observe',{...request,interactive:true,proof})).status).toBe(403);
+  expect((await post('observe',{...request,proof:{...proof,created_ms:6}})).status).toBe(409);
+  let kills=0,dismissals=0;
+  const dismiss=ports.dismissShell;
+  Object.assign(ports,{endShell:async()=>{kills++;throw new Error('must not kill completed tool');},
+    dismissShell:async(...args:Parameters<ConversationPorts['dismissShell']>)=>{dismissals++;return dismiss(...args);}});
+  await post('close');
+  expect(state.shells.has(address)).toBe(true);
+  const reopened=decodeOperatorConversation((await post('read',openRead)).data);
+  expect(reopened.shells[0]).toMatchObject({thread_id:launched.data.thread_id,finished:true});
+  expect((await post('shell-end',{...selected,binding:reopened.shells[0]!.binding,request_id:randomUUID()})).data).toEqual({status:'ended'});
+  expect([kills,dismissals]).toEqual([0,1]);
+  expect(decodeOperatorConversation((await post('read',refreshRead)).data).shells).toEqual([]);
+  expect([...state.shells.keys()]).toEqual(['t80','t81']);
+});
+
+test('a cold explicit Code/Threads open prepares the full existing Supervisor before a grant, never from refresh or invalid scope', async () => {
+  const {post,state,ports,calls}=fixture();
+  let ready=false, fail=true;
+  Object.assign(ports,{
+    prepareSupervisor:async (_env:NodeJS.ProcessEnv,signal:AbortSignal)=>{
+      state.preparations++; signal.throwIfAborted();
+      if(fail)throw new Error('not ready');
+      ready=true;
+    },
+    supervisorKey:()=>{state.keyReads++;return ready?supervisor:null;},
+  });
+  expect((await post('read',refreshRead)).status).toBe(403);
+  expect((await post('read',{...openRead,repository_id:'repo_cc00112233445566'})).status).toBe(403);
+  expect(state.preparations).toBe(0);
+  expect((await post('read',openRead)).status).toBe(503);
+  expect(state.keyReads).toBe(0);
+  expect(calls('grant_conversation')).toEqual([]);
+  fail=false;
+  expect((await post('read',openRead)).status).toBe(200);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(state.preparations).toBe(2);
+  expect(state.keyReads).toBe(1);
+  expect((await post('read',refreshRead)).status).toBe(200);
+  expect(state.preparations).toBe(2);
+  expect((await post('close')).status).toBe(200);
+  expect((await post('read',refreshRead)).status).toBe(403);
+  expect(state.preparations).toBe(2);
+});

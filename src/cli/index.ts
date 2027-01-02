@@ -184,7 +184,7 @@ export function buildProgram(): Command {
     .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}). By default, enable runnable hard-dependency plugins`)
     .option('--no-plugins', 'Enable core only')
     .option('--profile <profile>', `Host profile: ${INSTALL_PROFILES.join('|')}. cloud: --target claude, plugins ${CLOUD_PROFILE_PLUGINS.join(',')}, no Herdr. Default: the recorded profile, else local`)
-    .option('--clean-reinstall', 'Archive obsolete pre-0.46 ownership metadata and reinstall the current runtime')
+    .option('--clean-reinstall', 'Retire verified obsolete RH-private state and reinstall the current runtime')
     .option('--dry-run', 'Print the install/keep/remove plugin plan without writing')
     .option('--state', 'Print the effective install state without writing')
     .option('--rollback', 'Restore the previous install state')
@@ -275,14 +275,19 @@ export function buildProgram(): Command {
       }
       if (rawOpts.cleanReinstall === true) {
         const { cleanReinstall, planCleanReinstall } = require('./installer/clean-reinstall') as typeof import('./installer/clean-reinstall');
+        const { planUserExcludesRetirement } = require('./installer/repository-excludes') as typeof import('./installer/repository-excludes');
+        const oldGlobalBlock = planUserExcludesRetirement(env);
         if (rawOpts.dryRun) {
           const paths = planCleanReinstall(env);
-          if (rawOpts.json) console.log(JSON.stringify({ retire: paths, preserves_user_data: true }, null, 2));
-          else for (const path of paths) console.log(`[setup] would archive ${path}`);
+          if (rawOpts.json) console.log(JSON.stringify({ retire: paths, retire_blocks: oldGlobalBlock === null ? [] : [oldGlobalBlock], preserves_user_data: true }, null, 2));
+          else {
+            for (const path of paths) console.log(`[setup] would archive ${path}`);
+            if (oldGlobalBlock !== null) console.log(`[setup] would remove only the exact obsolete RH block from ${oldGlobalBlock} after current repository rules are verified`);
+          }
           process.exit(0);
         }
         const result = cleanReinstall(env);
-        if (!result.archived && readInstallState(env)) throw new Error('No obsolete installation found; update the current installation instead.');
+        if (!result.archived && oldGlobalBlock === null && readInstallState(env)) throw new Error('No obsolete installation found; update the current installation instead.');
       }
       if (location === undefined) {
         await runGlobalRuntimeBootstrap(rawOpts, cmd);
@@ -515,12 +520,12 @@ export function buildProgram(): Command {
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
 
   const security = declareCommandEnvironment(program.command('security'), 'both')
-    .description('Security checks for local hook and editor task configs');
+    .description('Inspect RH-owned hook projections');
   security
     .command('scan')
-    .description('Scan Claude/Codex hook configs and VS Code folder-open tasks')
+    .description('Compare identifiable RH hook artifacts with the current projection')
     .option('--json', 'Output JSON instead of human-readable text')
-    .option('--strict', 'Exit non-zero when high-risk or failed findings are present')
+    .option('--strict', 'Exit non-zero when an RH projection cannot be verified')
     .action((rawOpts: { json?: boolean; strict?: boolean }) => {
       const report = runSecurityScan();
       console.log(formatSecurityScan(report, rawOpts.json === true));

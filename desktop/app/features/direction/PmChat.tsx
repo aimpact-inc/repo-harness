@@ -1,6 +1,9 @@
+import { OperatorHost } from "repo-harness-native";
+import { decodePmAttachments } from "@rh/core/board/pm-attachment";
 import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { cleanup, signal, List, Scroll, openUrl, platform, Text, View } from "nsh";
+import { isLocalPmRepositoryId } from "@rh/core/board/pm-configuration";
 import { decodePmUnknownDispositionTarget, PM_UNKNOWN_DISPOSITION, type PmInputReceipt, type PmThreadEntry, type PmInputEffects, type PmInputDistillation, type PmInputSettlement, type PmUnknownDispositionPreview } from "@rh/core/board/pm-input-result";
 import { boardContext } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
@@ -31,7 +34,7 @@ import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 import { PmConnectCard } from "./PmConnect";
 
 const OWN_REFUSALS = [
-  "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
+  "pm_input_private", "pm_attachment_unavailable", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
   "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "pm_unknown_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
@@ -61,6 +64,15 @@ function Evidence(props: { readonly title: string; readonly references: readonly
   );
 }
 
+const readableReason=(reason:string):string=>{
+  switch(reason){
+    case "pi_image_input_too_large":return t("pm.attachmentReason.pi_image_input_too_large");
+    case "oar_image_input_unsupported":return t("pm.attachmentReason.oar_image_input_unsupported");
+    case "pm_attachment_unavailable":return t("pm.attachmentReason.pm_attachment_unavailable");
+    default:return reason;
+  }
+};
+
 const effectRefs = (effects: PmInputEffects) => effects.kind === "resolved" ? effects.references : [];
 const distillationRefs = (distillation: PmInputDistillation) => distillation.kind !== "no_change" ? distillation.references : [];
 
@@ -86,10 +98,10 @@ function ReceiptStatus(props: { readonly receipt: PmInputReceipt }) {
           <View class="gap-1">
             <Text class="text-xs text-muted-foreground">{t(`pm.thread.cleanup.${result().cleanup}`)}</Text>
             <If when={deferred()}>
-              {(own) => <Text class="text-xs text-muted-foreground">{t("pm.thread.retryAt", { time: new Date(own().retry_at).toLocaleString(), reason: own().reason })}</Text>}
+              {(own) => <Text class="text-xs text-muted-foreground">{t("pm.thread.retryAt", { time: new Date(own().retry_at).toLocaleString(), reason: readableReason(own().reason) })}</Text>}
             </If>
             <If when={unknown()}>
-              {(own) => <Text class="text-xs text-warning-text">{t("pm.thread.unknownReason", { reason: own().reason })}</Text>}
+              {(own) => <Text class="text-xs text-warning-text">{t("pm.thread.unknownReason", { reason: readableReason(own().reason) })}</Text>}
             </If>
           </View>
         )}
@@ -124,7 +136,6 @@ function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settl
     if(result.cleanup==="unknown")return "pm.thread.parked.cleanup";
     if(result.reason==="project_effect_unknown")return "pm.thread.parked.effects";
     if(result.reason==="project_scope_changed_after_submission")return "pm.thread.parked.scope";
-    if(result.reason==="legacy_recovery_source_unverified")return "pm.thread.parked.legacy";
     if(result.pending || result.reason==="distillation_pending" || result.reason==="distillation_unverified")return "pm.thread.parked.evidence";
     return "pm.thread.parked.unverified";
   };
@@ -439,8 +450,19 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       ||receipt.pm_id!==current.pm_id||receipt.state!=="unknown"||receipt.settlement?.state!=="unknown")return null;
     return receipt.settlement;
   };
-  const tooLong = () => pmChatTooLong(chat.draft());
-  const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
+  const choosing=signal(false),attachFailed=signal(false);
+  const chooseAttachments=async()=>{
+    if (choosing()||chat.pending()||chat.busy())return;
+    choosing.set(true);attachFailed.set(false);
+    try{
+      const result=await OperatorHost.chooseAttachments(t("pm.attach"),t("pm.addAttachment"));
+      if(result.cancelled||!visible)return;
+      if(!result.ok||!result.value||!chat.setAttachments([...chat.attachments(),...decodePmAttachments(JSON.parse(result.value))]))attachFailed.set(true);
+    }catch{if(visible)attachFailed.set(true);}
+    finally{if(visible)choosing.set(false);}
+  };
+  const tooLong = () => pmChatTooLong(chat.message());
+  const canSend = () => !choosing() && !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && chat.message() !== ""));
   const send = () => void chat.send().then((sent) => { if (sent && visible) props.onSelect?.(null); });
   const approvalCards=()=>{
     const all=chat.approvals();
@@ -460,17 +482,13 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
         </View>
       </View>
+      <If when={!chat.unread() && isLocalPmRepositoryId(chat.view()?.repository_id ?? "")}>
+        <Text testID="pm-local-scope" class="text-xs text-muted-foreground">{t("pm.scope.local")}</Text>
+      </If>
       <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
         {(route) => (
           <View testID="pm-mailbox-route" class="gap-1">
-            <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
-            <If when={route().legacy_recovery_pending===true}>
-              <Text testID="pm-legacy-recovery-pending" class="text-xs text-warning-text">{t("pm.mailbox.legacyRecoveryPending")}</Text>
-            </If>
-            <If when={route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch"}>
-              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged, slots: route().legacy_slots, wakes: route().legacy_wakes, relaunches: route().legacy_relaunches })}</Text>
-              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.manualReconciliation")}</Text>
-            </If>
+            <Text class={`text-xs ${route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
           </View>
         )}
       </If>
@@ -576,6 +594,13 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       <If when={chat.pending() !== null && !chat.busy()}>
         <Text testID="pm-admission-unknown" class="text-xs text-warning-text">{t("pm.thread.admissionUnknown")}</Text>
       </If>
+      <If when={attachFailed()}><Text class="text-xs text-danger-text">{t("pm.attachFailed")}</Text></If>
+      <Each of={chat.attachments()} key={file=>file.id}>{file=><View class="flex-row items-center gap-1 min-w-0">
+        <Icon name="file-text" class="text-muted-foreground" />
+        <Text class="flex-1 min-w-0 text-xs text-foreground line-clamp-1">{file().name}</Text>
+        <Button testID={`pm-remove-attachment-${file().id}`} size="icon-sm" variant="ghost" accessibilityLabel={t("pm.removeAttachment",{name:file().name})} disabled={chat.busy()||chat.pending()!==null}
+          onPress={()=>chat.setAttachments(chat.attachments().filter(value=>value.id!==file().id))}><Icon name="x" /></Button>
+      </View>}</Each>
       <InputGroup invalid={tooLong()} disabled={chat.busy()}>
         <InputGroupTextarea
           testID="pm-input"
@@ -588,7 +613,9 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           class="min-h-16 max-h-40"
           onChange={(event) => chat.setDraft(event.value)}
         />
-        <InputGroupAddon align="block-end" class="justify-end">
+        <InputGroupAddon align="block-end" class="justify-between">
+          <Tooltip content={t("pm.attach")}><Button testID="pm-attach" variant="ghost" size="icon-sm" accessibilityLabel={t("pm.attach")}
+            disabled={choosing()||chat.busy()||chat.pending()!==null} onPress={()=>void chooseAttachments()}><Icon name="plus" /></Button></Tooltip>
           <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t(chat.pending() !== null ? "pm.thread.retryAdmission" : "pm.send")}</Button>
         </InputGroupAddon>
       </InputGroup>

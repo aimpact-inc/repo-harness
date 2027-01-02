@@ -6,6 +6,7 @@ import {
   dispatchInputRelativePath,
   isHarnessOwnedDispatchInput,
   matchModuleAdrPaths,
+  observedDispatchContract,
   renderDispatchInputDocument,
   resolveUnitTier,
   type DispatchAdrSourceV1,
@@ -21,7 +22,7 @@ import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-di
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
 import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
-import { gitSpawnSync } from '../../git/runner';
+import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { isPathInside } from '../../path-containment';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
@@ -165,8 +166,8 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
     ...(machine === null ? [] : [`Machine: ${machine}`]),
     `Branch: ${branch}`,
     ...(bundle ? [renderBundleLine(unit.map(entry => entry.issue))] : []),
-    bundle ? `Scope: issues ${issueList(unit)} as their bodies state them` : `Scope: issue #${decision.issue} as its body states it`,
-    'Not in scope: anything the issue body does not name',
+    bundle ? `Scope: issues ${issueList(unit)} and their current PM instructions and scope changes, when present` : `Scope: issue #${decision.issue} and its current PM instruction and scope changes, when present`,
+    'Not in scope: changes outside the declared goal and limits.',
     `Coordinator: ${coordinator}`,
     `Dispatch reading: ${route.line}`,
     ...(decision.choice === undefined ? [] : [`Seat choice: ${decision.seat}; the selection returned ${decision.choice.selected ?? 'no seat'}; reason: ${decision.choice.reason}`]),
@@ -228,9 +229,9 @@ export function discoverWorktreeModuleAdrPaths(worktreePath: string, modules: re
 }
 
 /** How the worker reports. The mailbox is on the machine of the project PM, so a worker on another machine writes on its issue. */
-function reportRule(issue: number, repositoryId: string, machine: string | null): string {
+function reportRule(issue: number, repositoryId: string, machine: string | null, claimUrls: readonly string[]): string {
   if (machine !== null) {
-    return `report to the project PM when done or blocked with a comment: \`gh issue comment ${issue} --body '<message>'\`, with the first line \`repo-harness worker report\`. The project PM is on another machine than yours, so this replaces the \`rh mail send-pm\` command of your brief, which cannot reach it. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command.`;
+    return `report to the project PM when done or blocked with a comment: \`gh issue comment ${issue} --body '<message>'\`, with the first line \`repo-harness worker report\` and \`Claim: ${claimUrls[0]}\`. Include the actual completion or blocker evidence; this is a GitHub report, not an acceptance receipt. The project PM is on another machine than yours, so this replaces the \`rh mail send-pm\` command of your brief, which cannot reach it. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command.`;
   }
   return `report to the project PM with \`${seatReportCommand('report', repositoryId)}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`;
 }
@@ -239,7 +240,7 @@ function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: read
   const lead = unit[0]!;
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
-  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and ${reportRule(lead.issue, repositoryId, machine)} Authority: ${WORKER_AUTHORITY}`;
+  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and ${reportRule(lead.issue, repositoryId, machine, claimUrls)} Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }
@@ -336,17 +337,18 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
             ? ports.readIssueDocument(decision.issue)
             : { status: 'unavailable', issue: decision.issue, title: decision.title, reason: 'issue document reader unavailable' }
         ));
-        const modules = [...new Set([
-          ...unit.flatMap(decision => decision.modules ?? []),
-          ...issueDocs.flatMap(doc => (
-            doc.status === 'observed'
-              ? (doc.labels ?? [])
-                  .filter(label => label.startsWith('module:'))
-                  .map(label => label.slice('module:'.length).trim())
-                  .filter(Boolean)
-              : []
-          )),
-        ])].sort();
+        const modules = [...new Set(unit.flatMap(decision => {
+          const contract = observedDispatchContract(decision.issue, issueDocs, context.parent_comments);
+          if (contract?.instruction || contract?.modules != null || contract?.work_intent != null) return contract.modules ?? [];
+          // Only a complete observed thread without a PM brief is the manual
+          // CLI route. Unknown/truncated context is not a second module source.
+          const doc = issueDocs.find(entry => entry.issue === decision.issue);
+          if (doc?.status !== 'observed' || doc.comments == null || doc.comments.truncated) return [];
+          return [
+            ...decision.modules ?? [],
+            ...(doc.labels ?? []).filter(label => label.startsWith('module:')).map(label => label.slice('module:'.length).trim()).filter(Boolean),
+          ];
+        }))].sort();
         const adrPaths = discoverWorktreeModuleAdrPaths(worktree.path, modules);
         const tier = resolveUnitTier([
           ...unit.map(decision => decision.tier),
@@ -473,7 +475,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   // Nobody works in this checkout, so its base can be old; `worktrees start` takes the base as it is here.
   if (machine !== null && !input.dry_run) {
     input.authorizeRemoteWrite?.();
-    if (gitSpawnSync(['fetch', '--quiet', 'origin'], { cwd: input.repo_root, encoding: 'utf8', env }).status !== 0) {
+    if (gitSpawnSync(['fetch', '--quiet', 'origin'], { cwd: input.repo_root, encoding: 'utf8', env: withoutRepositorySelectingGitEnv(env) }).status !== 0) {
       throw new BoardCollectError('Remote git fetch failed; nothing was started.');
     }
   }

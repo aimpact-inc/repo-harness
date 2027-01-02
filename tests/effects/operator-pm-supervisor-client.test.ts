@@ -26,7 +26,7 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
         calls.push({ ...request });
         if (request.registration_id !== 'repo_abc') return { ok: false, error: 'pm_project_unverified' };
         if (request.op === 'pm_input_accept') {
-          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z');
+          store.acceptPmInput(scope, request.request_id as string, canonicalize({ text: request.text as string, quotes: request.quotes as string[], ...(request.attachments===undefined?{}:{attachments:request.attachments}) }), '2027-01-01T00:00:00Z');
           return { ok: false, error: 'mailbox_client_timeout' }; // actual store committed; transport lost the receipt
         }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string | undefined) };
@@ -39,13 +39,14 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
       get store(): never { throw new Error('old direct board path must not run'); },
     });
     const route = routes.find(each => each.id === 'pm_chat_messages')!;
-    const message = { text: 'owner request', quotes: [] };
+    const message = { text: 'owner request', quotes: [], attachments:[{id:randomUUID(),name:'selected.pdf',bytes:10,sha256:'sha256:'+'d'.repeat(64)}] };
     const operation = route.decode(message, ['repo_abc']);
     const id = randomUUID();
     const first = await runOperatorWrite(id, operation, env);
     expect(first.status).toBe(409);
     expect((await runOperatorWrite(id, route.decode({ text: 'different', quotes: [] }, ['repo_abc']), env)).status).toBe(409);
     expect(calls.map(x => x.op)).toEqual(['pm_input_accept']);
+    expect(calls[0]!.attachments).toEqual(message.attachments);
     const resolved = await runOperatorWrite(id, operation, env);
     expect(resolved).toMatchObject({ status: 202, body: { turn_id: id } });
     expect(await runOperatorWrite(id, operation, env)).toEqual(resolved);
@@ -103,7 +104,7 @@ test('the actual operator native read route requires token and never audits/star
       session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:'2027-01-01T00:00:00Z'},randomUUID());
     const response = await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ thread_id: 'main', registered_workers:null, mailbox_route:{state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
+    expect(await response.json()).toMatchObject({ thread_id: 'main', registered_workers:null, mailbox_route:{state:'logical_not_activated'}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
     expect(requests).toEqual(['pm_thread_view']);
     const joined=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',[OPERATOR_WRITE_TOKEN_HEADER]:server.write_token},body:JSON.stringify({include_approvals:true})});
     expect(joined.status).toBe(200);
@@ -151,7 +152,7 @@ test('the actual operator native read route requires token and never audits/star
 test('the CLI uses the actual registered checkout and same audit/queue contract', async () => {
   const { performOperatorPm } = await import('../../src/cli/commands/operator-actions');
   const { gitExecFileSync } = await import('../../src/effects/git/runner');
-  const { registerRepoHarnessRepo, setRepoHarnessAccessMode, repoHarnessRepoIdFor, canonicalRepoPath } = await import('../../src/effects/repo-registry');
+  const { registerRepoHarnessRepo, repoHarnessRepoIdFor, canonicalRepoPath } = await import('../../src/effects/repo-registry');
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-cli-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), PATH: process.env.PATH };
@@ -164,7 +165,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
   const store = new MailboxStore(':memory:');
   try {
     expect(registerRepoHarnessRepo(project, 'manual', { env }).registered).toBe(true);
-    expect(setRepoHarnessAccessMode(project, 'read_write', { env }).registered).toBe(true);
+    expect(registerRepoHarnessRepo(project, 'manual', { env }).registered).toBe(true);
     const registration = repoHarnessRepoIdFor(canonicalRepoPath(project));
     const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
     let accepted = 0;

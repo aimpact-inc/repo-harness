@@ -107,10 +107,27 @@ test('actual native merge and review boundary reject a different head before any
       board:{...green,acceptance_merge:'off'}})).exit_code).toBe(4);
     expect(calls).toEqual([]);
     const repoSpy = spyOn(githubReadsModule, 'readRepositoryId').mockReturnValue(101);
-    const collectSpy = spyOn(collectModule, 'collectBoard').mockResolvedValue(board);
+    // Review consumes the same Board observation plus its observed parent scope.
+    // Mock that actual provider seam, not the presentation-only collectBoard wrapper.
+    const parent = {
+      repository:{database_id:101,name_with_owner:'example/pm',default_branch:'main'},
+      parent:{number:5,title:'Parent',url:'https://github.com/example/pm/issues/5',state:'open' as const,
+        labels:[],milestone:null,comments:{truncated:false,comments:[]}},
+      sub_issues:[],repair_candidates:[],
+    };
+    const collectSpy = spyOn(collectModule, 'collectBoardForReview').mockResolvedValue({board,parent});
+    const effects:unknown[]=[];
+    const runNativeReview=(expected_head_sha:string)=>runReview({repo_root:home,parent:5,host,pr:12,expected_head_sha,
+      dry_run:false,env,gh_runner:args=>{effects.push(args);throw new Error('unexpected provider call after Board observation');},
+      launch:async()=>{effects.push('native reviewer');throw new Error('must not start native reviewer');}});
     try {
-      await expect(runReview({repo_root:home,parent:5,host,pr:12,expected_head_sha:base,
-        dry_run:false,env,launch:async()=>{throw new Error('must not start native reviewer');}})).rejects.toThrow('exact requested PR head changed');
+      await expect(runNativeReview(base)).rejects.toThrow('exact requested PR head changed');
+      expect(effects).toEqual([]);
+      // Same-head review with red CI must still refuse rather than acquire a seat.
+      const redReview={...board,pull_requests:[{...board.pull_requests[0]!,acceptance:{status:'not_accepted' as const}}]} as BoardV1;
+      collectSpy.mockResolvedValue({board:redReview,parent});
+      expect(await runNativeReview(head)).toMatchObject({decisions:[{pr:12,action:'skip',reason:'ci_failed'}],started:[],refused:[]});
+      expect(effects).toEqual([]);
     } finally {
       collectSpy.mockRestore();
       repoSpy.mockRestore();

@@ -316,6 +316,21 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(true);
   });
 
+  test("adds native snapshot descriptors, removes one and sends the other without exposing source paths", async () => {
+    const a={id:"00000000-0000-4000-8000-000000000010",name:"a.png",bytes:10,sha256:"sha256:"+"a".repeat(64)};
+    const b={id:"00000000-0000-4000-8000-000000000011",name:"plan v2.pdf",bytes:20,sha256:"sha256:"+"b".repeat(64)};
+    const app=await open("./Direction.fixture.tsx",{...OPEN,modules:{"repo-harness-native":{"OperatorHost.chooseAttachments":()=>({ok:true,cancelled:false,value:JSON.stringify([a,b])})}}});
+    await app.waitFor("id:pm-attach");await app.press("id:pm-attach");
+    await app.waitFor(`id:pm-remove-attachment-${b.id}`);
+    await app.press(`id:pm-remove-attachment-${a.id}`);
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${a.id}`));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>!app.shows(`id:pm-remove-attachment-${b.id}`));
+    expect(app.texts().join(" ")).toContain("plan v2.pdf");
+    expect(app.texts().join(" ")).not.toContain("a.png");
+    expect(app.shows(`id:pm-remove-attachment-${b.id}`)).toBe(false);
+  });
+
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
     const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");
@@ -387,15 +402,14 @@ describe("Desktop direction board", () => {
     expect(app.texts().join("\n")).toContain("Queued");
   });
 
-  test("shows current logical mailbox route and old records without claiming process cleanup", async () => {
+  test("shows only current logical mailbox route and exact identity mismatch", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-mailbox-route");
     expect(app.texts("id:pm-mailbox-route").join("\n")).toContain("Logical PM mailbox active.");
-    await app.press("id:fixture-legacy-mail");
-    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Old PM mailbox needs reconciliation before activation."));
+    await app.press("id:fixture-identity-mismatch");
+    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox belongs to a different repository binding."));
     const old=app.texts("id:pm-mailbox-route").join("\n");
-    expect(old).toContain("1 active assignments, 2 unread, 3 acknowledged but unprocessed; 4 execution slots, 5 unresolved wakes, 6 unresolved relaunches.");
-    expect(old).toContain("These records do not prove that any process stopped.");
+    expect(old).not.toContain("Old records:");
     await app.press("id:fixture-new-mail");
     await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox not activated yet."));
     expect(app.texts("id:pm-mailbox-route").join("\n")).not.toContain("Old records:");

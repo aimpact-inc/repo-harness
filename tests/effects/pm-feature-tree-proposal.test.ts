@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
+import { mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { directPmTools } from '../helpers/direct-pm-tools';
@@ -8,6 +9,8 @@ import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { expect,test } from 'bun:test';
+import { parseFeatureTree } from '../../src/core/ci/feature-tree';
+import { withStates, findFeature, featureText } from '../../src/core/operator/feature-tree-view';
 import { proposeFeatureTree, readFeatureProposalSource, type FeatureProposalPorts } from '../../src/effects/operator/pm-feature-tree-proposal';
 const REPO='example/project', PATH='docs/feature-tree.yaml', BASE='a'.repeat(40), TREE='b'.repeat(40), DOCS='c'.repeat(40), CANDIDATE='d'.repeat(40), NEW_TREE='e'.repeat(40), NEW_DOCS='f'.repeat(40);
 const ORIGINAL=`schema: repo-harness.feature-tree/v2
@@ -186,5 +189,176 @@ test('real shared PM audit admits exact typed owner proposal once and retains un
     expect(readPmToolEffects(id,successful.attempt,env)).toEqual({kind:'resolved',references:['https://github.com/'+REPO+'/pull/42']});
     expect(JSON.parse((await successful.call('propose_feature_tree',f.request)).text)).toMatchObject({proposed:true,changed:false,reconciled:true});
     expect(f.writes).toHaveLength(4);
+  } finally {rmSync(home,{recursive:true,force:true});}
+});
+
+// GitHub transport is simulated here, but each object, commit, ref, diff and
+// ancestry response comes from the isolated real Git repository. Only the
+// explicit fixture landing action can advance its canonical main.
+test('typed PM creates a settled Greenfield outcome, links actual committed evidence and preserves Brownfield identity', async()=>{
+  const home=mkdtempSync(join(tmpdir(),'pm-feature-journey-'));
+  const repo=join(home,'project'); mkdirSync(repo); mkdirSync(join(repo,'docs'));
+  const env={...process.env,HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh'),GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(home,'gitconfig')};
+  const git=(args:string[],input?:string,override:NodeJS.ProcessEnv={})=>{
+    const result=spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false',...args],{cwd:repo,env:{...env,...override},input,encoding:'utf8'});
+    if(result.status!==0)throw Error('fixture Git: '+args.join(' ')+': '+result.stderr);
+    return result.stdout;
+  };
+  const sha=(ref='refs/heads/main')=>git(['rev-parse',ref]).trim();
+  const file=(commit:string,path=PATH)=>git(['show',commit+':'+path]);
+  const prs=new Map<string,{url:string;head:string;head_ref:string;head_repo:string;base_ref:string;base_repo:string}>();
+  let owner=OWNER;
+  const writes:string[]=[];
+  try {
+    git(['init','--initial-branch=main']);
+    writeFileSync(join(repo,PATH),ORIGINAL);git(['add',PATH]);git(['commit','-m','Initial canonical tree']);
+    activateFreshAuditFixture(env);
+    const get=async (parts:readonly string[])=>{
+      const route=parts[0]!.replace('repos/'+REPO,'');
+      if(route==='')return {id:78,full_name:REPO,default_branch:'main'};
+      if(route.startsWith('/git/matching-refs/heads/')){
+        const ref='refs/heads/'+decodeURIComponent(route.slice('/git/matching-refs/heads/'.length));
+        const listed=git(['for-each-ref','--format=%(refname) %(objectname)',ref]).trim();
+        return listed?listed.split('\n').map(line=>{const [ref,sha]=line.split(' ');return {ref,sha};}):[];
+      }
+      if(route.startsWith('/git/ref/heads/')){
+        const ref='refs/heads/'+decodeURIComponent(route.slice('/git/ref/heads/'.length));
+        return {ref,sha:sha(ref)};
+      }
+      if(route.startsWith('/git/commits/')){
+        const commit=route.split('/').at(-1)!;
+        return {sha:sha(commit),tree:sha(commit+'^{tree}'),parents:git(['show','-s','--format=%P',commit]).trim().split(' ').filter(Boolean)};
+      }
+      if(route.startsWith('/git/trees/')){
+        const tree=route.split('/').at(-1)!;
+        return {truncated:false,tree:git(['ls-tree',tree]).trimEnd().split('\n').filter(Boolean).map(line=>{
+          const [meta,path]=line.split('\t');const [mode,type,sha]=meta!.split(' ');return {path,mode,type,sha};
+        })};
+      }
+      if(route.startsWith('/contents/'+PATH+'?ref=')){
+        const commit=route.split('?ref=')[1]!,text=file(commit);
+        return {path:PATH,type:'file',encoding:'base64',sha:sha(commit+':'+PATH),content:Buffer.from(text).toString('base64'),size:Buffer.byteLength(text)};
+      }
+      if(route.startsWith('/compare/')){
+        const [left,right]=route.slice('/compare/'.length).split('...');
+        try {
+          const merge_base=git(['merge-base',left!,right!]).trim();
+          return {status:left===right?'identical':merge_base===left?'ahead':'diverged',merge_base,files:git(['diff','--name-only',left!,right!]).trim().split('\n').filter(Boolean)};
+        } catch{return null;}
+      }
+      if(route.startsWith('/pulls?')){
+        const branch=new URLSearchParams(route.split('?')[1]).get('head')?.slice(REPO.split('/')[0]!.length+1);
+        return branch&&prs.has(branch)?[prs.get(branch)]:[];
+      }
+      throw Error('Unexpected fixture read '+route);
+    };
+    const post=async (route:string,body:Readonly<Record<string,unknown>>)=>{
+      writes.push(route);
+      if(route.endsWith('/git/trees')){
+        const entries=body.tree as {path:string;content:string}[];
+        expect(entries.map(entry=>entry.path)).toEqual([PATH]);
+        const index={GIT_INDEX_FILE:join(home,'proposal-index')};
+        git(['read-tree',String(body.base_tree)],undefined,index);
+        const object=git(['hash-object','-w','--stdin'],entries[0]!.content).trim();
+        git(['update-index','--add','--cacheinfo','100644,'+object+','+PATH],undefined,index);
+        return {sha:git(['write-tree'],undefined,index).trim()};
+      }
+      if(route.endsWith('/git/commits'))return {sha:git(['commit-tree',String(body.tree),'-p',String((body.parents as string[])[0]),'-m',String(body.message)]).trim()};
+      if(route.endsWith('/git/refs')){git(['update-ref',String(body.ref),String(body.sha),'0'.repeat(40)]);return {ref:body.ref,sha:body.sha};}
+      if(route.endsWith('/pulls')){
+        expect(body.draft).toBe(true);expect(body.base).toBe('main');
+        const branch=String(body.head),head=sha('refs/heads/'+branch),url='https://github.com/'+REPO+'/pull/'+(42+prs.size);
+        prs.set(branch,{url,head,head_ref:branch,head_repo:REPO,base_ref:'main',base_repo:REPO});
+        return {url,head,base:'main',draft:true};
+      }
+      throw Error('Unexpected fixture write '+route);
+    };
+    const run:DevActivityProcessRunner=async (_command,argv)=>{
+      const route=argv[3]!;
+      const value=argv[2]==='GET' ? await get([route]) : await post(route,JSON.parse(readFileSync(argv[argv.indexOf('--input')+1]!,'utf8')));
+      return value===null?{ok:false,code:'timeout'}:{ok:true,stdout:JSON.stringify(value)};
+    };
+    const id='repo_0123456789abcdef';
+    const base={repository_id:id,repository_database_id:'78',env,home,github:()=>REPO,
+      store:createWhiteboardStore({env,read_github:()=>REPO,run_process:run}),docs:()=>({state:'unavailable',reason:'docs_pending'} as const),run_process:run,
+      ports:{run_rh:async()=>({ok:false,stdout:'',stderr:''}),notice:async()=>({status:'pending',reason:'No worker'} as const)},owner_instruction:()=>owner};
+    const turn=()=>directPmTools(base,'','typed');
+    const read=async(t:ReturnType<typeof turn>)=>{
+      const reply=await t.call('read_feature_tree');expect(reply.isError).toBe(false);
+      return JSON.parse(reply.text) as {base_commit:string;source_blob:string;text:string};
+    };
+    const propose=async(t:ReturnType<typeof turn>,source:Awaited<ReturnType<typeof read>>,yaml:string,mode:'structural'|'owner_direction')=>
+      t.call('propose_feature_tree',{base_commit:source.base_commit,source_blob:source.source_blob,yaml,mode,why:'Record the settled outcome or observed evidence.',owner_instruction:owner,prune:[]});
+    const node=(yaml:string)=>parseFeatureTree(yaml).needs[0]!.features.find(feature=>feature.id==='export')!;
+    const landed=(reply:Awaited<ReturnType<typeof propose>>,old:string)=>{
+      expect(reply.isError).toBe(false);
+      const receipt=JSON.parse(reply.text) as {commit:string;branch:string;pr_url:string;changed:boolean};
+      expect(receipt.changed).toBe(true);expect(sha()).toBe(old);
+      expect(sha('refs/heads/'+receipt.branch)).toBe(receipt.commit);
+      expect(git(['diff','--name-only',old,receipt.commit]).trim()).toBe(PATH);
+      // Simulate explicit external owner landing, not an effect of the PM tool.
+      git(['update-ref','refs/heads/main',receipt.commit,old]);
+      return receipt.commit;
+    };
+
+    owner='The owner settled the new export outcome.';
+    const first=turn(),initial=await read(first);
+    expect(node(initial.text)).toBeUndefined();
+    const greenfield=initial.text+`      - id: export
+        name: Export my project
+        story: I can save my project summary.
+        scenarios:
+          - {id: export-file, name: Save, given: A project is open, when: I export, then: A summary file is saved}
+`;
+    const rejected=await propose(first,initial,greenfield,'structural');
+    expect(rejected.isError).toBe(true);expect(writes).toEqual([]);
+    const draft=await propose(turn(),initial,greenfield,'owner_direction');
+    expect(draft.isError).toBe(false);
+    const draftCommit=(JSON.parse(draft.text) as {commit:string}).commit;
+    expect(sha()).toBe(initial.base_commit);
+    const beforePremature=writes.length;
+    const premature=greenfield+`        evidence:
+          - {scenario: export-file, revision: ${node(greenfield).behavior_revision}, tree_commit: ${draftCommit}, tested_commit: ${draftCommit}, record_commit: ${draftCommit}, record_path: docs/not-produced.md, kind: automated-test}
+`;
+    const refusedPremature=await propose(turn(),initial,premature,'owner_direction');
+    expect(refusedPremature.isError).toBe(true);
+    expect(refusedPremature.text).toContain('feature_tree_history_unavailable');
+    expect(writes.length).toBe(beforePremature);
+    const definition=landed(draft,initial.base_commit);
+    expect(node(file(definition)).evidence).toEqual([]);
+
+    // A real run record is made available to the project; the writer never
+    // fabricates PASS. This string is fixture evidence, not product acceptance.
+    git(['reset','--hard',definition]);
+    writeFileSync(join(repo,'docs/export-check.md'),'Synthetic observed export result at '+definition+'\n');
+    git(['add','docs/export-check.md']);git(['commit','-m','Commit fixture evidence']);
+    const record=sha(),revision=node(file(definition)).behavior_revision;
+    owner='Attach the observed verification evidence.';
+    const attachTurn=turn(),current=await read(attachTurn);
+    expect(current.base_commit).toBe(record);expect(node(current.text).behavior_revision).toBe(revision);
+    const refs=`        evidence:
+          - {scenario: export-file, revision: ${revision}, tree_commit: ${definition}, tested_commit: ${definition}, record_commit: ${record}, record_path: docs/export-check.md, kind: automated-test}
+`;
+    expect(file(record,'docs/export-check.md')).toBe('Synthetic observed export result at '+definition+'\n');
+    const attachment=landed(await propose(attachTurn,current,current.text+refs,'structural'),record);
+    const observed=await read(turn());
+    expect(observed.base_commit).toBe(attachment);expect(node(observed.text).evidence[0]).toMatchObject({revision,tree_commit:definition,record_commit:record});
+    expect(featureText(findFeature(withStates(parseFeatureTree(observed.text),new Map(),null),'export')!)).toContain('matching definition');
+
+    owner='The same export feature now saves a summary and checksum.';
+    const revised=observed.text.replace('A summary file is saved','A summary and checksum file are saved');
+    const newRevision=node(revised).behavior_revision;
+    expect(newRevision).not.toBe(revision);
+    const before=writes.length;
+    const fabricated=revised.replace(revision,newRevision);
+    expect((await propose(turn(),observed,fabricated,'owner_direction')).isError).toBe(true);
+    expect(writes.length).toBe(before);expect(sha()).toBe(attachment);
+    const changed=landed(await propose(turn(),observed,revised,'owner_direction'),attachment);
+    const after=await read(turn()),final=node(after.text);
+    expect(after.base_commit).toBe(changed);expect(final.id).toBe('export');expect(final.behavior_revision).toBe(newRevision);
+    expect(final.evidence[0]?.revision).toBe(revision);
+    expect(featureText(findFeature(withStates(parseFeatureTree(after.text),new Map(),null),'export')!)).toContain('historical definition');
+    expect(git(['ls-tree','--name-only','-r',changed]).trim().split('\n').sort()).toEqual(['docs/export-check.md',PATH].sort());
+    expect(writes).toHaveLength(12);
   } finally {rmSync(home,{recursive:true,force:true});}
 });

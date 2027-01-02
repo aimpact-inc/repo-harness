@@ -12,11 +12,11 @@ import { fetchQuestions } from "../questions/questions-api";
 import { HomePage } from "./HomePage";
 
 const REPOSITORIES: readonly OperatorRepositoryV1[] = [
-  { repository_id: "repo_0123456789abcdef", display_name: "repo-harness", access_mode: "read_write" },
-  { repository_id: "repo_fedcba9876543210", display_name: "repo-harness-page", access_mode: "read_only" },
+  { repository_id: "repo_0123456789abcdef", display_name: "repo-harness" },
+  { repository_id: "repo_fedcba9876543210", display_name: "repo-harness-page" },
 ];
 const MANY: readonly OperatorRepositoryV1[] = Array.from({ length: 16 }, (_, n) => ({
-  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`, access_mode: "read_only",
+  repository_id: `repo_00000000000000${String(n).padStart(2, "0")}`, display_name: `project-${n}`,
 }));
 
 const registry = signal<readonly OperatorRepositoryV1[] | null>(REPOSITORIES);

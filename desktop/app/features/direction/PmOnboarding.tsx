@@ -8,6 +8,9 @@ import { postDecodedWrite } from "../../api/write-result";
 import { t } from "../../i18n";
 import { createOpenRepository, OpenRepositoryDialog } from "../../shell/OpenRepository";
 import { PmOnboardingSeats } from "./PmOnboardingSeats";
+import { NewProjectDialog } from "../../shell/NewProjectDialog";
+import { toolsLocation } from "../../api/location";
+import { RepositoryConnectionStatus } from "../tools/DeveloperConnections";
 import { Button, Card } from "../../ui";
 
 const DEFERRED = "repo-harness:pm-onboarding-deferred";
@@ -33,14 +36,16 @@ type Pending={readonly id:string; readonly revision:string; readonly brain:PmBra
 export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:Accessor<Host|null>;readonly onReady:(id:string)=>void}) {
   const deferred=signal<boolean|null>(null), discovery=signal<PmDefaultBrainDiscovery|null>(null);
   const repo=signal<string|null>(null), busy=signal(false), failed=signal(false), done=signal(false), seats=signal<string|null>(null);
+  const newProject=signal(false), completedProject=signal<string|null>(null);
   let live=true, sequence=0, pending:Pending|null=null;
+  let environmentReturn:{readonly host:Host;readonly repo:string}|null=null;
   const saveCheckpoint=async(value:Checkpoint|null)=>{await Storage.setItem(CHECKPOINT,value?JSON.stringify(value):"").catch(()=>{});};
 
   cleanup(()=>{live=false;sequence++;});
   void Storage.getItem(DEFERRED).catch(()=>null).then(value=>{if(live)deferred.set(value==="yes");});
   const registered=()=> {
     const scope=props.store.registryObservation(),host=props.host();
-    return scope&&host&&scope.hostEpoch===host?scope.repositories.filter(row=>row.access_mode==="read_write"):null;
+    return scope&&host&&scope.hostEpoch===host?scope.repositories:null;
   };
   const read=async(host:Host,discover:boolean) => {
     const reply=await OperatorHost.postWrite(`${PM_DEFAULT_BRAIN_PATH}/read`,JSON.stringify(discover?{discover_brains:true}:{}));
@@ -51,7 +56,8 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
   let loaded:Host|null=null;
   const initialize=(host:Host)=>{
     loaded=host;
-    busy.set(false);failed.set(false);repo.set(null);seats.set(null);discovery.set(null);done.set(false);pending=null;
+    environmentReturn=null;
+    busy.set(false);failed.set(false);repo.set(null);newProject.set(false);completedProject.set(null);seats.set(null);discovery.set(null);done.set(false);pending=null;
     const attempt=++sequence;
     void read(host,false).then(async value=>{
       if(!live||sequence!==attempt||props.host()!==host)return;
@@ -60,7 +66,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
       if(!live||sequence!==attempt||props.host()!==host)return;
       if(saved&&registered()?.some(row=>row.repository_id===saved.repo)){
         repo.set(saved.repo);
-        if(saved.stage==="intro"&&value.brain!==null){done.set(true);props.onReady(saved.repo);return;}
+        if(saved.stage==="intro"&&value.brain!==null){done.set(true);completedProject.set(saved.repo);props.onReady(saved.repo);return;}
         // Resume by observing the real configuration and available inventory, never
         // replay a config mutation or launch a PM from a UI checkpoint.
         await choose(saved.repo);
@@ -140,17 +146,44 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
     props.store.navigate({workspace:"home",module:null,item:null});
   };
   const workspace=()=>props.store.location().workspace;
+  const guidedWorkspace=()=>["home","pm","chat","board"].includes(workspace())&&props.store.code()===null;
+  // The explicit Environment visit may install or repair a native runtime.
+  // Re-observe the same project's choices when the user returns, without
+  // choosing a brain, replaying an unresolved write, or resetting their draft.
+  effect(()=>{
+    const host=props.host(),id=repo(),guided=guidedWorkspace(),working=busy();
+    if(!environmentReturn)return;
+    if(host!==environmentReturn.host||id!==environmentReturn.repo||deferred()!==false||done()){
+      environmentReturn=null;return;
+    }
+    if(!guided||working)return;
+    environmentReturn=null;
+    if(id&&!pending&&seats()===null&&discovery()?.brain===null)void choose(id);
+  });
+  const openEnvironment=()=>{
+    const id=repo(),host=props.host();
+    if(host&&id&&!pending&&seats()===null&&discovery()?.brain===null)environmentReturn={host,repo:id};
+    props.store.navigate({workspace:"environment",module:null,item:null});
+  };
   const visible=()=>!done()&&deferred()===false&&registered()!==null&&
-    (workspace()==="home"||workspace()==="pm"||workspace()==="chat"||workspace()==="board")&&props.store.code()===null&&
+    guidedWorkspace()&&
     (discovery()?.brain===null||failed()||seats()!==null);
   return <>
     <If when={workspace()==="environment"&&deferred()===true&&registered()!==null&& !done()}>
       <Button testID="pm-onboard-resume" variant="outline" size="sm" onPress={revisit}>{t("pm.onboard.resume")}</Button>
     </If>
+    <If when={completedProject()!==null&&workspace()==="pm"&&props.store.code()===null}>
+      <View class="px-4 pt-2 flex-row items-center gap-2">
+        <Text class="flex-1 text-xs text-muted-foreground">{t("pm.onboard.connectorsOptional")}</Text>
+        <Button testID="pm-onboard-connectors" size="sm" variant="outline" onPress={()=>props.store.navigate(toolsLocation("connectors"))}>{t("tools.tab.connectors")}</Button>
+        <Button size="sm" variant="ghost" onPress={()=>completedProject.set(null)}>{t("pm.onboard.later")}</Button>
+      </View>
+    </If>
     <If when={visible()}>
       <Card testID="pm-onboarding" class="gap-2 m-4" size="sm">
         <Text role="header" class="text-base font-semibold text-foreground">{t("pm.onboard.title")}</Text>
         <If when={seats()!==null} else={<><If when={repo()===null} else={<>
+          <Each of={[repo()!]} key={id=>id}>{id=><RepositoryConnectionStatus repositoryId={id()} origin={props.host()?.origin??null}/>}</Each>
           <Text class="text-sm text-muted-foreground">{t("pm.onboard.chooseBrain",{project:registeredLabel(props.store.repositories(),repo()!)})}</Text>
           <Scroll style={{maxHeight:220}}><Each of={[...(discovery()?.choices??[])].sort((a,b)=>Number(b.preferred)-Number(a.preferred))} key={choice=>JSON.stringify([choice.harness,choice.model])}>{choice=>
             <Button testID={`pm-onboard-brain-${choice().harness}-${choice().model}`} size="sm" variant="outline"
@@ -166,6 +199,7 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
           </If>
           <If when={!busy()&&!failed()&&discovery()?.choices.length===0}>
             <Text class="text-sm text-muted-foreground">{t("pm.connect.noBrains")}</Text>
+            <Button testID="pm-onboard-refresh-brains" size="sm" variant="outline" disabled={pending!==null} onPress={()=>{const id=repo();if(id)void choose(id);}}>{t("pm.refresh")}</Button>
           </If>
           <Button size="sm" variant="ghost" disabled={busy()||pending!==null} onPress={()=>{repo.set(null);failed.set(false);void saveCheckpoint(null);}}>{t("pm.onboard.back")}</Button>
         </>}>
@@ -176,6 +210,8 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
             </Button>
           }</Each></Scroll>
           <Button testID="pm-onboard-open-folder" size="sm" variant="outline" onPress={()=>void openFolder.pick()}>{t("openRepository.title")}</Button>
+          <Button testID="pm-onboard-create-project" size="sm" variant="outline" onPress={()=>newProject.set(true)}>{t("newProject.title")}</Button>
+          <NewProjectDialog open={newProject()} onOpenChange={newProject.set} createLocal={openFolder.create}/>
           <OpenRepositoryDialog flow={openFolder}/>
         </If>
         <If when={busy()}><Text class="text-xs text-muted-foreground">{t("ui.loading")}</Text></If>
@@ -186,10 +222,10 @@ export function PmOnboarding(props:{readonly store:OperatorStore;readonly host:A
           }}>{t("pm.refresh")}</Button>
         </If>
         </>}>
-          <PmOnboardingSeats origin={props.host()!.origin} choices={(discovery()?.runtimes??[]).flatMap(row=>row.seat_runtime===null?[]:row.seat_models.map(model=>({harness:row.seat_runtime!,model,preferred:false})))} onDone={()=>{const id=seats(),host=props.host(),attempt=sequence;if(id&&registered()?.some(row=>row.repository_id===id)){done.set(true);void saveCheckpoint({repo:id,stage:"intro"}).then(()=>{if(live&&sequence===attempt&&props.host()===host&&registered()?.some(row=>row.repository_id===id)){seats.set(null);props.onReady(id);}});}}}/>
+          <PmOnboardingSeats origin={props.host()!.origin} choices={(discovery()?.runtimes??[]).flatMap(row=>row.seat_runtime===null?[]:row.seat_models.map(model=>({harness:row.seat_runtime!,model,preferred:false})))} onDone={()=>{const id=seats(),host=props.host(),attempt=sequence;if(id&&registered()?.some(row=>row.repository_id===id)){done.set(true);completedProject.set(id);void saveCheckpoint({repo:id,stage:"intro"}).then(()=>{if(live&&sequence===attempt&&props.host()===host&&registered()?.some(row=>row.repository_id===id)){seats.set(null);props.onReady(id);}});}}}/>
         </If>
         <View class="flex-row gap-2">
-          <Button testID="pm-onboard-environment" size="sm" variant="outline" onPress={()=>props.store.navigate({workspace:"environment",module:null,item:null})}>{t("nav.environment")}</Button>
+          <Button testID="pm-onboard-environment" size="sm" variant="outline" onPress={openEnvironment}>{t("nav.environment")}</Button>
           <Button testID="pm-onboard-defer" size="sm" variant="ghost" disabled={busy()} onPress={skip}>{t("pm.onboard.later")}</Button>
         </View>
       </Card>

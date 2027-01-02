@@ -12,6 +12,7 @@ export interface PlanAdoptionOptions {
   readonly apply?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly requireGlobalWorkflow?: boolean;
+  readonly retireObsoleteSeeds?: boolean;
 }
 
 /**
@@ -40,7 +41,7 @@ export function planAdoption(opts: PlanAdoptionOptions): AdoptionPlan {
       }],
     };
   }
-  const planned = planStandardAdoption({ repoRoot, mode, env: opts.env, requireGlobalWorkflow: opts.requireGlobalWorkflow });
+  const planned = planStandardAdoption({ repoRoot, mode, env: opts.env, requireGlobalWorkflow: opts.requireGlobalWorkflow, retireObsoleteSeeds: opts.retireObsoleteSeeds });
   const operations = planned.operations.map(withRollbackMetadata);
 
   return {

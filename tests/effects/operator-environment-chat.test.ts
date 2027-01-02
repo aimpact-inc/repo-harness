@@ -1,3 +1,5 @@
+import { runOperatorWrite } from '../../src/effects/operator/write-run';
+import { SETUP_REPAIR_PATH,decodeSetupRepairResult,setupRepairPmMessage } from '../../src/core/setup/repair';
 import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -35,7 +37,7 @@ import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV4 } from '../../src/core/setup/types';
-import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
+import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
 import { environmentChatTools, pendingSeatTiersTurn, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
 import { sharedSettingsRefusal } from '../../src/effects/operator/global-cli';
 import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
@@ -752,6 +754,98 @@ async function errorCode(response: Response): Promise<[number, string]> {
 
 const MESSAGES = '/api/v1/environment/chat/messages';
 
+describe('direct setup repair',()=>{
+  test('exact observed command runs once without opening any model; fresh verification and audit replay prove completion',async()=>{
+    let checks=[REPAIR];let reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{checks=[];return {ok:true,stdout:''};},
+    }));
+    const id=randomUUID();
+    expect((await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id,argv:['delete']})).status).toBe(400);
+    const first=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(first.status).toBe(200);
+    const result=decodeSetupRepairResult(await first.json(),REPAIR.id);
+    expect(result).toMatchObject({outcome:'verified',observation:null});
+    const replay=await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id},id);
+    expect(await replay.json()).toEqual(result);
+    expect(h.ran).toEqual([['install','--target','claude','--location','global']]);
+    expect(reads).toBe(2);expect(h.opened).toHaveLength(0);
+  });
+  test('a lost repair receipt survives native server restart; only fresh clear or a new later drift permits another CLI action',async()=>{
+    let checks=[REPAIR];let launches=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');});
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const old=randomUUID(),input={check_id:REPAIR.id};
+    const fixtureFile=join(h.home,'partial-repair-fixture');
+    const lost=await runOperatorWrite(old,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{
+      writeFileSync(fixtureFile,'partially applied');throw new Error('lost outcome');
+    }},env);
+    expect(lost.status).toBe(409);
+    expect(readFileSync(fixtureFile,'utf8')).toBe('partially applied');
+    await h.server.close();
+    h.server=await startOperatorServer({port:0,env,environment_chat:{home:h.home,tools:{
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+      shared_settings_refusal:async()=>null,code_roots:()=>[],
+    }}});
+    const unresolved=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(unresolved).toMatchObject({outcome:'prior_unknown',observation:REPAIR});
+    expect(launches).toBe(0);
+    checks=[];
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    // A later genuine drift after a verified clear is not forever fenced by an old unknown receipt.
+    checks=[REPAIR];
+    const repaired=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(repaired.outcome).toBe('verified');expect(launches).toBe(1);
+    // The historic unresolved receipt remains immutable, not forged into an old success.
+    const audit=readOperatorAuditRecords(operatorAuditPath(env));
+    expect(audit.filter(row=>row.request_id===old).map(row=>row.phase)).toEqual(['intent']);
+  });
+  test('retry of the same unresolved repair UUID performs a fresh read-only reconciliation and keeps unknown results from being replayed',async()=>{
+    let checks=[REPAIR],launches=0,reads=0;
+    const h=await startChat(async()=>{throw new Error('must not launch a model');},['claude'],()=>({
+      check:async()=>{reads++;return {ok:true,snapshot:snapshot(checks)};},
+      run_rh:async()=>{launches++;checks=[];return {ok:true,stdout:''};},
+    }));
+    const env={HOME:h.home,REPO_HARNESS_HOME:h.harnessHome};
+    const input={check_id:REPAIR.id},lost=randomUUID();
+    const first=await runOperatorWrite(lost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    expect(first.status).toBe(409);
+    const reconciled=await send(h,SETUP_REPAIR_PATH,input,lost);
+    expect(reconciled.status).toBe(200);
+    const result=decodeSetupRepairResult(await reconciled.json(),REPAIR.id);
+    expect(result.outcome).toBe('prior_unknown');expect(launches).toBe(0);expect(reads).toBe(1);
+    expect(await (await send(h,SETUP_REPAIR_PATH,input,lost)).json()).toEqual(result);
+    expect(reads).toBe(1);
+    const still=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(still.outcome).toBe('prior_unknown');expect(launches).toBe(0);
+    // A lost request whose fresh check is now clear can itself reconcile without a second CLI launch.
+    checks=[];const laterLost=randomUUID();
+    await runOperatorWrite(laterLost,{operation:'setup_repair',target:'setup_repair',input,execute:async()=>{throw new Error('lost result');}},env);
+    const cleared=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input,laterLost)).json(),REPAIR.id);
+    expect(cleared.outcome).toBe('already_clear');expect(launches).toBe(0);
+    checks=[REPAIR];const fresh=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,input)).json(),REPAIR.id);
+    expect(fresh.outcome).toBe('verified');expect(launches).toBe(1);
+  });
+  test('complex and failed repair return fresh evidence for the current PM; arbitrary command is never executed',async()=>{
+    let checks=[INIT];
+    const h=await startChat(async()=>{throw new Error('must not launch an Environment model');},['claude'],()=>({
+      check:async()=>({ok:true,snapshot:snapshot(checks)}),run_rh:async()=>({ok:false,stderr:'private failure'}),
+    }));
+    const complex=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:INIT.id})).json(),INIT.id);
+    expect(complex).toMatchObject({outcome:'not_deterministic',observation:INIT});
+    expect(h.ran).toEqual([]);
+    expect(setupRepairPmMessage(INIT,complex)).toContain('current machine');
+    checks=[REPAIR];
+    const failed=decodeSetupRepairResult(await (await send(h,SETUP_REPAIR_PATH,{check_id:REPAIR.id})).json(),REPAIR.id);
+    expect(failed).toMatchObject({outcome:'command_failed',observation:REPAIR});
+    expect(h.ran).toHaveLength(1);expect(h.opened).toHaveLength(0);
+    expect(setupRepairPmMessage(REPAIR,failed)).not.toContain('private failure');
+  });
+});
+
 describe('environment chat routes', () => {
   test('a typed message opens a restricted session, answers 202 and folds the turn into a redacted view', async () => {
     const h = await startChat(async ({ say, tool }) => {
@@ -991,14 +1085,43 @@ describe('environment chat routes', () => {
     expect(fake.launches()).toEqual([]);
   });
 
-  test('refuses a runtime that is not enabled, a runtime that cannot be restricted, a long text and an unknown session', async () => {
+  test('refuses unsupported runtimes, a long text and an unknown session', async () => {
     const h = await startChat(() => {}, ['claude', 'codex']);
-    expect(await errorCode(await send(h, MESSAGES, { runtime: 'pi', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_enabled']);
+    expect(await errorCode(await send(h, MESSAGES, { runtime: 'pi', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_restrictable']);
     expect(await errorCode(await send(h, MESSAGES, { runtime: 'codex', text: 'x', source: 'typed' }))).toEqual([422, 'runtime_not_restrictable']);
     expect(await errorCode(await send(h, MESSAGES, { runtime: 'claude', text: 'x'.repeat(ENVIRONMENT_CHAT_TEXT_MAX_CHARS + 1), source: 'typed' }))).toEqual([422, 'text_too_long']);
     expect(await errorCode(await send(h, MESSAGES, { session_id: randomUUID(), text: 'x', source: 'typed' }))).toEqual([404, 'session_not_found']);
     expect(h.opened).toEqual([]);
     expect((await fetch(`${h.server.url}/api/v1/environment/chat/${randomUUID()}`)).status).toBe(404);
+  });
+
+  test('explicit repair works before RH runtime configuration is enabled or readable; plain chat needs no setup snapshot', async () => {
+    const h = await startChat(({ input, say }) => say(input), ['codex']);
+    const first = await send(h, MESSAGES, { runtime: 'claude', text: 'repair', source: 'repair_prefill', action_id: REPAIR.id });
+    expect(first.status).toBe(202);
+    const a = decodeEnvironmentChatAccepted(await first.json());
+    await until(() => view(h, a.session_id), value => value.turns.at(-1)?.state === 'completed');
+    writeFileSync(join(h.home, '.repo-harness', 'config.json'), '{broken');
+    h.setup = unavailableSetupSnapshot('setup_check_failed');
+    const second = await send(h, MESSAGES, { runtime: 'claude', text: 'inspect', source: 'typed' });
+    expect(second.status).toBe(202);
+    const b = decodeEnvironmentChatAccepted(await second.json());
+    await until(() => view(h, b.session_id), value => value.turns.at(-1)?.state === 'completed');
+    expect(h.opened).toHaveLength(2);
+  });
+
+  test('actual native discovery reports an absent Claude before admitting a repair', async () => {
+    const home = temporary('rh-env-repair-no-claude-');
+    const env = { HOME: home, USERPROFILE: home, PATH: home, REPO_HARNESS_HOME: home };
+    const host = createEnvironmentChatHost({ env, home, runtime: claudeEnvironmentChatRuntime, tools: {
+      check: async () => ({ ok: false }), run_rh: async () => ({ ok: false, stderr: '' }),
+      shared_settings_refusal: async () => null, code_roots: () => [],
+    } });
+    try {
+      await expect(host.start({ session_id: null, runtime: 'claude', model: null, text: 'inspect', source: 'typed', action_id: null }))
+        .rejects.toMatchObject({ code: 'runtime_unavailable' });
+      expect(host.history().sessions).toEqual([]);
+    } finally { await host.close(); }
   });
 
   test('a repair prefill must name a needs_agent check of the current snapshot', async () => {
@@ -1493,10 +1616,12 @@ describe('environment chat seat tiers', () => {
 describe('environment chat security review', () => {
   const ACTION = 'doctor.security-config';
   const SECRET = `ghp_${'e'.repeat(36)}`;
-  const SHELL = "/bin/sh -c '/opt/tools/notify'";
-  const TOKEN = `notify --token ${SECRET}`;
+  const SHELL = ": repo-harness-managed-hook-v1; /bin/sh -c '/opt/tools/notify'";
+  const TOKEN = `: repo-harness-managed-hook-v1; notify --token ${SECRET}`;
 
-  /** A HOME with three user hooks that repo-harness does not manage. The check and the scan run outside HOME, as in the Desktop app. */
+  const MINE = ': repo-harness-managed-hook-v1; echo mine';
+
+  /** A HOME with three RH-tagged differing hooks. The check and the scan run outside HOME, as in the Desktop app. */
   function reviewChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
     const real: { check?: () => Promise<{ status: string }> } = {};
     const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
@@ -1517,7 +1642,7 @@ describe('environment chat security review', () => {
     const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
     mkdirSync(join(chat.home, '.claude'), { recursive: true });
     mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
-    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [hook(SHELL), hook('echo mine')], SessionStart: [hook('echo mine'), hook(TOKEN)] } }));
+    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [hook(SHELL), hook(MINE)], SessionStart: [hook(MINE), hook(TOKEN)] } }));
     writeFileSync(config, JSON.stringify({ note: 'keep' }));
     return { host, settings, config, check: () => real.check!() };
   }
@@ -1567,7 +1692,7 @@ describe('environment chat security review', () => {
 
     await h.host.start(typed(id, 'confirmed'));
     await h.host.settled();
-    expect(recorded(h.config).map(entry => [entry.commandSha256, entry.reason])).toEqual([SHELL, 'echo mine'].map(command => [sha256Prefixed(command), 'my own hook']));
+    expect(recorded(h.config).map(entry => [entry.commandSha256, entry.reason])).toEqual([SHELL, MINE].map(command => [sha256Prefixed(command), 'my own hook']));
     expect(JSON.parse(readFileSync(h.config, 'utf8')).note).toBe('keep');
     expect((await h.check()).status).toBe('warn');
 
@@ -1575,7 +1700,7 @@ describe('environment chat security review', () => {
       await h.host.start(typed(id, text));
       await h.host.settled();
     }
-    expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, 'echo mine', TOKEN].map(command => sha256Prefixed(command)));
+    expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, MINE, TOKEN].map(command => sha256Prefixed(command)));
     expect((await h.check()).status).toBe('ok');
     expect(readFileSync(h.settings, 'utf8')).toBe(hooks);
 

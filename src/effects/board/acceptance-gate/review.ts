@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../../core/board/board-contract';
-import { collectBoard, type BoardCollectInput } from '../collect';
+import { isParentLink, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../../core/board/board-contract';
+import { collectBoardForReview, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
 import { readIssueComments, readRepositoryId } from '../github-reads';
 import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
@@ -25,10 +25,12 @@ import {
   isHarnessOwnedReviewInput,
   renderReviewInputDocument,
   type ReviewIssueReadV1,
+  type ReviewIssueCommentsV1,
+  type ReviewScopeSourceV1,
   type ReviewOpenThreadsStateV1,
   type ReviewTextReadV1,
 } from '../../../core/board/acceptance-gate/review-input';
-import { type BoardCommentPageV1 } from '../../../core/board/source';
+import { BOARD_PARENT_COMMENT_LIMIT, commentId, type BoardCommentPageV1 } from '../../../core/board/source';
 import { formatIssueRef } from '../../../core/board/github-repository';
 import { errorMessage } from '../../../core/evidence/error-message';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -143,9 +145,11 @@ export interface ReviewPorts {
   readonly commentPages?: ReadonlyMap<number, BoardCommentPageV1>;
   /** Board PR projections keyed by PR number, used to populate CI status and closed issue links. */
   readonly pullRequests?: ReadonlyMap<number, BoardPullRequestV1>;
+  /** Parent and sibling scope threads observed by the same board read. */
+  readonly scopeSources?: readonly ReviewScopeSourceV1[];
   /** Read a PR body for the offline review input file. */
   readonly readPullRequestBody?: (pr: number) => ReviewTextReadV1;
-  /** Read a closed issue title and body for the offline review input file. */
+  /** Read a linked issue body and its distinct comment thread for the offline review input. */
   readonly readIssueBody?: (issue: number) => ReviewIssueReadV1;
   /** Write `.repo-harness/review-input/<pr>-<round>.md` safely into the worktree and return its absolute path. */
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
@@ -451,8 +455,29 @@ export function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssu
     if (!isRecord(parsed) || (parsed.body !== null && typeof parsed.body !== 'string')) {
       return { status: 'unavailable', issue, reason: `GitHub returned no body field for issue #${issue}` };
     }
+    if (parsed.pull_request !== undefined || (parsed.number !== undefined && parsed.number !== issue)) {
+      return { status: 'unavailable', issue, reason: `GitHub returned a different subject rather than issue #${issue}` };
+    }
     const title = typeof parsed.title === 'string' ? parsed.title : null;
-    return { status: 'observed', issue, title, body: parsed.body ?? '' };
+    const count = typeof parsed.comments === 'number' && Number.isSafeInteger(parsed.comments) && parsed.comments >= 0 ? parsed.comments : null;
+    let comments: ReviewIssueCommentsV1;
+    try {
+      if (count !== null && count > BOARD_PARENT_COMMENT_LIMIT) {
+        comments = { status:'unavailable', reason:'issue comment history exceeds the existing complete-thread read limit (truncated)' };
+      } else {
+        const page = count === 0 ? {truncated:false,comments:[]} : readIssueComments(input, '{owner}/{repo}', issue, BOARD_PARENT_COMMENT_LIMIT);
+        // The issues endpoint also serves PR issue-comments. Bind the returned
+        // comment paths to this linked issue, not another PR or issue number.
+        const issueUrl=typeof parsed.html_url==='string' ? parsed.html_url : null;
+        const matched=page.comments.every(comment => commentId(comment.url)!==null && comment.url.includes(`/issues/${issue}#issuecomment-`)
+          && (issueUrl===null || comment.url.startsWith(`${issueUrl}#issuecomment-`)));
+        comments = matched ? { status:'observed',page:count !== null && page.comments.length !== count ? {...page,truncated:true} : page }
+          : { status:'unavailable',reason:'issue comment source does not match this linked issue' };
+      }
+    } catch {
+      comments = { status:'unavailable',reason:'issue comment history unavailable or exceeds the complete-thread read limit (possibly truncated)' };
+    }
+    return { status: 'observed', issue, title, body: parsed.body ?? '', comments };
   } catch (error) {
     return { status: 'unavailable', issue, reason: errorMessage(error) };
   }
@@ -505,7 +530,7 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly parent_repository?: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
   readonly routes?: ReadonlyMap<number, ReviewRoutes>;
   readonly alternatives?: (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => readonly ReviewRoutes[];
   readonly probes?: readonly SeatPoolProbe[];
@@ -514,6 +539,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
   const refused: Array<ReviewResultV1['refused'][number]> = [];
   if (context.dry_run) return { started, refused };
   const pendingByTab = new Map<string, Set<string>>();
+  // One observation per linked issue per actual review batch; never reuse across cycles.
+  const issueObservations = new Map<number, ReviewIssueReadV1>();
   const refuse = (pr: number, reason: string) => { refused.push({ pr, reason }); context.observe?.({ kind: 'refused', pr, reason }); };
   for (const decision of decisions) {
     if (decision.action !== 'start') continue;
@@ -529,9 +556,15 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const baseRef = decision.base_ref ?? prBoard?.base_ref;
     const baseSha = decision.base_sha ?? prBoard?.base_sha;
     const closedIssues = prBoard?.closes ?? ports.closingIssues?.get(decision.pr) ?? [];
-    const issueReads: ReviewIssueReadV1[] = closedIssues.map(issue => (
-      ports.readIssueBody ? ports.readIssueBody(issue) : { status: 'unavailable', issue, reason: 'issue reader unavailable' }
-    ));
+    const referencedIssues = closedIssues.length === 0 ? (prBoard?.refs ?? []).filter(number => !isParentLink({number: context.parent, repository: context.parent_repository}, number)) : [];
+    const linkedIssues = [...new Set(closedIssues.length > 0 ? closedIssues : referencedIssues)];
+    const issueReads: ReviewIssueReadV1[] = linkedIssues.map(issue => {
+      const previous=issueObservations.get(issue);
+      if (previous !== undefined) return previous;
+      const read=ports.readIssueBody?.(issue) ?? { status:'unavailable',issue,reason:'issue reader unavailable' } as const;
+      issueObservations.set(issue,read);
+      return read;
+    });
     const prBody: ReviewTextReadV1 = ports.readPullRequestBody
       ? ports.readPullRequestBody(decision.pr)
       : { status: 'unavailable', reason: 'PR body reader unavailable' };
@@ -542,7 +575,9 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       base_ref: baseRef,
       base_sha: baseSha,
       closed_issues: closedIssues,
+      referenced_issues: referencedIssues,
       issue_reads: issueReads,
+      scope_sources: ports.scopeSources ?? [{kind: 'parent', issue: context.parent, url: context.parent_repository ? `https://github.com/${context.parent_repository}/issues/${context.parent}` : `parent #${context.parent}`, comments: null}],
       pr_body: prBody,
       comments: ports.commentPages?.get(decision.pr) ?? null,
       open_threads: openThreads,
@@ -839,6 +874,7 @@ async function runReviewLocked(
   input: ReviewInput,
   repositoryId: string,
   board: BoardV1,
+  scopeSources: readonly ReviewScopeSourceV1[],
   env: NodeJS.ProcessEnv,
 ): Promise<ReviewResultV1> {
   if(input.expected_head_sha!==undefined&&(input.pr===undefined||!/^[0-9a-f]{40}$/u.test(input.expected_head_sha)
@@ -871,7 +907,7 @@ async function runReviewLocked(
     decisions,
     ...await executeReview(
       decisions,
-      { repositoryId, parent: input.parent, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
+      { repositoryId, parent: input.parent, parent_repository: input.parent_repository, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
         observe: input.observe, probes, routes: selected.routes,
         alternatives: selected.alternatives,
       },
@@ -890,6 +926,7 @@ async function runReviewLocked(
         ...input.ports,
         commentPages: comments,
         pullRequests,
+        scopeSources,
         seatTerminals: () => seatTerminals,
         closingIssues,
         launch: input.launch,
@@ -906,7 +943,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
   const env = input.env ?? process.env;
   const repositoryId = String(readRepositoryId(input));
   const result = await withReviewLock(repositoryId, async () => {
-    const board = await collectBoard({
+    const { board, parent } = await collectBoardForReview({
       repo_root: input.repo_root,
       parent: input.parent,
       ...(input.parent_repository === undefined ? {} : { parent_repository: input.parent_repository }),
@@ -919,7 +956,12 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
       ...(input.archctx === undefined ? {} : { archctx: input.archctx }),
       ...(input.now === undefined ? {} : { now: input.now }),
     });
-    return runReviewLocked(input, repositoryId, board, env);
+    const scopeSources: ReviewScopeSourceV1[] = [
+      { kind:'parent', issue:parent.parent.number, url:parent.parent.url, comments:parent.parent.comments },
+      ...parent.sub_issues.map(issue => ({ kind:'sibling' as const, issue:issue.number, url:issue.url, comments:issue.comments })),
+      ...(parent.foreign_sub_issues ?? []).map(issue => ({kind:'foreign-sibling' as const, issue:issue.number, url:issue.url, comments:null})),
+    ];
+    return runReviewLocked(input, repositoryId, board, scopeSources, env);
   }, env);
   if (result === null) throw new BoardCollectError(REVIEW_LOCK_CONTENTION_MESSAGE);
   return result;

@@ -2,7 +2,6 @@ import { isAbsolute } from 'node:path';
 import { WORKTREE_SECTION } from './session-context';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
 import { runStopHandler } from './stop-handler';
-import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runSubagentContext } from './subagent-context';
 import type { HookHandlerId, Route } from './route-registry';
@@ -57,7 +56,6 @@ function bindSeatSession(context: HookHandlerContext): MailboxClientResponse | n
 function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null, identity: SeatResetIdentity | null): string {
   if (context.identity.host === 'codex' && binding?.ok === false) return 'repo-harness: mailbox session not recorded\n';
   const mailboxDiagnostic = binding?.ok === false ? `repo-harness: mailbox session not recorded: ${binding.error}\n` : '';
-  if (!HOST_ADAPTERS[context.identity.host].capabilities.sessionRecord) return mailboxDiagnostic;
   const transcriptPath = payloadString(context.payload, 'transcript_path');
   const reviewLaunch = context.env[AGY_REVIEW_LAUNCH_ENV];
   if (context.identity.host === 'antigravity' && reviewLaunch !== undefined) {
@@ -115,7 +113,7 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
   const tools = parseAntigravitySeatTools(toolList);
   const section = { id: 'agy-seat-brief', priority: 1, mandatory: true, source: 'rh seats argv' };
   if (seatValue === 'orchestrator') {
-    return { ...section, content: '[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).' };
+    return { ...section, content: '[SeatBrief] The orchestrator seat is retired. Use the project PM Bot.' };
   }
   if (seatValue === 'council') return { ...section, content: '[SeatBrief] The council seat is retired. Use the project PM Bot.' };
   if (seat === undefined) return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT. Start the seat with rh seats launch.' };

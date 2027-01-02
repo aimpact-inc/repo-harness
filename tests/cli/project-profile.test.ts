@@ -77,6 +77,21 @@ describe('project profile', () => {
     expect(due('production', '2020-01-01')).toMatchObject({ due: false });
   });
 
+  test('production profile provides consumer facts without mandating a migration or deciding the Work Intent', () => {
+    repository('{}', (root) => {
+      const set = setProjectProfile(root, 'production', NOW);
+      expect(set.exitCode).toBe(0);
+      const shown = showProjectProfile(root, NOW);
+      expect(shown.stdout).toBe(set.stdout);
+      expect(shown.stdout).toContain('Paying users');
+      expect(shown.stdout).toContain('current Work Intent and owner decision');
+      expect(shown.stdout).not.toContain('Add a one-time migration');
+      expect(JSON.parse(showProjectProfile(root, NOW, true).stdout)).toEqual({
+        status: 'set', profile: { users: 'production', confirmed_on: '2026-12-14' }, due: false,
+      });
+    });
+  });
+
   test('show asks for a missing or old answer, and only then', () => {
     const show = (policy: string) => {
       let stdout = '';

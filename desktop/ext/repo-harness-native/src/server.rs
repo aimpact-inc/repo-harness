@@ -606,9 +606,13 @@ fn installed_receipt(stdout: &[u8]) -> bool {
 
 fn retirement_preview(stdout: &[u8]) -> bool {
     serde_json::from_slice::<Value>(stdout).ok().map(|value| {
+        let files = value.get("retire").and_then(Value::as_array);
+        let blocks = value.get("retire_blocks").and_then(Value::as_array);
+        let valid = |items: &Vec<Value>| items.iter().all(|path| path.as_str().is_some_and(|path| !path.is_empty()));
         value.get("preserves_user_data").and_then(Value::as_bool) == Some(true)
-            && value.get("retire").and_then(Value::as_array).is_some_and(|paths|
-                !paths.is_empty() && paths.iter().all(|path| path.as_str().is_some_and(|path| !path.is_empty())))
+            && files.is_some_and(valid)
+            && (value.get("retire_blocks").is_none() || blocks.is_some_and(valid))
+            && (files.is_some_and(|items| !items.is_empty()) || blocks.is_some_and(|items| !items.is_empty()))
     }).unwrap_or(false)
 }
 
@@ -688,6 +692,8 @@ mod tests {
     fn repair_preview_requires_nonempty_safe_retirement() {
         assert!(retirement_preview(br#"{"retire":["/home/u/.repo-harness/install-state.json"],"preserves_user_data":true}"#));
         assert!(!retirement_preview(br#"{"retire":[],"preserves_user_data":true}"#));
+        assert!(retirement_preview(br#"{"retire":[],"retire_blocks":["/home/u/.config/git/ignore"],"preserves_user_data":true}"#));
+        assert!(!retirement_preview(br#"{"retire":["/old"],"retire_blocks":[""],"preserves_user_data":true}"#));
         assert!(!retirement_preview(br#"{"retire":[""],"preserves_user_data":true}"#));
         assert!(!retirement_preview(br#"{"retire":["/old"],"preserves_user_data":false}"#));
         assert!(!retirement_preview(b"not json"));

@@ -35,7 +35,7 @@ import {
 import { publishFileByRename } from '../atomic-append';
 import { environmentChatTools, pendingSeatTiersTurn, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger, type SeatTiersProposalIdentity } from './environment-chat-tools';
 import { serveHostTools } from './host-tools';
-import { DEFAULT_CLAUDE_DISPOSE_TIMEOUT_MS, openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
+import { DEFAULT_CLAUDE_DISPOSE_TIMEOUT_MS, openRestrictedClaudeSession, restrictedClaudeAvailable, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { operatorStateDir } from './write-audit';
 
 /**
@@ -55,10 +55,13 @@ export class EnvironmentChatHostError extends Error {
 }
 
 export interface EnvironmentChatRuntimePort {
+  /** Optional native executable discovery (not a RH config admission). */
+  readonly available?: (runtime: EnvironmentChatRuntimeId, env: NodeJS.ProcessEnv, home: string) => Promise<boolean>;
   readonly open: (runtime: EnvironmentChatRuntimeId, options: ClaudeSessionOptions) => Promise<ClaudeSession>;
 }
 
 export const claudeEnvironmentChatRuntime: EnvironmentChatRuntimePort = {
+  available: (runtime, env, home) => runtime === 'claude' ? restrictedClaudeAvailable(env, home) : Promise.resolve(false),
   async open(runtime, options) {
     if (runtime !== 'claude') throw new EnvironmentChatHostError('runtime_not_restrictable');
     return openRestrictedClaudeSession(options);
@@ -70,7 +73,7 @@ const SYSTEM_PROMPT = [
   'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file, update_config_keys, read_seat_tiers, preview_seat_tiers, apply_seat_tiers, read_security_findings, preview_security_review and apply_security_review.',
   'To change hooks in ~/.claude/settings.json, use update_config_keys: it keeps the other keys, which a read may mask.',
   'For doctor.seat-tiers, call read_seat_tiers and preview_seat_tiers, show the user the table and ask for confirmation. Call apply_seat_tiers only after the user confirms that table in a later message. Never change seats with a config file tool.',
-  'Only when the user explicitly requests a security scan, call read_security_findings and explain each finding in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to clear a finding.',
+  'Only when the user explicitly requests a security scan, call read_security_findings and explain each RH-owned hook projection finding (not native-harness security) in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to clear a finding.',
   'You never write code and never change a code repository.',
   'When a tool refuses with global_cli_outdated or global_cli_version_unknown, stop, tell the user why and give the command in the answer. Try no other tool.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
@@ -478,7 +481,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       }
       openingNative=true;
       const native=await options.runtime.open(entry.runtime,{
-        cwd:workspace,mcpServer:entry.served.server,launchArgs:environmentChatClaudeLaunchArgs(),excludeUserSettings:true,
+        cwd:workspace,env,mcpServer:entry.served.server,launchArgs:environmentChatClaudeLaunchArgs(),excludeUserSettings:true,
         appendSystemPrompt:SYSTEM_PROMPT,...(entry.model===null?{}:{model:entry.model}),...(resume===null?{}:{resume}),
       });
       openingNative=false;entry.native=native;
@@ -506,15 +509,24 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     async start(input:EnvironmentChatStart){
       if(closed)throw new EnvironmentChatHostError('runtime_unavailable');
       let entry:SessionEntry,resume:string|null=null;
+      const verifyRuntime = async (runtime: EnvironmentChatRuntimeId) => {
+        if (options.runtime.available && !(await options.runtime.available(runtime, env, home).catch(() => false)))
+          throw new EnvironmentChatHostError('runtime_unavailable');
+      };
       if(input.session_id!==null){
         if(!isEnvironmentChatSessionId(input.session_id))throw new EnvironmentChatHostError('session_not_found');
         const found=sessions.get(input.session_id)??load(input.session_id);
         if(found===null)throw new EnvironmentChatHostError('session_not_found');
         if(found.active!==null)throw new EnvironmentChatHostError('turn_active');
         if(found.turns.at(-1)?.cleanup!=='confirmed'||found.native!==null||found.served!==null)throw new EnvironmentChatHostError('cleanup_unverified');
+        await verifyRuntime(found.runtime);
+        if(closed)throw new EnvironmentChatHostError('runtime_unavailable');
+        if(found.active!==null)throw new EnvironmentChatHostError('turn_active');
         resume=nativeIdOf(found);entry=found;
       } else {
         if(input.runtime===null)throw new EnvironmentChatHostError('runtime_not_restrictable');
+        await verifyRuntime(input.runtime);
+        if(closed)throw new EnvironmentChatHostError('runtime_unavailable');
         const sessionId=randomUUID(),directory=join(root,sessionId);
         mkdirSync(directory,{recursive:true,mode:0o700});
         entry={session_id:sessionId,runtime:input.runtime,model:input.model,directory,turns:[],native:null,served:null,active:null};

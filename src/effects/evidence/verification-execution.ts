@@ -28,7 +28,6 @@ import {
   currentResult,
   ledgerView,
   missingResult,
-  priorExecutionExists,
   readAdmission,
   reusableResult,
   reviewAuthority,
@@ -302,7 +301,6 @@ function executePrepared(input: ExecutionOptions, prepare: () => PreparedContext
   const context = prepare();
   const results = new Map<string, VerificationExecutionResult>();
   let waiting = false;
-  let needsPlan = false;
   let executionEligibilityFailed = false;
   let preflightFailed = false;
   let baselinePreflightsEvaluated = false;
@@ -335,12 +333,6 @@ function executePrepared(input: ExecutionOptions, prepare: () => PreparedContext
       results.set(check.id, reused);
       continue;
     }
-    if (check.cost === "expensive" && priorExecutionExists(context, check, ledger) && !input.forceReason) {
-      results.set(check.id, missingResult(context, check, "expensive input drift requires a new Verification Plan or an explicit force reason"));
-      needsPlan = true;
-      if (check.phase === "preflight") preflightFailed = true;
-      continue;
-    }
     const result = executeCheck(context, check, input, deadlineMs);
     if (result === "waiting") {
       results.set(check.id, missingResult(context, check, "an identical execution request is already running"));
@@ -370,7 +362,7 @@ function executePrepared(input: ExecutionOptions, prepare: () => PreparedContext
     && (result.exit_code !== 0 || result.timed_out || result.signal !== null));
   if (waiting) status = "waiting";
   else if (processFailed) status = "failed";
-  else if (needsPlan || executionEligibilityFailed || snapshotChanged) status = "needs_verification_plan";
+  else if (executionEligibilityFailed || snapshotChanged) status = "needs_verification_plan";
   else if (preflightFailed) status = "failed";
   else if (planOrder.every((result) => result.passed)) status = "passed";
   else status = "missing";

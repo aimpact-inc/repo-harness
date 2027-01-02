@@ -32,8 +32,7 @@ interface ReleasedManagedValues {
     readonly blocks: Fingerprints;
     readonly customInstructionSentinel: string;
     readonly customInstructionBlocks: Fingerprints;
-    readonly legacySections: Readonly<Record<string, Fingerprints>>;
-  };
+      };
   readonly fleet: Readonly<Record<string, Fingerprints>>;
 }
 
@@ -93,7 +92,6 @@ export function readReleasedManagedValues(file: string): ReleasedManagedValues {
       blocks: strings(rules.blocks, "$.globalRulesBlock.blocks", FINGERPRINT),
       customInstructionSentinel: string(rules.customInstructionSentinel, "$.globalRulesBlock.customInstructionSentinel"),
       customInstructionBlocks: strings(rules.customInstructionBlocks, "$.globalRulesBlock.customInstructionBlocks", FINGERPRINT),
-      legacySections: lists(rules.legacySections, "$.globalRulesBlock.legacySections", FINGERPRINT),
     },
     fleet: lists(root.fleet, "$.fleet", FINGERPRINT),
   };
@@ -136,9 +134,7 @@ export function isReleasedGlobalRulesBlock(block: string, customInstruction: str
 }
 
 /** An unmarked section of a released global rules template, keyed by its heading line, with trailing blank lines dropped. */
-export function isReleasedGlobalRulesSection(heading: string, text: string): boolean {
-  return has(own(released().globalRulesBlock.legacySections, heading), sha256Prefixed(text));
-}
+
 
 /** A fleet file (`<host>/<file>`) whose exact bytes a release rendered. */
 export function isReleasedFleetFile(key: string, content: string | Buffer): boolean {

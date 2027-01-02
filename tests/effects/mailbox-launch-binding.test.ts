@@ -109,7 +109,7 @@ function prepareRepoLaunchEnv(home: string, bin: string): { readonly repo: strin
   const at = '2026-11-03T00:00:00.000Z';
   writeFileSync(join(home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
     version: 1, authorizationRevision: 0,
-    repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+    repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
   }));
   const seats = JSON.parse(JSON.stringify(DEFAULT_SEATS_CONFIG)) as Record<string, unknown>;
   seats.workers = { [WORKER]: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['gh', 'mcp', 'net', 'read', 'shell'] } };

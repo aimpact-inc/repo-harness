@@ -21,7 +21,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, refreshInstallStateVersions, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -57,6 +57,7 @@ export interface GlobalRuntimeCommandOptions {
   /** `--profile local|cloud`; undefined keeps the recorded profile. */
   profile?: string;
   dryRun?: boolean;
+  cleanReinstall?: boolean;
   /** Each `--override <path>#<selector>`, in order. */
   override?: string[];
 }
@@ -276,6 +277,10 @@ export function runTransactionalRuntimeRefresh(
             applyInstallSelection(state.selection, resolved.record, transactionEnv, new Date(), transaction, {
               kept: resolved.kept.map(entry => entry.id), refused: refusedPaths(result),
             });
+          } else if (options.updateMode && options.syncSkill !== false && options.hostAdapters !== false && resolved.kept.length === 0) {
+            // Same selection, fully refreshed by this CLI. Preserve its rollback history;
+            // partial, kept, failed and candidate-owned updates do not claim this receipt.
+            refreshInstallStateVersions(transactionEnv);
           }
           result = { ...result, lines: [...selectionLines(resolved), ...commandPluginRepairLines(state.selection), ...result.lines] };
         }
@@ -390,6 +395,7 @@ export async function runGlobalRuntimeBootstrap(
     syncSkill: rawOpts.syncSkill !== false,
     hostAdapters: rawOpts.hooks !== false,
     externalSkills,
+    retireLegacyUserExcludes: rawOpts.cleanReinstall === true,
     reportLanguage: rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage),
     overrides,
   }, (transaction, result) => (

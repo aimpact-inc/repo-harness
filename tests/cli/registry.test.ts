@@ -11,12 +11,11 @@ import { codexTarget } from '../../src/cli/installer/targets/codex';
 import { claudeTarget } from '../../src/cli/installer/targets/claude';
 import type { Location } from '../../src/cli/installer/types';
 import {
-  applyRepoHarnessRegistryBatch,
   backfillRepoHarnessRegistry,
+  pruneRepoHarnessRegistry,
   readRegisteredRepoHarnessRepos,
   readRepoHarnessRegistryStrictSnapshot,
   RepoHarnessRegistryStrictError,
-  repoHarnessAuthorizationRevision,
   repoHarnessCheckoutRejection,
   repoHarnessRepoIdFor,
   registerRepoHarnessRepo,
@@ -93,7 +92,7 @@ describe('repo registration persistence', () => {
         version: 1,
         authorizationRevision: 4,
         repos: [{
-          id: repoHarnessRepoIdFor(canonicalRepo), path: canonicalRepo, accessMode: 'read_only', source: 'manual',
+          id: repoHarnessRepoIdFor(canonicalRepo), path: canonicalRepo, source: 'manual',
           registeredAt: '2026-08-23T00:00:00.000Z', lastSeenAt: '2026-08-23T00:00:00.000Z',
         }],
       })}\n`);
@@ -130,7 +129,6 @@ describe('repo registration persistence', () => {
           repos: [{
             id,
             path: canonicalRepo,
-            accessMode: 'read_only',
             source: 'manual',
             registeredAt: '2026-08-23T00:00:00.000Z',
             lastSeenAt: '2026-08-23T00:00:00.000Z',
@@ -144,7 +142,7 @@ describe('repo registration persistence', () => {
     }
   });
 
-  test('registry writers replace a persisted non-derived id with the canonical derived id', () => {
+  test('registry writers do not synthesize ownership from malformed persisted identities', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-id-write-'));
     const home = join(fixtureRoot, 'home');
     const repo = join(fixtureRoot, 'repo');
@@ -159,19 +157,22 @@ describe('repo registration persistence', () => {
         repos: [{
           id: '/Users/alice/private-client/repository',
           path: repo,
-          accessMode: 'read_only',
           source: 'manual',
           registeredAt: '2026-08-23T00:00:00.000Z',
           lastSeenAt: '2026-08-23T00:00:00.000Z',
         }],
       })}\n`);
 
-      applyRepoHarnessRegistryBatch([{ repoRoot: repo, source: 'manual', accessMode: 'read_write' }], { env });
-      const persisted = JSON.parse(readFileSync(join(home, 'registered-repos.json'), 'utf-8')) as {
-        repos: Array<{ id: string; path: string }>;
-      };
-      expect(persisted.repos).toEqual([{ id: repoHarnessRepoIdFor(realpathSync(repo)), path: realpathSync(repo) }].map((expected) => expect.objectContaining(expected)));
-      expect(readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false }).repos[0].id).toBe(repoHarnessRepoIdFor(realpathSync(repo)));
+      const registryPath = join(home, 'registered-repos.json');
+      const before = readFileSync(registryPath);
+
+      expect(() => registerRepoHarnessRepo(repo, 'manual', { env })).toThrow(RepoHarnessRegistryStrictError);
+      expect(() => setRepoHarnessPanePrefix(repo, 'rh', { env })).toThrow(RepoHarnessRegistryStrictError);
+      expect(readFileSync(registryPath)).toEqual(before);
+      // Optional consumers still work without a registry context, but no
+      // malformed row is exposed as registered, and authoritative read fails.
+      expect(readRegisteredRepoHarnessRepos({ env })).toEqual([]);
+      expect(() => readRepoHarnessRegistryStrictSnapshot({ env })).toThrow(RepoHarnessRegistryStrictError);
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
@@ -190,13 +191,13 @@ describe('repo registration persistence', () => {
         return realpathSync(repo);
       });
       const entry = (path: string, panePrefix: string) => ({
-        id: repoHarnessRepoIdFor(path), path, accessMode: 'read_only', source: 'manual',
+        id: repoHarnessRepoIdFor(path), path, source: 'manual',
         registeredAt: '2026-11-03T00:00:00.000Z', lastSeenAt: '2026-11-03T00:00:00.000Z', panePrefix,
       });
       mkdirSync(home, { recursive: true });
       writeFileSync(registryPath, JSON.stringify({ version: 1, authorizationRevision: 0, repos: [entry(first!, 'rh')] }));
-      applyRepoHarnessRegistryBatch([{ repoRoot: first!, source: 'manual', accessMode: 'read_write' }], { env });
-      expect(readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false }).repos[0]).toEqual(expect.objectContaining({ accessMode: 'read_write', panePrefix: 'rh' }));
+      registerRepoHarnessRepo(first!, 'manual', { env });
+      expect(readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false }).repos[0]).toEqual(expect.objectContaining({ panePrefix: 'rh' }));
 
       writeFileSync(registryPath, JSON.stringify({ version: 1, authorizationRevision: 0, repos: [entry(first!, 'rh'), entry(second!, 'rh')] }));
       expect(() => readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false })).toThrow('duplicate pane prefix rh');
@@ -209,7 +210,7 @@ describe('repo registration persistence', () => {
       expect(() => setRepoHarnessPanePrefix(second!, 'sc', { env })).toThrow('not registered');
       expect(readFileSync(registryPath, 'utf8')).toBe(unregistered);
 
-      const other = { ...entry(second!, 'sc'), accessMode: 'read_write', source: 'adopt', lastSeenAt: '2026-11-04T00:00:00.000Z' };
+      const other = { ...entry(second!, 'sc'), source: 'adopt', lastSeenAt: '2026-11-04T00:00:00.000Z' };
       const { panePrefix: _none, ...unset } = entry(first!, 'x');
       const write = (repos: object[]) => writeFileSync(registryPath, JSON.stringify({ version: 1, authorizationRevision: 7, repos }));
       write([unset, other]);
@@ -245,117 +246,6 @@ describe('repo registration persistence', () => {
     }
   });
 
-  test('batch authorization validates every repo and commits one revision atomically', () => {
-    const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-batch-'));
-    const env = { ...process.env, REPO_HARNESS_HOME: join(fixtureRoot, 'home') };
-    const adoptedA = join(fixtureRoot, 'repo-a');
-    const adoptedB = join(fixtureRoot, 'repo-b');
-    const unadopted = join(fixtureRoot, 'not-adopted');
-    try {
-      for (const repo of [adoptedA, adoptedB]) {
-        mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
-        writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
-      }
-      mkdirSync(unadopted, { recursive: true });
-      let prepared = false;
-      expect(() => applyRepoHarnessRegistryBatch([
-        { repoRoot: adoptedA, source: 'manual', accessMode: 'read_write' },
-        { repoRoot: unadopted, source: 'manual', accessMode: 'read_write' },
-      ], { env, beforeCommit: () => { prepared = true; } })).toThrow('not repo-harness adopted');
-      expect(prepared).toBe(false);
-      expect(readRegisteredRepoHarnessRepos({ env })).toEqual([]);
-      expect(repoHarnessAuthorizationRevision(env)).toBe(0);
-
-      let preparedRevision = -1;
-      const result = applyRepoHarnessRegistryBatch([
-        { repoRoot: adoptedA, source: 'manual', accessMode: 'read_write' },
-        { repoRoot: adoptedB, source: 'manual', accessMode: 'read_write' },
-      ], { env, bumpAuthorizationRevision: true, beforeCommit: (revision) => { preparedRevision = revision; } });
-      expect(preparedRevision).toBe(1);
-      expect(result.authorizationRevision).toBe(1);
-      expect(readRegisteredRepoHarnessRepos({ env }).map(({ accessMode }) => accessMode)).toEqual(['read_write', 'read_write']);
-    } finally {
-      rmSync(fixtureRoot, { recursive: true, force: true });
-    }
-  });
-
-  test('batch authorization restores prepared config when the registry commit fails', async () => {
-    const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-commit-failure-'));
-    const registryHome = join(fixtureRoot, 'home');
-    const adopted = join(fixtureRoot, 'repo');
-    const configPath = join(fixtureRoot, 'mcp.local.json');
-    const registryModule = resolve(import.meta.dir, '../../src/effects/repo-registry.ts');
-    const workerScript = `
-      import { mock } from 'bun:test';
-      import * as actualFs from 'node:fs';
-      const originalRenameSync = actualFs.renameSync.bind(actualFs);
-      const originalWriteFileSync = actualFs.writeFileSync.bind(actualFs);
-      mock.module('fs', () => ({
-        ...actualFs,
-        renameSync(source, target) {
-          if (String(target).endsWith('registered-repos.json')) {
-            const error = new Error('injected registry commit failure');
-            error.code = 'EIO';
-            throw error;
-          }
-          return originalRenameSync(source, target);
-        },
-      }));
-      const registry = await import(process.env.REGISTRY_MODULE + '?commit-failure');
-      const adopted = process.env.ADOPTED_REPO;
-      const configPath = process.env.CONFIG_PATH;
-      let failure = '';
-      try {
-        registry.applyRepoHarnessRegistryBatch([
-          { repoRoot: adopted, source: 'manual', accessMode: 'read_write' },
-        ], {
-          beforeCommit: (revision) => originalWriteFileSync(configPath, 'new:' + revision),
-          onCommitFailure: () => originalWriteFileSync(configPath, 'old'),
-        });
-      } catch (error) {
-        failure = error instanceof Error ? error.message : String(error);
-      }
-      process.stdout.write(JSON.stringify({
-        failure,
-        config: actualFs.readFileSync(configPath, 'utf-8'),
-        repos: registry.readRegisteredRepoHarnessRepos(),
-        revision: registry.repoHarnessAuthorizationRevision(),
-      }));
-    `;
-
-    try {
-      mkdirSync(join(adopted, '.ai', 'harness'), { recursive: true });
-      writeFileSync(join(adopted, '.ai', 'harness', 'policy.json'), '{}\n');
-      writeFileSync(configPath, 'old');
-      const worker = Bun.spawn(['bun', '-e', workerScript], {
-        cwd: resolve(import.meta.dir, '../..'),
-        env: {
-          ...process.env,
-          REPO_HARNESS_HOME: registryHome,
-          REGISTRY_MODULE: registryModule,
-          ADOPTED_REPO: adopted,
-          CONFIG_PATH: configPath,
-        },
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-      const [exitCode, output, errorOutput] = await Promise.all([
-        worker.exited,
-        new Response(worker.stdout).text(),
-        new Response(worker.stderr).text(),
-      ]);
-      expect(exitCode, errorOutput).toBe(0);
-      expect(JSON.parse(output)).toEqual({
-        failure: 'injected registry commit failure',
-        config: 'old',
-        repos: [],
-        revision: 0,
-      });
-    } finally {
-      rmSync(fixtureRoot, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   test('removes its newly created lock when owner metadata persistence fails', async () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-lock-failure-'));
     const registryHome = join(fixtureRoot, 'home');
@@ -381,24 +271,29 @@ describe('repo registration persistence', () => {
       const registry = await import(process.env.REGISTRY_MODULE + '?lock-failure');
       let firstError = '';
       try {
-        registry.bumpRepoHarnessAuthorizationRevision();
+        registry.registerRepoHarnessRepo(process.env.TEST_REPO, 'manual');
       } catch (error) {
         firstError = error instanceof Error ? error.message : String(error);
       }
       const lockPath = registry.repoHarnessRegisteredReposPath() + '.lock';
       const lockExistsAfterFailure = originalExistsSync(lockPath);
-      const revision = registry.bumpRepoHarnessAuthorizationRevision();
+      registry.registerRepoHarnessRepo(process.env.TEST_REPO, 'manual');
+      const revision = registry.readRepoHarnessRegistryStrictSnapshot().authorizationRevision;
       process.stdout.write(JSON.stringify({ firstError, lockExistsAfterFailure, revision }));
     `;
 
     try {
       mkdirSync(registryHome, { recursive: true });
+      const repo=join(fixtureRoot,'project');
+      mkdirSync(join(repo,'.ai','harness'),{recursive:true});
+      writeFileSync(join(repo,'.ai','harness','policy.json'),'{}');
       const worker = Bun.spawn(['bun', '-e', workerScript], {
         cwd: resolve(import.meta.dir, '../..'),
         env: {
           ...process.env,
           REPO_HARNESS_HOME: registryHome,
           REGISTRY_MODULE: registryModule,
+          TEST_REPO: repo,
         },
         stdout: 'pipe',
         stderr: 'pipe',
@@ -419,32 +314,33 @@ describe('repo registration persistence', () => {
     }
   }, 30_000);
 
-  test('serializes concurrent registrations, access updates, and authorization revision bumps', async () => {
+  test('serializes concurrent actual Owner registrations without losing rows or revisions', async () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-concurrency-'));
     const registryHome = join(fixtureRoot, 'home');
     const startPath = join(fixtureRoot, 'start');
     const registryModule = resolve(import.meta.dir, '../../src/effects/repo-registry.ts');
     const workerCount = 10;
-    const bumpsPerWorker = 30;
+    const projectsPerWorker = 5;
     const workerScript = `
       import { existsSync } from 'fs';
       const registry = await import(process.env.REGISTRY_MODULE);
       while (!existsSync(process.env.START_PATH)) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
-      registry.registerRepoHarnessRepo(process.env.TEST_REPO, 'manual');
-      registry.setRepoHarnessAccessMode(process.env.TEST_REPO, 'read_write');
-      for (let index = 0; index < Number(process.env.BUMP_COUNT); index += 1) {
-        registry.bumpRepoHarnessAuthorizationRevision();
+      for (let index = 0; index < Number(process.env.PROJECTS_COUNT); index += 1) {
+        registry.registerRepoHarnessRepo(process.env.TEST_REPO + '-' + index, 'manual');
       }
     `;
 
     try {
       mkdirSync(registryHome, { recursive: true });
       const repos = Array.from({ length: workerCount }, (_, index) => join(fixtureRoot, `repo-${index}`));
-      for (const repo of repos) {
-        mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
-        writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
+      for (const prefix of repos) {
+        for(let index=0;index<projectsPerWorker;index++){
+          const repo=prefix+'-'+index;
+          mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
+          writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
+        }
       }
 
       const workers = repos.map((repo) => Bun.spawn(['bun', '-e', workerScript], {
@@ -455,7 +351,7 @@ describe('repo registration persistence', () => {
           REGISTRY_MODULE: registryModule,
           START_PATH: startPath,
           TEST_REPO: repo,
-          BUMP_COUNT: String(bumpsPerWorker),
+          PROJECTS_COUNT: String(projectsPerWorker),
         },
         stdout: 'pipe',
         stderr: 'pipe',
@@ -470,20 +366,20 @@ describe('repo registration persistence', () => {
       expect(existsSync(registryPath)).toBe(true);
       const registry = JSON.parse(readFileSync(registryPath, 'utf-8')) as {
         authorizationRevision: number;
-        repos: Array<{ path: string; accessMode: string }>;
+        repos: Array<{ path: string }>;
       };
-      expect(registry.authorizationRevision).toBe(workerCount * (bumpsPerWorker + 1));
-      expect(registry.repos).toHaveLength(workerCount);
-      expect(registry.repos.every((repo) => repo.accessMode === 'read_write')).toBe(true);
+      expect(registry.authorizationRevision).toBe(workerCount * projectsPerWorker);
+      expect(registry.repos).toHaveLength(workerCount * projectsPerWorker);
+      expect(registry.repos.every((repo) => !('accessMode' in repo))).toBe(true);
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
   }, 30_000);
 
-  test('reads legacy "adopt" source registry entries without error or data loss', () => {
+  test('keeps valid current registered projects with historical adopt provenance', () => {
     // The "adopt" CLI command is retired and no longer writes this source value, but
     // registries already on disk from before the rename still hold entries with it.
-    // normalizeSource() must keep accepting and round-tripping it read-only.
+    // The provenance is historical; the current authority row itself must remain valid.
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'repo-harness-registry-legacy-source-'));
     const home = join(fixtureRoot, 'home');
     const env = { ...process.env, REPO_HARNESS_HOME: home };
@@ -497,9 +393,8 @@ describe('repo registration persistence', () => {
         authorizationRevision: 0,
         repos: [
           {
-            id: 'repo_legacy0000000',
-            path: legacyRepo,
-            accessMode: 'read_only',
+            id: repoHarnessRepoIdFor(realpathSync(legacyRepo)),
+            path: realpathSync(legacyRepo),
             source: 'adopt',
             registeredAt: '2026-01-01T00:00:00.000Z',
             lastSeenAt: '2026-01-01T00:00:00.000Z',
@@ -549,8 +444,6 @@ describe('registry writes accept only primary checkouts', () => {
       expect(result.reason).toContain(`register the primary checkout ${f.primary} instead`);
       expect(existsSync(f.registry)).toBe(false);
 
-      expect(() => applyRepoHarnessRegistryBatch([{ repoRoot: f.linked, source: 'mcp-setup' }], { env: f.env }))
-        .toThrow(f.primary);
       expect(existsSync(f.registry)).toBe(false);
 
       const primary = registerRepoHarnessRepo(f.primary, 'init', { env: f.env });
@@ -594,7 +487,7 @@ describe('registry writes accept only primary checkouts', () => {
       ]);
       expect(result.rejected[2]!.message).toContain(f.primary);
       expect(readRegisteredRepoHarnessRepos({ env: f.env })).toEqual([
-        expect.objectContaining({ path: f.primary, source: 'manual', accessMode: 'read_only' }),
+        expect.objectContaining({ path: f.primary, source: 'manual' }),
       ]);
 
       // An existing row keeps its source; a second backfill reports it unchanged.
@@ -627,5 +520,43 @@ describe('registry writes accept only primary checkouts', () => {
     } finally {
       rmSync(f.root, { recursive: true, force: true });
     }
+  });
+
+  test('Owner registration is the only authority; obsolete mode metadata is irrelevant and explicit unregister revokes', () => {
+    const f = checkoutFixture('rh-owner-registry-');
+    try {
+      const discovered = join(f.root, 'discovered');
+      const unrelated = join(f.root, 'unrelated');
+      for (const path of [discovered, unrelated]) {
+        mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
+        writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{}');
+      }
+      const at = '2026-08-23T00:00:00.000Z';
+      const row = (path: string, source: 'init'|'manual'|'discovery') => ({ id: repoHarnessRepoIdFor(path), path, source, registeredAt: at, lastSeenAt: at });
+      mkdirSync(join(f.root, 'home'), { recursive: true });
+      const id = repoHarnessRepoIdFor(f.primary);
+      writeFileSync(f.registry, JSON.stringify({ version: 1, authorizationRevision: 7,
+        repos: [{...row(f.primary, 'init'),accessMode:'read_only'}, row(discovered,'discovery')] }));
+      const bytes = readFileSync(f.registry);
+      const before = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+      expect(before.repos).toEqual([{...row(f.primary,'init'),source:'init'}]);
+      expect(before.authorizationRevision).toBe(7);
+      expect(readFileSync(f.registry)).toEqual(bytes);
+      expect(registerRepoHarnessRepo(unrelated, 'init', { env: { ...f.env, REPO_HARNESS_SEAT_CONTEXT: 'worker' } }).registered).toBe(false);
+      expect(readFileSync(f.registry)).toEqual(bytes);
+      expect(backfillRepoHarnessRegistry([discovered], { env: f.env }).registered).toEqual([{ id: repoHarnessRepoIdFor(discovered), path: discovered }]);
+      const opened = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+      expect(opened.authorizationRevision).toBe(8);
+      expect(opened.repos.find(repo => repo.path === discovered)).toMatchObject({ source: 'manual' });
+      expect(readFileSync(f.registry,'utf8')).not.toContain('accessMode');
+      pruneRepoHarnessRegistry({ env: f.env, named:true, apply:true, expectedRevision:opened.registryRevision, repoIds:[id] });
+      const revoked = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+      expect(revoked.authorizationRevision).toBe(9);
+      expect(revoked.repos.some(repo => repo.id===id)).toBe(false);
+      expect(backfillRepoHarnessRegistry([f.primary], { env:f.env }).registered).toEqual([{id,path:f.primary}]);
+      const restored = readRepoHarnessRegistryStrictSnapshot({ env:f.env });
+      expect(restored.authorizationRevision).toBe(10);
+      expect(restored.repos.find(repo=>repo.id===id)?.registeredAt).not.toBe(at);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 });
