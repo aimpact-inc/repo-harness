@@ -112,8 +112,8 @@ lists after you confirm them. `rh setup check` reports missing lists.
 2. Choose the project PM Brain (the discovered runtime and model). Other
    projects may inherit this choice or select their own.
 3. Optionally choose Worker routing priorities and reviewer brains, or select
-   **Keep current preferences**. This step starts no seat.
-4. Choose **Start project introduction**, review or edit the proposed message,
+   **Keep the current team**. This step starts no seat.
+4. Choose **Draft the first message**, review or edit the proposed message,
    then send it. The PM reads the project and asks for the decisions it needs;
    the introduction does not authorize dispatch or publication.
 

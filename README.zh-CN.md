@@ -1,54 +1,156 @@
 <div align="center">
 
-# repo-harness
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/desktop/assets/logos/repo-harness-carrot-mark.svg" alt="Repo Harness 胡萝卜标志" width="96">
 
-### 在云端驱动 agent，在自己的机器上运行，最后 review PR
+# Repo Harness
 
-[![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
+### 可成长的 harness
+
+[![最新版本](https://img.shields.io/github/v/release/aimpact-inc/repo-harness)](https://github.com/aimpact-inc/repo-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
+[![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2D5BB8.svg)](#快速开始)
+[![Agents](https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](#支持的-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
+[为什么会越用越对](#为什么会越用越对) · [快速开始](#快速开始) · [在 App 里去哪找](#在-app-里去哪找) · [一个改动怎么做完](#一个改动怎么做完) · [App 底下](#app-底下) · [使用指南](docs/usage.md) · [更新记录](docs/CHANGELOG.md)
+
 </div>
 
-`repo-harness`（`rh`）是云端优先的 agent 开发与本地机器之间的桥梁。你在 Claude 云端线程里驱动工作，常常用手机或平板。本地机器提供云端没有的东西：你的密钥、已登录的 agent CLI（Claude、Codex、Antigravity、Pi）和算力。GitHub issue 和 PR 在两端之间承载任务。`rh` 是一套 CLI、hooks 和 skills，每个变更都以带证据的 PR 结束，人只做一件事：**决定是否接受变更。**
+---
 
-## 安装
+https://github.com/user-attachments/assets/73ed05d1-acc4-458a-8c37-4ff380f3fcb5
 
-安装 Repo Harness Desktop 即可获得内置 Bun、全局 `rh` 和 Agent 集成。需要 Git，macOS 和 Linux 还需要 Bash，Windows 需要 Git for Windows。重新运行安装脚本即可更新 Desktop 和 CLI。
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/1-cover.zh.svg" alt="把粗糙的想法，变成用户真正需要的产品：地下的一团涂鸦变成草图，再长成用户喜欢的大萝卜" width="100%">
+
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/2-bring-the-idea.zh.svg" alt="你只管提想法，不用写需求文档，agent 也懂你要什么：种下一颗种子，六个 agent 想到的是同一根萝卜" width="100%">
+
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/3-users-show-you.zh.svg" alt="用户告诉你对不对，把他们的意见和需求带回来，产品就往那边长：枝叶朝着阳光里的用户伸过去" width="100%">
+
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/4-trial-and-error.zh.svg" alt="试错和实现交给 agent，你看一张图，百万 token 的上下文交给 agent 去读：六个 agent 在地下剪掉走不通的根" width="100%">
+
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/readme/5-better-with-use.zh.svg" alt="越用越对，扎根扎得深，才长得好：每多一轮反馈，萝卜的根更深，叶子更茂盛" width="100%">
+
+## 为什么会越用越对
+
+- **话只说一遍。** 你要什么、改过什么，都留在白板上，agent 动手前先读它。
+- **不为同一条死路花两次钱。** 站得住的想法留在功能树里，放弃的也记着原因。
+- **不读代码也看得懂项目。** 架构图画出代码现在的样子，你和 agent 看的是同一张。
+- **不用自己折腾配置。** 一条命令装好 App，接上你已经在用的 agent。
+- **只在关键处拍板。** 方向、合并和发布由你定，选项和依据会先给你备好。
+- **正在做：Night Shift。** 你休息的时候，说好的事继续往前走。
+
+## 快速开始
+
+### 1. 安装
+
+需要 Git，以及至少一个装好并登录的[支持的 agent](#支持的-agent)。
 
 ```bash
-# 1. Repo Harness Desktop
+# macOS 和 Linux
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows（PowerShell），先装好 Git for Windows
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-运行 `rh update --report-language follow`，将 `global-working-rules` 和 `harness-workflow` 写入所选宿主的用户级文件。后者只在有 `.ai/harness/policy.json` 的仓库中生效，仓库规则优先。个人指令放在标记之外。用 `rh setup check` 检查各宿主。
+安装脚本会校验下载的文件、装好 App，并把它接到你的 agent 上。它还会装上 `rh` 命令；如果电脑上没有 [Herdr](https://herdr.dev/) 的终端服务，也会一起补上，agent 就跑在里面。如果它提示要改 `PATH`，照着做。Codex 要你用 `/hooks` 同意之后，才会运行新的 hooks。
 
-`rh init` 不会改动仓库根目录的 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 和 `package.json`。 更新宿主使用统一的安装和更新流程。PM 先提炼历史项目意图，再处理确认归属的过渡数据；用户编辑和归属未知的文件保留。
+> macOS 上请用这条命令安装，不要从浏览器下载。App 还没有做苹果的公证，浏览器下载的版本会被系统拦住。
 
-## 第一条命令
+### 2. 打开第一个项目
 
-在目标仓库根目录先预览，再应用：
+1. 打开 **Repo Harness**。已有项目就点**打开仓库**，从零开始就点**新建项目**。如有提示，点**初始化并打开**。原有代码不变；新建本地项目不会创建远端或安装技术栈。
+2. 从实际可用的运行时和模型中为这个项目选择 PM。其他项目可以沿用，也可以单独选择。
+3. 选谁来写代码、谁来审查，也可以点**沿用现在的安排**。这一步不会启动任何席位。
+4. 说你想要什么。不知道怎么开口，就点**帮我起个头**，App 会写好第一条消息，你看一遍，想改就改，再发出去。
 
-```bash
-# 2. From the root of the repository you want to adopt: preview, then apply
-rh init --dry-run   # reports every file it would write; writes nothing
-rh init
-```
+PM 会先读项目，告诉你已经有什么，只问那些需要你定的事。
 
-完成后会输出 `=== Migration Report ===` 变更摘要和 `--- External Tooling ---` 就绪检查。接着在仓库里打开 Claude、Codex 或 Pi，交给它一个 issue。
+只用自己的电脑也能开始。白板、issue 和 PR 要有 GitHub 仓库，需要时在**工具**里登录 GitHub。
 
-## 完整文档
+### 更新和卸载
 
-本页是简要入口。英文 [README.md](README.md) 涵盖工作原理、设计原则、命令速查、Operator console、Skills 与支持宿主；安装细节、升级清理、验收 review、hooks 与维护者参考见 [使用指南](docs/usage.md)，变更记录见 [Changelog](docs/CHANGELOG.md)。
+重新运行安装脚本就是更新，App 不会自己更新。要移除 Repo Harness 给 agent 加的东西，先用 `rh uninstall --dry-run` 预览，再运行 `rh uninstall`。0.46.0 之前的安装会重新装一遍，不做升级，你的项目文件会保留。细节见[使用指南](docs/usage.md#update-and-remove)。
+
+## 在 App 里去哪找
+
+| 你想 | 打开 |
+| --- | --- |
+| 看目标和已定的事，一句话就能改 | **白板** |
+| 看产品能为用户做什么，每个功能到了哪一步 | **白板**里的**功能树** |
+| 知道哪些事等你，看所有项目这一天做了什么 | **首页** |
+| 和某个项目的 PM 说话，看它的 agent 干活 | 侧栏里的项目 |
+| 看工作走到哪里 | **进度** |
+| 看代码怎么搭起来，一个改动会碰到哪里 | **架构** |
+| 读定了什么 | **文档** |
+| 选 agent 和模型，看剩余额度，修好配置 | **环境**和**工具** |
+
+从 **Bot** 切到 **Code**，就能直接用各个 agent 的终端。界面有中文和英文，有浅色和深色。读不到的东西会写明“未知”，不会当成零或已完成。
+
+## 一个改动怎么做完
+
+1. PM 写一个 GitHub issue，说清目标、限制和怎样算完成。
+2. 一个 worker 接下来，在自己的分支和单独的工作目录里做，所以几个 worker 可以同时干活。做完开 PR。
+3. 有风险的改动，由另一个 agent 审查。写代码的那个不会审自己。
+4. PM 给出建议，你决定合并还是退回。
+
+发布、生产部署、密码和密钥都归你管。agent 跑在你自己的电脑上，用你已经有的订阅。Repo Harness 自己没有托管服务。
+
+## 支持的 agent
+
+| Agent | 写代码 | 审查 | 怎么接入 |
+| --- | --- | --- | --- |
+| **Claude Code** | 可以 | 可以 | 用户级 hooks 和 skills |
+| **Codex** | 可以 | 可以 | 用户级 hooks 和 skills，要用 `/hooks` 同意 |
+| **Antigravity** | 可以 | 做后备 | 用户级 hooks 和 skills，先运行 `rh install --target antigravity` |
+| **Pi** | 可以 | 可以 | Pi 的 Repo Harness 扩展包 |
+
+DeepSeek Harness 和 Grok 席位支持仍在计划中，尚未可用。插图包含规划中的 agent。
+
+哪些 agent 和模型能当 PM，App 会按实际找到的列出来。每个 agent 的权限和登录都由它自己管，Repo Harness 不改。
+
+桌面 App 支持 macOS（Apple 芯片和 Intel）、Windows（x64）和 Linux（x64）。Linux arm64 目前[只有命令行版](docs/usage.md#install-in-depth)。
+
+## App 底下
+
+用 App 不需要看这一节。想写脚本、不开窗口使用，或者想改 Repo Harness 的人再看。
+
+| 部分 | 做什么 |
+| --- | --- |
+| **`rh`** | App 背后用的命令行，App 自带一份。 |
+| **Hooks** | 把项目背景和消息带给 agent，不拦命令，也不拦文件修改。 |
+| **席位（Seats）** | 写代码和审查的 agent，每个都跑在 Herdr 终端里，用你选的模型。 |
+| **Skills** | 教 agent 做某件事的说明，例如维护功能树。 |
+| **仓库里的文件** | 有 `.ai/harness/policy.json` 的仓库才启用 Repo Harness，别的仓库里 hooks 不出声。 |
+
+| 想做什么 | 运行 |
+| --- | --- |
+| 检查这台电脑 | `rh doctor` · `rh setup check` |
+| 在终端里初始化仓库 | 先 `rh init --dry-run`，再 `rh init` |
+| 看剩余额度 | `rh quota` |
+| 看能用来写代码和审查的模型 | `rh seats pool` |
+| 验收和检查都允许时合并 | `rh publication merge` |
+| 在 Claude 云端会话里装命令行 | `rh install --target claude --profile cloud` |
+| 列出所有命令 | `rh commands --json` |
+
+云端会话里没有本机的 agent。它处理 issue 和 PR，本机的活留给你的电脑。见[安装配置](docs/reference-configs/install-profiles.md#cloud-profile)。
+
+## 更多文档
+
+除这一页外，文档目前是英文。
+
+| 主题 | 在哪里 |
+| --- | --- |
+| 安装、更新、卸载的细节，命令，agent 之间的消息 | [使用指南](docs/usage.md) |
+| 桌面版的安装、打包和开发 | [Desktop](desktop/README.md) |
+| agent 怎么计划、动手、验证和交付 | [工程流程](docs/reference-configs/agentic-development-flow.md) |
+| 白板和功能树 | [白板](docs/reference-configs/whiteboard.md) · [功能树](docs/reference-configs/feature-tree.md) |
+| 产品做什么，不做什么 | [产品规格](docs/spec.md) |
+| 参与开发 | [英文 README](README.md#contributing) |
 
 ## 许可证
 
-MIT — 见 [`LICENSE`](LICENSE)
+MIT，见 [`LICENSE`](LICENSE)。
