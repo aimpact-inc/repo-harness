@@ -42,7 +42,7 @@ import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from
 import { chooseDirection, fetchDirection, type DirectionChooser, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel, PmChatToggle } from "./PmChat";
-import type { WorkFacts } from "./pm-results";
+import { githubWorkKey, type WorkFacts } from "./pm-results";
 import { pmChatText, type PmChat, type PmChatPorts } from "./pm-chat-api";
 import { ProjectPmScope, type ProjectPmConversation } from "./PmChatScope";
 
@@ -870,7 +870,7 @@ function Board(props: {
       selected={selected()}
       onSelect={select}
       onPlan={props.onPlan}
-      facts={(number) => number === props.snapshot.issue.number ? { title: t("board.map.whiteboard"), board: true } : props.facts(number)}
+      facts={(result) => result.kind === "issue" && result.key === githubWorkKey(props.snapshot.issue.url) ? { title: t("board.map.whiteboard"), board: true } : props.facts(result)}
       onFold={wide() ? undefined : () => folded.set(true)}
     />
   );

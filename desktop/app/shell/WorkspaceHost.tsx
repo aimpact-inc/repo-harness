@@ -22,7 +22,7 @@ import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { PmOnboarding, clearPmOnboardingCheckpoint } from "../features/direction/PmOnboarding";
 import { PmChatPanel } from "../features/direction/PmChat";
-import type { WorkFacts } from "../features/direction/pm-results";
+import { projectWorkFacts, type WorkFacts } from "../features/direction/pm-results";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
 import { PM_LOCATION, toolTab, toolsLocation } from "../api/location";
@@ -113,13 +113,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   /** The titles of the selected project's work, from reads that the app makes anyway. */
   const workFacts = computed((): WorkFacts => {
     const id = selectedRepository()?.id;
-    const { titles } = props.threads;
-    const pulls = new Map((props.store.devActivity()?.items ?? []).flatMap(({ repository_id, pull_request: pull }) =>
-      repository_id === id && pull !== null ? [[pull.number, { title: pull.title, merged: pull.state === "merged" }] as const] : []));
-    return (number) => {
-      const title = titles.get(number);
-      return pulls.get(number) ?? (title === undefined ? null : { title });
-    };
+    const activity = props.store.devActivity();
+    const pulls = (activity?.items ?? []).flatMap(({ repository_id, pull_request: pull }) =>
+      repository_id === id && pull !== null ? [pull] : []);
+    return projectWorkFacts(props.threads.issueEvidence ?? [], pulls);
   });
 
   const projectToolsLoader = createSnapshotLoader(async (sig) => {
