@@ -109,7 +109,7 @@ export interface AgentNotice {
 
 export type AgentNoticePoint = 'session-start' | 'turn';
 
-/** The `[ArchitectureDebt]` and `[Archimap]` notice at SessionStart, `inbox` and Stop. */
+/** The `[ArchitectureDebt]` notice at SessionStart. */
 export interface ArchitectureNoticePort {
   readonly contractVersion: ArchitectureContractVersion;
   collect(

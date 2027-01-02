@@ -53,7 +53,7 @@ export class ArchctxClientError extends Error {
   }
 }
 
-/** The archctx model entry. archctx 0.9.1 checkpoint refuses a repository without it. */
+/** The archctx model entry. archctx checkpoint refuses a repository without it. */
 export const ARCHCONTEXT_MANIFEST = '.archcontext/manifest.yaml';
 
 export type NativeContextSource = { readonly kind: 'worktree' } | { readonly kind: 'ref'; readonly commit: string };
