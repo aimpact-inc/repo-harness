@@ -10,6 +10,9 @@ needs:
       - id: step-2
         step: "需要升级时继续用原来的入口"
         features: [desktop-installer, cli]
+      - id: repair
+        step: "遇到本机环境故障时恢复可用"
+        features: [environment-repair, cli]
       - id: step-3
         step: "不再使用时安全卸载"
         features: [clean-uninstall]
@@ -104,6 +107,28 @@ needs:
           - "命令行版升级时自动安装桌面版；只提示用户可自行安装的入口"
       - id: cloud
         name: "云端也能用"
+      - id: environment-repair
+        name: "碰到环境故障，一键恢复工作"
+        package: repo-harness-desktop
+        story: "负责人在应用内修复本机环境，不需要自己找命令或删除配置。"
+        scenarios:
+          - id: deterministic-repair
+            name: "确定的问题直接修好"
+            given: "环境检查发现已有确定的受支持修复方式"
+            when: "用户点击修复"
+            then: "直接执行对应命令并重新检查实际状态，明确显示是否修复；不重复启动模型"
+          - id: complex-pm-repair
+            name: "复杂问题交给当前 PM"
+            given: "现有修复无法解决或问题原因不明确，当前项目已配置 PM"
+            when: "用户点击修复"
+            then: "带着当前故障事实进入同一个项目 PM 对话，使用实际本机可用工具修复和复验；保留用户原有草稿"
+          - id: bootstrap-or-unknown
+            name: "没有 PM 或结果未知，也能接着处理"
+            given: "PM 尚未配置，或者上一轮修复结果尚不可核实"
+            when: "用户重新进入应用处理故障"
+            then: "使用原有环境修复入口；未知效果先复查而不盲目重复命令，当前项目 PM 不可接受时保留修复内容"
+        excludes:
+          - "自动改写用户未知配置、强制新增账号权限或远程派工来修复本机"
       - id: clean-uninstall
         name: "卸载后恢复原样"
       - id: web-console
@@ -743,7 +768,7 @@ needs:
             name: "切过去还是同一个项目"
             given: "Bot 模式里开着一个项目，它有 agent 在跑"
             when: "用户切到 Code 模式"
-            then: "看到这个项目的终端和分栏，agent 没有重启；切回 Bot 模式，和 PM 的对话还在原处"
+            then: "看到这个项目的终端和分栏，agent 没有重启；点击胡萝卜返回 Bot 时，原来的 Thread 和未发草稿仍在，不关闭执行进程"
           - id: scenario-2
             name: "直接在终端里操作"
             given: "Code 模式里开着一个 agent 的终端"
@@ -763,7 +788,7 @@ needs:
             name: "终端服务连不上"
             given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
             when: "用户切到 Code 模式"
-            then: "页面说明原因和怎么修，不把旧画面或不可读状态当作回收证明；Bot 模式已有 Thread 仍能看"
+            then: "页面区分本机终端服务不可用与访问权限结束，说明恢复方式，不把旧画面或不可读状态当作回收证明；Bot 已有 Thread 仍能看"
         excludes:
           - "另写一套管理终端的后台，终端仍由 herdr-core 管"
           - "代码编辑器"
