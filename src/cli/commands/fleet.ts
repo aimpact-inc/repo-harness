@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { backfillRepoHarnessRegistry, pruneRepoHarnessRegistry, setRepoHarnessAccessMode } from '../../effects/repo-registry';
+import { backfillRepoHarnessRegistry, pruneRepoHarnessRegistry } from '../../effects/repo-registry';
 
 function outputRegistryError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
@@ -13,11 +13,9 @@ export function buildFleetCommand(): Command {
   fleet.command('register')
     .description('Register explicit adopted primary checkouts with source manual; never scans directories')
     .argument('<paths...>', 'Repository roots to register; each is checked and reported on its own')
-    .option('--write', 'Also allow rh to write in them: a project PM and a dispatch from another machine need it. Without it a new row is read only, and a known row keeps its access')
-    .action((paths: string[], options: { write?: boolean }) => {
+    .action((paths: string[]) => {
       try {
         const result = backfillRepoHarnessRegistry(paths);
-        if (options.write) for (const { path } of [...result.registered, ...result.already_registered]) setRepoHarnessAccessMode(path, 'read_write');
         const ok = result.rejected.length === 0;
         process.stdout.write(`${JSON.stringify({ ok, ...result }, null, 2)}\n`);
         if (!ok) process.exitCode = 1;
